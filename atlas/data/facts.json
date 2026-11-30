@@ -6126,12 +6126,12 @@
     "detent_min_gap_ms": 45
   },
   "sources": {
-    "ble.default_write_len": "daemon/crates/agentlinkd/src/ble.rs:26",
-    "ble.max_write_len": "daemon/crates/agentlinkd/src/ble.rs:29",
-    "ble.name_prefix": "daemon/crates/agentlinkd/src/ble.rs:108",
-    "ble.rx": "daemon/crates/agentlinkd/src/ble.rs:20",
-    "ble.service": "daemon/crates/agentlinkd/src/ble.rs:19",
-    "ble.tx": "daemon/crates/agentlinkd/src/ble.rs:21",
+    "ble.default_write_len": "daemon/crates/agentlinkd/src/ble.rs:27",
+    "ble.max_write_len": "daemon/crates/agentlinkd/src/ble.rs:30",
+    "ble.name_prefix": "daemon/crates/agentlinkd/src/ble.rs:112",
+    "ble.rx": "daemon/crates/agentlinkd/src/ble.rs:21",
+    "ble.service": "daemon/crates/agentlinkd/src/ble.rs:20",
+    "ble.tx": "daemon/crates/agentlinkd/src/ble.rs:22",
     "display.height": "firmware/boards/stopwatch/board_priv.h:28",
     "display.shape": "firmware/boards/stopwatch/display.cpp:1",
     "display.width": "firmware/boards/stopwatch/board_priv.h:27",

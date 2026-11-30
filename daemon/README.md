@@ -128,6 +128,22 @@ simulator on 127.0.0.1 is always served. Anything else gets no welcome, no snaps
 UID` and `forget UID` edit it; a change applies when the watch next connects. The watch itself only talks
 over an encrypted link paired with the passkey on its screen. End to end: `daemon/tools/trust_e2e.py`.
 
+A watch that is not paired with this PC links over Bluetooth but never says hello, so the daemon flags it
+(`agentlinkd/src/pairing.rs`, issue 20261127-f77e) when the link sends no hello within 8 s, when a GATT step
+fails with insufficient authentication or encryption, or when the watch drops the link before its hello. It
+logs that once per watch and `agentlink status` shows it until a hello clears it (90 s after its last link):
+
+```text
+devices: 0
+  watch AgentLink-1234 (BLE) not paired: run agentlink pair
+  watch AgentLink-5678 (BLE) not trusted: run agentlink devices trust 0102030405060708
+```
+
+`devices:` counts only the watches served. `--json` has the flags under `unpaired` (`transport`, `peer`,
+`name`, `addr`, `why`: `no_hello` / `auth` / `dropped`, `for_s`, `linked`, `hint`) and untrusted watches
+in `devices` with `trusted: false`. There is no desktop notification. `AGENTLINK_TRUST_WS_AS_BLE` (test
+only) watches WebSocket links the same way.
+
 ## Files written
 
 - `~/.agentlink/trace/YYYY-MM-DD.jsonl`: `{ts_us, ts, src, dir, kind, sid?, rid?, msg, bytes?}` for every hook event, registry transition and protocol message (decoded JSON plus raw hex).

@@ -570,6 +570,13 @@ their own; `agentlink devices`); an unknown watch gets no welcome and no snapsho
 and a stranger's device, but the uid is not a secret: a device that copies a trusted watch's uid and address
 is not caught until the app-layer keys of items 1-2 exist.
 
+**As built (2026-11-30), a watch that is not paired:** without a bond (BlueZ with no agent to enter the
+passkey, say) the Security Request fails, the BLE link stays up and the watch never sends `hello`. The
+daemon flags such a link as not paired when no `hello` comes within 8 s, when a GATT step fails with
+insufficient authentication or encryption, or when the watch drops the link before its `hello`; it logs it
+once per watch and `agentlink status` shows `watch <name> (BLE) not paired: run agentlink pair` until a
+`hello` clears it (`agentlinkd/src/pairing.rs`, issue 20261127-f77e). Only the name and address are kept.
+
 ## 9. Sizing sanity (StopWatch over BLE)
 
 A typical `session` delta is 30–80 B, and a `snapshot` with 10 sessions is about 1.2 KB, which is 5–6 BLE fragments. When idle there is no traffic, apart from the BLE link-layer empty packets at the connection interval (~1 s). This fits the multi-day battery target.

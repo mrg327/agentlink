@@ -2,6 +2,7 @@
 
 mod frag;
 
+use crate::pairing::{Pairing, Why};
 use crate::transport::{Link, Transport};
 use anyhow::Context;
 use async_trait::async_trait;
@@ -46,10 +47,12 @@ pub struct BleTransport {
     pin_name: Option<String>,
     /// `AGENTLINK_BLE_WRITE_LEN`; `None` follows the MTU.
     write_len: Option<usize>,
+    /// Where a link that fails for missing pairing is flagged (pairing.rs).
+    pairing: Arc<Pairing>,
 }
 
 impl BleTransport {
-    pub fn new() -> Self {
+    pub fn new(pairing: Arc<Pairing>) -> Self {
         let write_len = parse_write_len(std::env::var("AGENTLINK_BLE_WRITE_LEN").ok().as_deref());
         Self {
             adapter: None,
@@ -59,6 +62,7 @@ impl BleTransport {
                 .ok()
                 .filter(|s| !s.is_empty()),
             write_len,
+            pairing,
         }
     }
 
@@ -150,13 +154,20 @@ impl Transport for BleTransport {
                         active: self.active.clone(),
                         key: key.clone(),
                     };
+                    let peer = label(&name, &addr);
+                    let pairing = Arc::clone(&self.pairing);
                     match tokio::time::timeout(
                         CONNECT_TIMEOUT,
-                        open(p.clone(), name, addr, self.write_len, guard),
+                        open(p.clone(), name, addr, self.write_len, guard, pairing),
                     )
                     .await
                     {
                         Ok(Ok(link)) => return Ok(Box::new(link)),
+                        Ok(Err(e)) if crate::pairing::is_auth_error(&format!("{e:#}")) => {
+                            tracing::debug!("ble connect failed: {e:#}");
+                            self.pairing.flag(&peer, "ble", Why::Auth);
+                            self.pairing.ended(&peer);
+                        }
                         Ok(Err(e)) => tracing::warn!("ble connect failed: {e:#}"),
                         Err(_) => {
                             tracing::warn!("ble connect timed out");
@@ -203,6 +214,7 @@ async fn open(
     addr: String,
     write_len: Option<usize>,
     guard: ActiveGuard,
+    pairing: Arc<Pairing>,
 ) -> anyhow::Result<BleLink> {
     let setup = async {
         if !p.is_connected().await.unwrap_or(false) {
@@ -285,6 +297,7 @@ async fn open(
         write_len,
         degraded: false,
         last_chunk: chunk,
+        pairing,
         _guard: guard,
     })
 }
@@ -299,11 +312,14 @@ pub struct BleLink {
     /// A large write failed: stay at `DEFAULT_WRITE_LEN` for the rest of this link.
     degraded: bool,
     last_chunk: usize,
+    pairing: Arc<Pairing>,
     _guard: ActiveGuard,
 }
 
 impl Drop for BleLink {
     fn drop(&mut self) {
+        // A flag raised on this link (a write refused for missing pairing) starts to age now.
+        self.pairing.ended(&self.peer());
         let p = self.p.clone();
         tokio::spawn(async move {
             let _ = p.disconnect().await;
@@ -314,7 +330,7 @@ impl Drop for BleLink {
 #[async_trait]
 impl Link for BleLink {
     fn peer(&self) -> String {
-        format!("{} [{}]", self.name, self.addr)
+        label(&self.name, &self.addr)
     }
 
     async fn send(&mut self, frame: Vec<u8>) -> anyhow::Result<()> {
@@ -325,12 +341,21 @@ impl Link for BleLink {
             self.last_chunk = chunk;
         }
         let (p, c) = (&self.p, &self.rx_char);
-        let sent = send_frame(&frame, chunk, self.write_len.is_none(), |f| async move {
+        let sent = match send_frame(&frame, chunk, self.write_len.is_none(), |f| async move {
             p.write(c, &f, WriteType::WithoutResponse)
                 .await
                 .context("ble write")
         })
-        .await?;
+        .await
+        {
+            Ok(sent) => sent,
+            Err(e) => {
+                if crate::pairing::is_auth_error(&format!("{e:#}")) {
+                    self.pairing.flag(&self.peer(), "ble", Why::Auth);
+                }
+                return Err(e);
+            }
+        };
         if sent.chunk != chunk {
             self.degraded = true;
             self.last_chunk = sent.chunk;
@@ -347,6 +372,11 @@ impl Link for BleLink {
     async fn recv(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
         Ok(self.rx.recv().await)
     }
+}
+
+/// How a BLE watch is named in logs, `agentlink status` and pairing.rs: `name [address]`.
+fn label(name: &str, addr: &str) -> String {
+    format!("{name} [{addr}]")
 }
 
 /// `AGENTLINK_BLE_WRITE_LEN`: a byte count pins the write size; unset, empty or `auto` follows

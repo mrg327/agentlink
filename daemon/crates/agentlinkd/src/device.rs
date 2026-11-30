@@ -46,6 +46,8 @@ pub struct Shared {
     pub jobs: Arc<crate::jobs::Jobs>,
     /// Connected, handshaken devices keyed by device uid, for `agentlink status`.
     pub devices: Mutex<BTreeMap<String, Value>>,
+    /// BLE watches that link but are not paired (pairing.rs), for `agentlink status`.
+    pub pairing: Arc<crate::pairing::Pairing>,
     /// The firmware update in progress, and the links it can reach (ota.rs).
     pub ota: Arc<crate::ota::Ota>,
     /// The bench run holding a link, if any (bench.rs, BENCH.md).
@@ -85,6 +87,7 @@ impl Shared {
             queue: crate::queue::Queue::default(),
             host: host_info(),
             devices: Mutex::default(),
+            pairing: Arc::default(),
             ota: Arc::new(crate::ota::Ota::new(ota_trace.clone())),
             bench: Arc::new(crate::bench::Bench::new(ota_trace)),
             power: crate::power::PowerLog::new(),
@@ -513,16 +516,8 @@ pub async fn run_link(
         done_buzz: None,
     };
 
-    let hello = loop {
-        match c.recv().await? {
-            Some(Envelope {
-                id,
-                msg: Message::Hello(h),
-                ..
-            }) => break (id, h),
-            Some(_) => continue, // nothing is valid before hello
-            None => return Ok(()),
-        }
+    let Some(hello) = await_hello(&shared, &mut c, &peer, transport).await? else {
+        return Ok(());
     };
     if !trusted(&shared, &c, &peer, transport, &hello.1) {
         return refuse(&shared, &mut c, &peer, transport, &hello.1).await;
@@ -562,6 +557,47 @@ pub async fn run_link(
     shared.bench.link_down(link_id);
     tracing::info!("device disconnected: {peer}");
     result
+}
+
+/// Waits for the link's hello; `None` when the link ends first. A BLE watch that stays silent past
+/// the pairing timeout, or drops the link before its hello, is flagged as not paired (pairing.rs).
+async fn await_hello(
+    shared: &Shared,
+    c: &mut Conn,
+    peer: &str,
+    transport: &'static str,
+) -> Result<Option<(u64, Hello)>> {
+    // Test only: AGENTLINK_TRUST_WS_AS_BLE watches WebSocket links like BLE ones (tools/trust_e2e.py).
+    let watched = transport == "ble"
+        || (transport == "ws" && std::env::var_os("AGENTLINK_TRUST_WS_AS_BLE").is_some());
+    let timeout = tokio::time::sleep(shared.pairing.hello_timeout());
+    tokio::pin!(timeout);
+    let mut flagged = false;
+    let got = loop {
+        tokio::select! {
+            r = c.recv() => match r {
+                Ok(Some(Envelope { id, msg: Message::Hello(h), .. })) => break Ok(Some((id, h))),
+                Ok(Some(_)) => {} // nothing is valid before hello
+                Ok(None) => break Ok(None),
+                Err(e) => break Err(e),
+            },
+            () = &mut timeout, if watched && !flagged => {
+                flagged = true;
+                shared.pairing.flag(peer, transport, crate::pairing::Why::NoHello);
+            }
+        }
+    };
+    match &got {
+        Ok(Some(_)) => shared.pairing.hello(peer),
+        _ if watched => {
+            shared
+                .pairing
+                .flag(peer, transport, crate::pairing::Why::Dropped);
+            shared.pairing.ended(peer);
+        }
+        _ => {}
+    }
+    got
 }
 
 /// PROTOCOL.md §8: whether this PC serves the watch that sent `hello` on `transport` (trust.rs).
@@ -3457,6 +3493,77 @@ mod tests {
             to_daemon,
             from_daemon,
         }
+    }
+
+    /// A daemon whose links must say hello within 50 ms, and a fake BLE watch on it that says
+    /// nothing (peer "test"; no hello, so the trusted-watches file is never read).
+    fn silent_ble_watch() -> (Arc<Shared>, Dev) {
+        let trace = Trace::null();
+        let registry = Arc::new(Registry::new(trace.clone()));
+        let mut s = Shared::new(
+            Arc::clone(&registry),
+            Arc::new(Broker::new(registry)),
+            trace,
+            Arc::new(NoFocus),
+            Arc::new(FakeScroll::default()),
+        );
+        s.pairing = Arc::new(crate::pairing::Pairing::new(
+            std::time::Duration::from_millis(50),
+        ));
+        let shared = Arc::new(s);
+        let (to_daemon, rx) = mpsc::unbounded_channel();
+        let (tx, from_daemon) = mpsc::unbounded_channel();
+        let link_shared = Arc::clone(&shared);
+        tokio::spawn(async move {
+            let _ = run_link(link_shared, Box::new(ChanLink { rx, tx }), "ble").await;
+        });
+        let d = Dev {
+            to_daemon,
+            from_daemon,
+        };
+        (shared, d)
+    }
+
+    async fn unpaired_after(shared: &Shared, ms: u64) -> Vec<Value> {
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        shared.pairing.status()
+    }
+
+    #[tokio::test]
+    async fn a_ble_watch_without_a_hello_is_not_paired_until_it_says_one() {
+        let (shared, d) = silent_ble_watch();
+        assert!(unpaired_after(&shared, 10).await.is_empty());
+        let u = unpaired_after(&shared, 150).await;
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0]["why"], "no_hello");
+        assert_eq!(u[0]["linked"], true);
+        assert!(shared.devices.lock().unwrap().is_empty());
+        // The same watch, paired now, links again ("test" transport: served without the trust file).
+        drop(d);
+        let u = unpaired_after(&shared, 50).await;
+        assert_eq!(u[0]["linked"], false);
+        let mut again = spawn_link(&shared);
+        again.to_daemon.send(hello_bytes("1.0.0")).unwrap();
+        assert!(matches!(again.next().await.msg, Message::Welcome(_)));
+        assert!(shared.pairing.status().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_ble_watch_that_drops_before_its_hello_is_not_paired() {
+        let (shared, d) = silent_ble_watch();
+        drop(d);
+        let u = unpaired_after(&shared, 20).await;
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0]["why"], "dropped");
+        assert_eq!(u[0]["linked"], false);
+    }
+
+    #[tokio::test]
+    async fn links_on_other_transports_are_never_flagged() {
+        let shared = shared();
+        let _d = spawn_link(&shared);
+        let _ = unpaired_after(&shared, 20).await;
+        assert!(shared.pairing.status().is_empty());
     }
 
     fn fws(shared: &Shared) -> Vec<String> {
