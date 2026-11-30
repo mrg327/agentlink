@@ -699,6 +699,12 @@ def extract_link():
         "idle_ping_ms": int(
             find(CORE + "link.c", r"#define IDLE_PING_MS\s+(\d+)", "link.idle_ping_ms").group(1)
         ),
+        "backup_ping_ms": int(
+            find(CORE + "link.c", r"#define BACKUP_PING_MS\s+(\d+)", "link.backup_ping_ms").group(1)
+        ),
+        "silent_pings": int(
+            find(CORE + "link.c", r"#define SILENT_PINGS\s+(\d+)", "link.silent_pings").group(1)
+        ),
         "ping_interval_ms": 1000
         * int(
             find(

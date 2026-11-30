@@ -16,3 +16,7 @@ clap.workspace = true
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+# `agentlink pair` drives BlueZ over D-Bus; the same crate btleplug already links on Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = "0.9"

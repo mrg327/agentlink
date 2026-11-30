@@ -26,8 +26,67 @@ pub(crate) fn ctl(req: &serde_json::Value) -> Result<serde_json::Value> {
     Ok(serde_json::from_str(&line)?)
 }
 
-// TODO(windows): named pipe client.
-#[cfg(not(unix))]
+/// Windows: the same request over the daemon's named pipe (agentlinkd ipc.rs). The reply is read
+/// on a helper thread, so a silent daemon cannot hold the CLI.
+#[cfg(windows)]
+pub(crate) fn ctl(req: &serde_json::Value) -> Result<serde_json::Value> {
+    use anyhow::Context;
+    use std::io::{BufRead, BufReader, Write};
+    use std::time::Duration;
+
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let name = pipe_name(&crate::home().join("hook.sock"));
+    let mut tries = 0;
+    let mut pipe = loop {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&name)
+        {
+            Ok(f) => break f,
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && tries < 5 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("agentlinkd is not running (cannot open {name})"))
+            }
+        }
+    };
+    pipe.write_all(format!("{req}\n").as_bytes())?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let r = BufReader::new(pipe).read_line(&mut line).map(|_| line);
+        let _ = tx.send(r); // the caller may have timed out
+    });
+    let line = rx
+        .recv_timeout(Duration::from_secs(3))
+        .context("no reply from daemon")??;
+    Ok(serde_json::from_str(&line)?)
+}
+
+/// The daemon's pipe; must match `paths::hook_pipe_name` in agentlinkd and `pipe_name` in
+/// agentlink-hook. `AGENTLINK_PIPE` overrides it.
+#[cfg(windows)]
+fn pipe_name(socket: &std::path::Path) -> String {
+    if let Some(n) = std::env::var_os("AGENTLINK_PIPE") {
+        return n.to_string_lossy().into_owned();
+    }
+    let user: String = std::env::var("USERNAME")
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let key = socket.to_string_lossy().to_lowercase();
+    let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    });
+    format!(r"\\.\pipe\agentlink-{user}-{hash:016x}")
+}
+
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn ctl(_req: &serde_json::Value) -> Result<serde_json::Value> {
     anyhow::bail!("control requests are not implemented on this platform yet")
 }
@@ -49,15 +108,8 @@ pub fn run(json: bool) -> Result<()> {
         println!("notify: {}", crate::notify::parse(n).describe());
     }
     print_keep_awake(&v["keep_awake"]);
-    let devices = v["devices"].as_array().cloned().unwrap_or_default();
-    println!("devices: {}", devices.len());
-    for d in &devices {
-        println!(
-            "  {} {} {}",
-            d["transport"].as_str().unwrap_or("?"),
-            d["peer"].as_str().unwrap_or("?"),
-            d["dev"]["board"].as_str().unwrap_or("")
-        );
+    for line in device_lines(&v) {
+        println!("{line}");
     }
     print_power(&v["power"]);
     let sessions = v["sessions"].as_array().cloned().unwrap_or_default();
@@ -100,6 +152,56 @@ pub fn run(json: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `devices: N` (the watches served), one line each, then a line with the fix for each watch that
+/// links but is not served: untrusted (PROTOCOL.md §8) or not paired (agentlinkd pairing.rs).
+fn device_lines(v: &serde_json::Value) -> Vec<String> {
+    let devices = v["devices"].as_array().cloned().unwrap_or_default();
+    let (served, untrusted): (Vec<_>, Vec<_>) = devices
+        .iter()
+        .partition(|d| d["trusted"].as_bool() != Some(false));
+    let mut out = vec![format!("devices: {}", served.len())];
+    for d in served {
+        out.push(format!(
+            "  {} {} {}",
+            d["transport"].as_str().unwrap_or("?"),
+            d["peer"].as_str().unwrap_or("?"),
+            d["dev"]["board"].as_str().unwrap_or("")
+        ));
+    }
+    for d in untrusted {
+        out.push(format!(
+            "  watch {} ({}) not trusted: run agentlink devices trust {}",
+            watch_name(d["peer"].as_str().unwrap_or("?")),
+            d["transport"].as_str().unwrap_or("?").to_ascii_uppercase(),
+            d["dev"]["uid"].as_str().unwrap_or("UID")
+        ));
+    }
+    for u in v["unpaired"].as_array().into_iter().flatten() {
+        let name = u["name"].as_str().filter(|n| !n.is_empty());
+        let what = if u["pairing"] == true {
+            "pairing (agentlink pair is waiting for the passkey)".to_owned()
+        } else {
+            format!(
+                "not paired: run {}",
+                u["hint"].as_str().unwrap_or("agentlink pair")
+            )
+        };
+        out.push(format!(
+            "  watch {} ({}) {what}",
+            name.or(u["addr"].as_str()).unwrap_or("?"),
+            u["transport"].as_str().unwrap_or("?").to_ascii_uppercase(),
+        ));
+    }
+    out
+}
+
+/// A link peer without its address: `AgentLink-1234 [AA:BB:…]` is `AgentLink-1234`.
+fn watch_name(peer: &str) -> &str {
+    peer.strip_suffix(']')
+        .and_then(|p| p.rsplit_once(" ["))
+        .map_or(peer, |(name, _)| name)
 }
 
 /// What the daemon believes about the user (docs/design/PRESENCE.md), so the user can see why the
@@ -209,4 +311,57 @@ fn print_keep_awake(k: &serde_json::Value) {
             .unwrap_or_default(),
         detail
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_watch_that_is_not_served_says_how_to_fix_it() {
+        let v = json!({
+            "devices": [
+                {"transport": "usb", "peer": "/dev/ttyACM0", "dev": {"board": "m5-dial", "uid": "aa"}, "link": 1},
+                {"transport": "ble", "peer": "AgentLink-5678 [11:22:33:44:55:66]",
+                 "dev": {"board": "m5-dial", "uid": "0102030405060708"}, "trusted": false},
+            ],
+            "unpaired": [
+                {"transport": "ble", "peer": "AgentLink-1234 [AA:BB:CC:DD:EE:FF]", "name": "AgentLink-1234",
+                 "addr": "AA:BB:CC:DD:EE:FF", "why": "no_hello", "for_s": 9, "linked": true,
+                 "hint": "agentlink pair"},
+            ],
+        });
+        assert_eq!(
+            device_lines(&v),
+            vec![
+                "devices: 1",
+                "  usb /dev/ttyACM0 m5-dial",
+                "  watch AgentLink-5678 (BLE) not trusted: run agentlink devices trust 0102030405060708",
+                "  watch AgentLink-1234 (BLE) not paired: run agentlink pair",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_older_daemon_without_unpaired_lists_devices_as_before() {
+        let v = json!({"devices": []});
+        assert_eq!(device_lines(&v), vec!["devices: 0"]);
+        let v =
+            json!({"devices": [], "unpaired": [{"transport": "ble", "name": "", "addr": "AA:BB"}]});
+        assert_eq!(
+            device_lines(&v)[1],
+            "  watch AA:BB (BLE) not paired: run agentlink pair"
+        );
+    }
+
+    #[test]
+    fn a_watch_agentlink_pair_waits_on_reads_as_pairing() {
+        let v = json!({"devices": [], "unpaired": [
+            {"transport": "ble", "name": "AgentLink-1234", "addr": "AA:BB", "pairing": true}]});
+        assert_eq!(
+            device_lines(&v)[1],
+            "  watch AgentLink-1234 (BLE) pairing (agentlink pair is waiting for the passkey)"
+        );
+    }
 }

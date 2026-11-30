@@ -23,7 +23,10 @@ typedef struct {
     bool welcomed;
     bool hello_cycle; /* hellos are being sent on every up transport */
     uint32_t tx_id, last_rx_id;
-    uint32_t last_activity_ms, hello_ms[LINK_N_KINDS];
+    uint32_t hello_ms[LINK_N_KINDS];
+    /* liveness of the welcomed link: its last frame, the last ping, and how many pings in a row
+     * went unanswered */
+    uint32_t last_rx_ms, ping_ms, pings;
     pending_cmd_t pending[LINK_MAX_PENDING];
     link_hooks_t hooks;
 } link_state_t;

@@ -125,8 +125,46 @@ Any device can advertise an `AgentLink-` name, so the daemon serves a Bluetooth 
 watch on USB is added on its own; while the list is empty, the first watch over Bluetooth is added; the
 simulator on 127.0.0.1 is always served. Anything else gets no welcome, no snapshot and no commands, and
 `agentlink status` lists it with `trusted: false`. `agentlink devices` lists the file, `agentlink devices trust
-UID` and `forget UID` edit it; a change applies when the watch next connects. The watch itself only talks
-over an encrypted link paired with the passkey on its screen. End to end: `daemon/tools/trust_e2e.py`.
+UID` and `forget UID` edit it; a refused link looks at the file again every 2 s and is served once its uid is
+listed, otherwise a change applies when the watch next connects. `forget` also removes the Bluetooth bond on
+Linux (BlueZ `RemoveDevice`, by the address `agentlink pair` noted in the file or the daemon links the watch
+on) and says where to remove it on macOS and Windows. The watch itself only talks over an encrypted link
+paired with the passkey on its screen. End to end: `daemon/tools/trust_e2e.py`.
+
+## Pairing
+
+`agentlink pair [--name AgentLink-XXXX] [--address ADDR]` (PROTOCOL.md §8, `agentlink/src/pair.rs`). It asks
+the daemon which watches its BLE transport sees (`{"ctl":"ble_seen"}`, `agentlinkd/src/ble/seen.rs`), so the
+CLI never scans beside it, and picks the only one or the named one. Linux: it registers a BlueZ `Agent1`
+(KeyboardOnly) over the system D-Bus for the pairing (the `dbus` crate btleplug already links), offers to turn
+Bluetooth on or to remove an old bond, calls `Device1.Pair()`, reads the six digits from the terminal
+(`Enter the 6 digits shown on the watch:`, three tries at wrong digits), and sets `Trusted`. macOS and
+Windows show their own passkey prompt when the daemon's link asks for encryption. Either way it then sends
+`{"ctl":"ble_pair"}`: for 3 minutes that watch skips the reconnect cooldown, gets a 90 s connect timeout,
+and a link that has not said hello yet is dropped and remade, so the watch sends a fresh Security Request.
+Last it polls `agentlink status` until the watch is welcomed, adding its uid to `trusted-watches.txt` (with
+the name and address as the comment) if the daemon refused it. On failure it says why in plain words (no
+adapter, Bluetooth off, BlueZ not running, digits wrong, timed out) and prints the manual steps.
+`--json` prints `{ok, name, addr, uid, welcomed}`.
+
+A watch that is not paired with this PC links over Bluetooth but never says hello, so the daemon flags it
+(`agentlinkd/src/pairing.rs`, issue 20261127-f77e) when the link sends no hello within 8 s, when a GATT step
+fails with insufficient authentication or encryption, or when the watch drops the link before its hello. It
+logs that once per watch and `agentlink status` shows it until a hello clears it (90 s after its last link):
+
+```text
+devices: 0
+  watch AgentLink-1234 (BLE) not paired: run agentlink pair
+  watch AgentLink-5678 (BLE) not trusted: run agentlink devices trust 0102030405060708
+```
+
+`devices:` counts only the watches served. `--json` has the flags under `unpaired` (`transport`, `peer`,
+`name`, `addr`, `why`: `no_hello` / `auth` / `dropped`, `for_s`, `linked`, `hint`) and untrusted watches
+in `devices` with `trusted: false`. While `agentlink pair` waits on a watch (its `ble_pair` window), the
+watch's entry has `pairing: true` and reads `pairing (agentlink pair is waiting for the passkey)` instead;
+`ble_seen` gives each watch its `unpaired` reason, which `agentlink pair` prints before it pairs. There is
+no desktop notification. `AGENTLINK_TRUST_WS_AS_BLE` (test
+only) watches WebSocket links the same way.
 
 ## Files written
 

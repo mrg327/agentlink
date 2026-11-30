@@ -20,6 +20,7 @@ mod keys;
 mod lastmsg;
 mod notify;
 mod ota;
+mod pairing;
 mod paths;
 mod pointer;
 mod power;
@@ -92,6 +93,7 @@ async fn main() -> Result<()> {
                 "uptime_s": registry::now_unix().saturating_sub(started),
                 "host": shared.host,
                 "devices": shared.devices.lock().unwrap().values().collect::<Vec<_>>(),
+                "unpaired": shared.pairing.status(),
                 "power": shared.power.status(),
                 "sessions": shared.registry.snapshot(),
                 "remotes": shared.registry.remotes(),
@@ -137,7 +139,7 @@ async fn main() -> Result<()> {
     }
     if env_enabled("AGENTLINK_BLE") {
         tokio::spawn(accept_loop(
-            Box::new(ble::BleTransport::new()),
+            Box::new(ble::BleTransport::new(Arc::clone(&shared.pairing))),
             shared.clone(),
         ));
     }

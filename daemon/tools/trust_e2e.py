@@ -6,8 +6,11 @@
 
 The daemon judges WebSocket links like BLE ones (AGENTLINK_TRUST_WS_AS_BLE, test only). Checks: the
 first watch is recorded and served (welcome); a second watch is refused (no welcome, no snapshot,
-listed with trusted false in `agentlink status`); `agentlink devices trust` lets it in on its next
-connection; `forget` shuts it out again. The user's own daemon is left alone.
+listed with trusted false in `agentlink status`); `agentlink devices trust` lets it in on the link
+it already holds (the daemon rereads the list, as `agentlink pair` needs) and on its next
+connection; `forget` shuts it out again; `{"ctl":"ble_seen"}` answers with the BLE transport off; a
+watch that links but sends no hello (an unpaired BLE watch) shows as not paired in `agentlink
+status` until its hello. The user's own daemon is left alone.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -88,6 +92,20 @@ async def connect(uid_hex: str, wait: float = 2.0) -> tuple[bool, list[Any], Any
     """
     ws = await websockets.connect(f"ws://127.0.0.1:{PORT}/")
     await ws.send(cbor2.dumps(hello(uid_hex)))
+    welcomed, seen = await collect(ws, wait)
+    return welcomed, seen, ws
+
+
+async def collect(ws: Any, wait: float) -> tuple[bool, list[Any]]:
+    """Collects what the daemon sends on an open link for a while.
+
+    Args:
+        ws: The fake watch's socket.
+        wait: Seconds to collect.
+
+    Returns:
+        Whether a welcome came, and the message types seen.
+    """
     seen: list[Any] = []
     end = time.time() + wait
     while time.time() < end:
@@ -97,7 +115,20 @@ async def connect(uid_hex: str, wait: float = 2.0) -> tuple[bool, list[Any], Any
             break
         m = cbor2.loads(raw if isinstance(raw, bytes) else raw.encode())
         seen.append(m.get(0))
-    return 2 in seen, seen, ws
+    return 2 in seen, seen
+
+
+def ctl(req: dict[str, Any]) -> Any:
+    """Sends one control request over the scratch daemon's hook socket and returns the reply.
+
+    Args:
+        req: The request, as `{"ctl": ...}`.
+    """
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(3)
+        s.connect(f"{HOME}/hook.sock")
+        s.sendall((json.dumps(req) + "\n").encode())
+        return json.loads(s.makefile().readline() or "{}")
 
 
 def status_devices() -> list[Any]:
@@ -121,8 +152,14 @@ async def scenario() -> None:
     check("second watch sees no snapshot or session", not ({3, 4, 6} & set(seen)))
     untrusted = [d for d in status_devices() if d.get("trusted") is False]
     check("status lists one untrusted watch", len(untrusted) == 1)
-    await ws_b.close()
+    check(
+        "status text says how to trust it",
+        f"not trusted: run agentlink devices trust {b}" in cli("status"),
+    )
     check("trust it", "trusted" in cli("devices", "trust", b))
+    welcomed, _ = await collect(ws_b, 4.0)
+    check("the refused link is served once trusted, without reconnecting", welcomed)
+    await ws_b.close()
     welcomed, _, ws_b = await connect(b)
     check("trusted watch is served on its next connection", welcomed)
     await ws_b.close()
@@ -131,6 +168,39 @@ async def scenario() -> None:
     check("forgotten watch is refused again", not welcomed)
     await ws_b.close()
     await ws_a.close()
+    await silent_watch(a)
+    ble = ctl({"ctl": "ble_seen"})
+    check("ble_seen answers with BLE off", ble.get("ok") is True and ble.get("ble") is False)
+
+
+async def silent_watch(uid_hex: str) -> None:
+    """A watch that links but stays silent past the hello timeout (8 s), then says hello.
+
+    Args:
+        uid_hex: A trusted watch's device uid, as hex.
+    """
+    ws = await websockets.connect(f"ws://127.0.0.1:{PORT}/")
+    await asyncio.sleep(9.0)
+    try:
+        unpaired = json.loads(cli("--json", "status")).get("unpaired", [])
+    except json.JSONDecodeError:
+        unpaired = []
+    check(
+        "a silent watch is listed as not paired", [u.get("why") for u in unpaired] == ["no_hello"]
+    )
+    check(
+        "status text says to run agentlink pair", "not paired: run agentlink pair" in cli("status")
+    )
+    await ws.send(cbor2.dumps(hello(uid_hex)))
+    raw = await asyncio.wait_for(ws.recv(), 2.0)
+    m = cbor2.loads(raw if isinstance(raw, bytes) else raw.encode())
+    check("its hello is welcomed", m.get(0) == 2)
+    try:
+        unpaired = json.loads(cli("--json", "status")).get("unpaired", [])
+    except json.JSONDecodeError:
+        unpaired = ["?"]
+    check("the hello clears it", unpaired == [])
+    await ws.close()
 
 
 def main() -> int:

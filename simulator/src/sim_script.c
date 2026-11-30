@@ -129,6 +129,7 @@ typedef enum {
     E_BTN,
     E_MOTION,
     E_CONNECT,
+    E_HOST_SILENT,
     E_RX,
     E_UI,
     E_SHOT,
@@ -318,7 +319,7 @@ static void btn(uint32_t *t, int b, uint32_t down_at, uint32_t up_at)
 
 static int s_last_x, s_last_y; /* where `press` put the finger, for `release` */
 
-static void on_device_tx(const uint8_t *frame, size_t len);
+static void on_device_tx(int kind, const uint8_t *frame, size_t len);
 
 /* ── the stub toy (toy_stub): proves the toy host, raw keys, the gate, yield and return ── */
 static struct {
@@ -579,13 +580,16 @@ static bool parse_line(char *line, uint32_t *t)
     } else if (!strcmp(cmd, "shake")) {
         add(*t, E_MOTION, HAL_MOTION_SHAKE, 0, 0, NULL);
         *t += 100;
-    } else if (!strcmp(cmd, "connect") || !strcmp(cmd, "disconnect")) {
+    } else if (!strcmp(cmd, "connect") || !strcmp(cmd, "disconnect") ||
+               !strcmp(cmd, "host_silent") || !strcmp(cmd, "host_back")) {
         /* optional transport: usb | ble | ble2 (the second central) (default: the WS fake link) */
         int kind = !strncmp(arg, "usb", 3)    ? HAL_LINK_USB
                    : !strncmp(arg, "ble2", 4) ? HAL_LINK_BLE2
                    : !strncmp(arg, "ble", 3)  ? HAL_LINK_BLE
                                               : HAL_LINK_WS;
-        add(*t, E_CONNECT, cmd[0] == 'c', kind, 0, NULL);
+        bool host = cmd[0] == 'h';
+        add(*t, host ? E_HOST_SILENT : E_CONNECT,
+            host ? !strcmp(cmd, "host_silent") : cmd[0] == 'c', kind, 0, NULL);
         *t += 50;
     } else if (!strcmp(cmd, "rx") && arg[0]) {
         int kind = HAL_LINK_WS;
@@ -1361,7 +1365,7 @@ static void inject_detail(uint32_t rid, uint32_t sid, uint32_t off, uint32_t tot
     sim_link_inject_rx(buf, n);
 }
 
-static void on_device_tx(const uint8_t *frame, size_t len);
+static void on_device_tx(int kind, const uint8_t *frame, size_t len);
 
 /* The stand-in daemon's last message (`message`). */
 static char s_msg[SERVE_MAX + 1];
@@ -1655,7 +1659,7 @@ static uint8_t *s_dump;      /* records received after `bench stop` */
 static size_t s_dump_n;
 static bool s_dump_last;
 
-static void on_device_tx(const uint8_t *frame, size_t len);
+static void on_device_tx(int kind, const uint8_t *frame, size_t len);
 
 static void send_stroke(int dt, const char *text)
 {
@@ -1754,13 +1758,44 @@ static void expect_cmd(const char *name)
     s_cmds_seen = 0;
 }
 
-/* The device sent a frame: answer a `cmd detail` for the served request like the daemon does. */
-static void on_device_tx(const uint8_t *frame, size_t len)
+/* `host_silent KIND`: the stand-in daemon on that fake transport stops answering pings, like a
+ * host that closed the port with the cable still in (issue 20261127-9140); `host_back` undoes it.
+ */
+static bool s_host_silent[HAL_LINK_PORTS];
+
+/* A ping on a fake transport gets a pong on the same transport, as agentlinkd answers one. */
+static void answer_ping(int kind, uint32_t id)
+{
+    if (kind < 0 || kind >= HAL_LINK_PORTS || s_host_silent[kind]) return;
+    static struct envelope_r pong;
+    memset(&pong, 0, sizeof pong);
+    pong.envelope_choice = envelope_msg_pong_m_c;
+    struct hdr_r *h = &pong.envelope_msg_pong_m.msg_pong_hdr_m;
+    h->hdr_uint1uint = ++s_rx_id;
+    h->hdr_uint2uint_present = true;
+    h->hdr_uint2uint.hdr_uint2uint = id;
+    static uint8_t buf[64];
+    size_t n = 0;
+    if (cbor_encode_envelope(buf, sizeof buf, &pong, &n) != ZCBOR_SUCCESS) {
+        fail("cannot encode", "pong");
+        return;
+    }
+    sim_log("fake_pong", "\"transport\":%d,\"re\":%u", kind, (unsigned)id);
+    sim_link_inject_rx_kind(kind, buf, n);
+}
+
+/* The device sent a frame: answer a ping, and a `cmd detail` for the served request, like the
+ * daemon does. */
+static void on_device_tx(int kind, const uint8_t *frame, size_t len)
 {
     static struct envelope_r env;
     size_t used = 0;
     memset(&env, 0, sizeof env);
     if (cbor_decode_envelope(frame, len, &env, &used) != ZCBOR_SUCCESS) return;
+    if (env.envelope_choice == envelope_msg_ping_m_c) {
+        answer_ping(kind, env.envelope_msg_ping_m.msg_ping_hdr_m.hdr_uint1uint);
+        return;
+    }
     if (env.envelope_choice == envelope_msg_dbg_frames_m_c) {
         on_bench_frames(&env.envelope_msg_dbg_frames_m.msg_dbg_frames_dbg_frames_m);
         return;
@@ -1991,7 +2026,14 @@ static void run(const ev_t *e)
     case E_PTR: sim_input_pointer(e->a, e->b, e->c); break;
     case E_BTN: sim_input_button(e->a, e->b); break;
     case E_MOTION: sim_input_motion((hal_motion_kind_t)e->a); break;
-    case E_CONNECT: sim_link_set_connected_kind(e->b, e->a); break;
+    case E_CONNECT:
+        sim_link_set_tx_tap(on_device_tx); /* the stand-in daemon answers pings from the start */
+        sim_link_set_connected_kind(e->b, e->a);
+        break;
+    case E_HOST_SILENT:
+        s_host_silent[e->b] = e->a;
+        sim_log("host_silent", "\"transport\":%d,\"on\":%d", e->b, e->a);
+        break;
     case E_RX: send_hex_kind(e->b, e->text); break;
     case E_UI: core_dump_ui_state(); break;
     case E_STROKE: send_stroke(e->a, e->text); break;

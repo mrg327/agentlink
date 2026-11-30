@@ -173,7 +173,6 @@ clippy::missing_errors_doc	daemon/crates/agentlink-delta/src/lib.rs	1
 clippy::missing_errors_doc	daemon/crates/agentlink-keys/src/layout.rs	2
 clippy::missing_errors_doc	daemon/crates/agentlink-proto/src/envelope.rs	2
 clippy::missing_panics_doc	daemon/crates/agentlink-keys/src/synth.rs	1
-clippy::needless_continue	daemon/crates/agentlinkd/src/device.rs	1
 clippy::needless_continue	daemon/crates/agentlinkd/src/prompt.rs	1
 clippy::needless_continue	daemon/crates/agentlinkd/src/turn.rs	1
 clippy::needless_continue	daemon/crates/agentlinkd/src/ws.rs	1
