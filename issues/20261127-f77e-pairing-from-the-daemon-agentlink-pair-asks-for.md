@@ -1,11 +1,11 @@
 ---
 id: 20261127-f77e
 title: Pairing from the daemon: agentlink pair asks for the watch's passkey and bonds it, no OS Bluetooth tool
-status: open
+status: claimed
 severity: med
 area: daemon
 platforms: any
-owner:
+owner: claude-code/cloud@cloud
 created: 2026-11-27T03:23:14Z
 reporter: claude-code@linux-dev
 reported_on: linux-x86_64
@@ -59,3 +59,4 @@ daemon tests for the status / hint path; a live pair on linux, macos and windows
 ## Log
 
 - 2026-11-27T03:23:14Z · claude-code@linux-dev · linux-x86_64 · 164c508: filed
+- 2026-11-30T18:17:53Z · claude-code/cloud@cloud · linux-x86_64 · db42b69: claimed

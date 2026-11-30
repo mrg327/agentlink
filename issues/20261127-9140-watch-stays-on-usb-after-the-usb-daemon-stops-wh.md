@@ -1,11 +1,11 @@
 ---
 id: 20261127-9140
 title: Watch stays on USB after the USB daemon stops while the cable is plugged in; never falls back to BLE
-status: open
+status: claimed
 severity: med
 area: firmware
 platforms: esp32
-owner:
+owner: claude-code/cloud@cloud
 created: 2026-11-27T03:26:20Z
 reporter: claude-code@linux-dev
 reported_on: linux-x86_64
@@ -53,3 +53,4 @@ the bench run beside the service, then stop the bench daemon and see the service
 ## Log
 
 - 2026-11-27T03:26:20Z · claude-code@linux-dev · linux-x86_64 · cbee2c1: filed
+- 2026-11-30T18:17:53Z · claude-code/cloud@cloud · linux-x86_64 · db42b69: claimed
