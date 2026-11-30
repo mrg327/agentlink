@@ -8,6 +8,7 @@ mod graph;
 mod hooks;
 mod notify;
 mod ota;
+mod pair;
 mod power;
 mod remote;
 mod remotes;
@@ -37,7 +38,7 @@ struct Cli {
 enum DevicesCmd {
     /// Serve this watch over Bluetooth (its uid, as `agentlink status` shows it).
     Trust { uid: String },
-    /// Stop serving this watch over Bluetooth.
+    /// Stop serving this watch over Bluetooth, and remove its Bluetooth bond where the OS lets us.
     Forget { uid: String },
 }
 
@@ -45,6 +46,16 @@ enum DevicesCmd {
 enum Cmd {
     /// Ask the running daemon for its status.
     Status,
+    /// Pair the watch over Bluetooth: type the 6 digits it shows, and it is bonded, trusted and
+    /// linked (PROTOCOL.md §8).
+    Pair {
+        /// The watch's name, as it advertises it (AgentLink-XXXX); needed when several are near.
+        #[arg(long)]
+        name: Option<String>,
+        /// The watch's Bluetooth address (AA:BB:CC:DD:EE:FF).
+        #[arg(long)]
+        address: Option<String>,
+    },
     /// The watches served over Bluetooth (PROTOCOL.md §8); with no subcommand, list them.
     Devices {
         #[command(subcommand)]
@@ -271,6 +282,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Status => status::run(cli.json),
+        Cmd::Pair { name, address } => pair::run(cli.json, &pair::Opts { name, address }),
         Cmd::Devices { cmd } => match cmd {
             None => {
                 devices::list(cli.json);

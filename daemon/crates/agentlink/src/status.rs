@@ -26,8 +26,67 @@ pub(crate) fn ctl(req: &serde_json::Value) -> Result<serde_json::Value> {
     Ok(serde_json::from_str(&line)?)
 }
 
-// TODO(windows): named pipe client.
-#[cfg(not(unix))]
+/// Windows: the same request over the daemon's named pipe (agentlinkd ipc.rs). The reply is read
+/// on a helper thread, so a silent daemon cannot hold the CLI.
+#[cfg(windows)]
+pub(crate) fn ctl(req: &serde_json::Value) -> Result<serde_json::Value> {
+    use anyhow::Context;
+    use std::io::{BufRead, BufReader, Write};
+    use std::time::Duration;
+
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let name = pipe_name(&crate::home().join("hook.sock"));
+    let mut tries = 0;
+    let mut pipe = loop {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&name)
+        {
+            Ok(f) => break f,
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && tries < 5 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("agentlinkd is not running (cannot open {name})"))
+            }
+        }
+    };
+    pipe.write_all(format!("{req}\n").as_bytes())?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let r = BufReader::new(pipe).read_line(&mut line).map(|_| line);
+        let _ = tx.send(r); // the caller may have timed out
+    });
+    let line = rx
+        .recv_timeout(Duration::from_secs(3))
+        .context("no reply from daemon")??;
+    Ok(serde_json::from_str(&line)?)
+}
+
+/// The daemon's pipe; must match `paths::hook_pipe_name` in agentlinkd and `pipe_name` in
+/// agentlink-hook. `AGENTLINK_PIPE` overrides it.
+#[cfg(windows)]
+fn pipe_name(socket: &std::path::Path) -> String {
+    if let Some(n) = std::env::var_os("AGENTLINK_PIPE") {
+        return n.to_string_lossy().into_owned();
+    }
+    let user: String = std::env::var("USERNAME")
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let key = socket.to_string_lossy().to_lowercase();
+    let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    });
+    format!(r"\\.\pipe\agentlink-{user}-{hash:016x}")
+}
+
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn ctl(_req: &serde_json::Value) -> Result<serde_json::Value> {
     anyhow::bail!("control requests are not implemented on this platform yet")
 }

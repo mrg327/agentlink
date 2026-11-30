@@ -65,11 +65,15 @@ Run the daemon (`cargo run -p agentlinkd` in `daemon/`; see `daemon/README.md`).
 - **Wrist or lanyard:** on battery over Bluetooth, with your own band through the strap
   holes. Battery life depends on the power work in issues 20261123-d569 and 20261117-0d15.
 
-**Pairing over Bluetooth.** The first time a PC connects, the watch shows a six-digit passkey and the PC's
-Bluetooth prompt asks for it; after that the two reconnect on their own. On Linux the prompt needs a Bluetooth
-agent (any desktop has one; otherwise `bluetoothctl`, `agent on`, `pair <address>`). On Windows, if no prompt
-appears, pair the watch once in Settings › Bluetooth. The daemon serves only watches it trusts: one on USB,
-or the first over Bluetooth; add another with `agentlink devices trust <uid>` (`daemon/README.md`).
+**Pairing over Bluetooth.** With the daemon running, run `agentlink pair` (add `--name AgentLink-XXXX` when
+several watches are near). The watch shows a six-digit passkey; on Linux type it into the terminal, on macOS
+and Windows into the prompt your computer shows. `agentlink pair` then bonds the watch, trusts it and waits
+until the daemon links it; after that the two reconnect on their own. By hand instead: on Linux, run
+`bluetoothctl`, then `agent KeyboardOnly`, `default-agent`, `pair ADDRESS` (type the digits), `trust ADDRESS`;
+on Windows, Settings › Bluetooth & devices › Add device; on macOS, type the digits into the "Bluetooth
+Pairing Request" dialog that shows when the daemon connects. The daemon serves only watches it trusts: one on
+USB, the first over Bluetooth, or one `agentlink pair` added; add another with `agentlink devices trust UID`,
+and `agentlink devices forget UID` drops it and its bond (`daemon/README.md`).
 
 **macOS permissions**
 

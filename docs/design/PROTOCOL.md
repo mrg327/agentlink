@@ -565,11 +565,15 @@ this key before the next finish after the file changed; it reaches only devices 
 **As built (2026-11-25), step 1 of the above:** BLE pairing is done by the link layer: LE Secure Connections,
 passkey shown on the watch (`BLE_HS_IO_DISPLAY_ONLY`, MITM), bonds in NVS; the watch sends a Security Request
 on connect and reports a central to the core only once the link is encrypted with an authenticated key (board
-Kconfig `AGENTLINK_BLE_SECURE`). The PC's Bluetooth settings ask for the passkey once per host. The daemon
+Kconfig `AGENTLINK_BLE_SECURE`). The passkey is typed once per host: `agentlink pair` (2026-11-30, issue
+20261127-f77e) bonds the watch, on Linux with its own BlueZ agent (KeyboardOnly) and the digits typed in the
+terminal, on macOS and Windows through the OS prompt that the watch's Security Request raises, then trusts
+the bond at the OS level and the uid in `trusted-watches.txt` (daemon/README.md §Pairing). The daemon
 serves a BLE watch only when its uid is in `trusted-watches.txt` (USB and the first BLE watch are added on
-their own; `agentlink devices`); an unknown watch gets no welcome and no snapshot. This stops eavesdropping
-and a stranger's device, but the uid is not a secret: a device that copies a trusted watch's uid and address
-is not caught until the app-layer keys of items 1-2 exist.
+their own; `agentlink pair`, `agentlink devices`); an unknown watch gets no welcome and no snapshot, and is
+served as soon as its uid is listed. This stops eavesdropping and a stranger's device, but the uid is not a
+secret: a device that copies a trusted watch's uid and address is not caught until the app-layer keys of
+items 1-2 exist.
 
 **As built (2026-11-30), a watch that is not paired:** without a bond (BlueZ with no agent to enter the
 passkey, say) the Security Request fails, the BLE link stays up and the watch never sends `hello`. The
