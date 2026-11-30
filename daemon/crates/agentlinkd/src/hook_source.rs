@@ -172,6 +172,11 @@ where
         let reply = match v.get("ctl").and_then(Value::as_str) {
             Some("status") => Some(status()),
             Some("graph") => Some(graph_reply(registry, &v)),
+            Some("ble_seen") => Some(crate::ble::seen::json()),
+            Some("ble_pair") => Some(crate::ble::seen::want(crate::ble::seen::Want {
+                name: v["name"].as_str().map(str::to_owned),
+                addr: v["addr"].as_str().map(str::to_owned),
+            })),
             Some("remote_attach") => {
                 let (reply, guard) = remote::open_attach(&env, &v);
                 attach_guard = guard.or(attach_guard); // dropping the old guard closes it

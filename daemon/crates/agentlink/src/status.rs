@@ -121,11 +121,18 @@ fn device_lines(v: &serde_json::Value) -> Vec<String> {
     }
     for u in v["unpaired"].as_array().into_iter().flatten() {
         let name = u["name"].as_str().filter(|n| !n.is_empty());
+        let what = if u["pairing"] == true {
+            "pairing (agentlink pair is waiting for the passkey)".to_owned()
+        } else {
+            format!(
+                "not paired: run {}",
+                u["hint"].as_str().unwrap_or("agentlink pair")
+            )
+        };
         out.push(format!(
-            "  watch {} ({}) not paired: run {}",
+            "  watch {} ({}) {what}",
             name.or(u["addr"].as_str()).unwrap_or("?"),
             u["transport"].as_str().unwrap_or("?").to_ascii_uppercase(),
-            u["hint"].as_str().unwrap_or("agentlink pair")
         ));
     }
     out
@@ -286,6 +293,16 @@ mod tests {
         assert_eq!(
             device_lines(&v)[1],
             "  watch AA:BB (BLE) not paired: run agentlink pair"
+        );
+    }
+
+    #[test]
+    fn a_watch_agentlink_pair_waits_on_reads_as_pairing() {
+        let v = json!({"devices": [], "unpaired": [
+            {"transport": "ble", "name": "AgentLink-1234", "addr": "AA:BB", "pairing": true}]});
+        assert_eq!(
+            device_lines(&v)[1],
+            "  watch AgentLink-1234 (BLE) pairing (agentlink pair is waiting for the passkey)"
         );
     }
 }

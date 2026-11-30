@@ -129,9 +129,18 @@ impl Pairing {
         }
     }
 
-    /// The flagged watches for `agentlink status`, oldest first.
+    /// The flagged watches for `agentlink status`, oldest first. `pairing` is true while
+    /// `agentlink pair` waits on that watch (ble/seen.rs): its silence is the pairing under way.
     pub fn status(&self) -> Vec<Value> {
-        self.status_at(Instant::now())
+        let mut shown = self.status_at(Instant::now());
+        for u in &mut shown {
+            let now = crate::ble::seen::pairing(
+                u["name"].as_str().unwrap_or(""),
+                u["addr"].as_str().unwrap_or(""),
+            );
+            u["pairing"] = json!(now);
+        }
+        shown
     }
 
     fn status_at(&self, now: Instant) -> Vec<Value> {

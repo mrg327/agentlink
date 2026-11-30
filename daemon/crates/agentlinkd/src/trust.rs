@@ -7,7 +7,7 @@
 //! - WebSocket: the simulator on 127.0.0.1, trusted.
 //! - BLE: trusted when listed. While the list is empty, the first BLE watch is recorded and trusted
 //!   (so a watch that worked before this list existed keeps working); after that, a new watch needs
-//!   a USB connection or `agentlink devices trust UID`.
+//!   a USB connection, `agentlink pair` or `agentlink devices trust UID`.
 //!
 //! **Test only:** `AGENTLINK_TRUST_WS_AS_BLE` judges WebSocket links like BLE ones (device.rs).
 
@@ -49,6 +49,12 @@ pub fn decide(listed: &[String], uid: &str, transport: &str) -> Verdict {
         "ble" => Verdict::Refused,
         _ => Verdict::Trusted,
     }
+}
+
+/// Whether `uid` is in the list in `path`; a list that cannot be read lists nothing.
+pub fn listed(path: &Path, uid: &str) -> bool {
+    let uid = uid.to_ascii_lowercase();
+    std::fs::read_to_string(path).is_ok_and(|t| parse(&t).contains(&uid))
 }
 
 /// Decides for `uid` with the list in `path`, and records it when the verdict adds it. A list that
@@ -127,6 +133,8 @@ mod tests {
         assert_eq!(check(&path, "bb02", "ble"), Verdict::Trusted);
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(parse(&text), l(&["aa01", "bb02"]));
+        assert!(listed(&path, "BB02"));
+        assert!(!listed(&path, "cc03"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

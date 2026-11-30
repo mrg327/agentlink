@@ -1,6 +1,7 @@
 //! BLE GATT transport, btleplug central (PROTOCOL §1: rx/tx characteristics, 1-byte fragment header).
 
 mod frag;
+pub mod seen;
 
 use crate::pairing::{Pairing, Why};
 use crate::transport::{Link, Transport};
@@ -36,6 +37,9 @@ const UNAVAILABLE_RETRY: Duration = Duration::from_secs(15);
 const RESCAN: Duration = Duration::from_secs(10);
 const CONNECT_COOLDOWN: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// While `agentlink pair` waits on the watch: the OS may hold `connect` / `subscribe` until the user
+/// has typed the passkey into its prompt.
+const PAIR_CONNECT_TIMEOUT: Duration = Duration::from_secs(90);
 const LIVENESS_POLL: Duration = Duration::from_secs(2);
 
 type Active = Arc<Mutex<HashSet<String>>>;
@@ -53,6 +57,7 @@ pub struct BleTransport {
 
 impl BleTransport {
     pub fn new(pairing: Arc<Pairing>) -> Self {
+        seen::started(Arc::clone(&pairing));
         let write_len = parse_write_len(std::env::var("AGENTLINK_BLE_WRITE_LEN").ok().as_deref());
         Self {
             adapter: None,
@@ -88,23 +93,15 @@ impl BleTransport {
         Ok(adapter)
     }
 
-    /// Finds a not-yet-linked device advertising our service.
+    /// Finds a not-yet-linked device advertising our service, and notes every one it sees for
+    /// `agentlink pair` (seen.rs).
     async fn find_candidate(
         &mut self,
         adapter: &Adapter,
     ) -> anyhow::Result<Option<(Peripheral, String, String)>> {
+        let mut found = None;
         for p in adapter.peripherals().await? {
             let key = format!("{:?}", p.id());
-            if self.active.lock().unwrap().contains(&key) {
-                continue;
-            }
-            if self
-                .cooldown
-                .get(&key)
-                .is_some_and(|t| t.elapsed() < CONNECT_COOLDOWN)
-            {
-                continue;
-            }
             let Some(props) = p.properties().await? else {
                 continue;
             };
@@ -113,9 +110,21 @@ impl BleTransport {
             if !ours || self.pin_name.as_ref().is_some_and(|pin| *pin != name) {
                 continue;
             }
-            return Ok(Some((p, name, props.address.to_string())));
+            let addr = props.address.to_string();
+            seen::note(&key, &name, &addr, props.rssi);
+            if found.is_some() || self.active.lock().unwrap().contains(&key) {
+                continue;
+            }
+            let cooling = self
+                .cooldown
+                .get(&key)
+                .is_some_and(|t| t.elapsed() < CONNECT_COOLDOWN);
+            if cooling && !seen::pairing(&name, &addr) {
+                continue;
+            }
+            found = Some((p, name, addr));
         }
-        Ok(None)
+        Ok(found)
     }
 }
 
@@ -132,8 +141,12 @@ impl Transport for BleTransport {
         let mut last_scan = Instant::now();
         loop {
             let adapter = match self.adapter().await {
-                Ok(a) => a,
+                Ok(a) => {
+                    seen::unavailable(None);
+                    a
+                }
                 Err(e) => {
+                    seen::unavailable(Some(format!("{e:#}")));
                     if !unavailable_logged {
                         tracing::warn!(
                             "ble unavailable ({e:#}); retrying every {}s",
@@ -156,8 +169,13 @@ impl Transport for BleTransport {
                     };
                     let peer = label(&name, &addr);
                     let pairing = Arc::clone(&self.pairing);
+                    let wait = if seen::pairing(&name, &addr) {
+                        PAIR_CONNECT_TIMEOUT
+                    } else {
+                        CONNECT_TIMEOUT
+                    };
                     match tokio::time::timeout(
-                        CONNECT_TIMEOUT,
+                        wait,
                         open(p.clone(), name, addr, self.write_len, guard, pairing),
                     )
                     .await
@@ -205,6 +223,7 @@ struct ActiveGuard {
 impl Drop for ActiveGuard {
     fn drop(&mut self) {
         self.active.lock().unwrap().remove(&self.key);
+        seen::linked(&self.key, false);
     }
 }
 
@@ -288,6 +307,7 @@ async fn open(
         "mtu"
     };
     tracing::info!("ble linked to {name} [{addr}], mtu {mtu}, write chunk {chunk} B ({how})");
+    seen::linked(&guard.key, true);
     Ok(BleLink {
         p,
         rx_char,
@@ -298,6 +318,8 @@ async fn open(
         degraded: false,
         last_chunk: chunk,
         pairing,
+        relink: seen::relink(),
+        heard: false,
         _guard: guard,
     })
 }
@@ -313,6 +335,9 @@ pub struct BleLink {
     degraded: bool,
     last_chunk: usize,
     pairing: Arc<Pairing>,
+    /// `agentlink pair` asked for a fresh link (seen.rs); followed only until the first frame.
+    relink: tokio::sync::watch::Receiver<u64>,
+    heard: bool,
     _guard: ActiveGuard,
 }
 
@@ -370,7 +395,22 @@ impl Link for BleLink {
     }
 
     async fn recv(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
-        Ok(self.rx.recv().await)
+        loop {
+            tokio::select! {
+                m = self.rx.recv() => {
+                    self.heard |= m.is_some();
+                    return Ok(m);
+                }
+                Ok(()) = self.relink.changed(), if !self.heard => {
+                    // A watch that never said hello is waiting on pairing: a new link makes it send
+                    // a fresh Security Request, so the OS prompts while the user is looking.
+                    if seen::pairing(&self.name, &self.addr) {
+                        tracing::info!("ble relinking {} for pairing", self.name);
+                        return Ok(None);
+                    }
+                }
+            }
+        }
     }
 }
 

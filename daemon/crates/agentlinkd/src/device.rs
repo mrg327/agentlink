@@ -519,8 +519,10 @@ pub async fn run_link(
     let Some(hello) = await_hello(&shared, &mut c, &peer, transport).await? else {
         return Ok(());
     };
-    if !trusted(&shared, &c, &peer, transport, &hello.1) {
-        return refuse(&shared, &mut c, &peer, transport, &hello.1).await;
+    if !trusted(&shared, &c, &peer, transport, &hello.1)
+        && !refuse(&shared, &mut c, &peer, transport, &hello.1).await?
+    {
+        return Ok(());
     }
     let link_id = shared.next_link.fetch_add(1, Ordering::Relaxed);
     let mut dev_key = None;
@@ -600,6 +602,9 @@ async fn await_hello(
     got
 }
 
+/// How often a refused watch's link looks at `trusted-watches.txt` again.
+const TRUST_RECHECK: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// PROTOCOL.md §8: whether this PC serves the watch that sent `hello` on `transport` (trust.rs).
 fn trusted(shared: &Shared, c: &Conn, peer: &str, transport: &str, hello: &Hello) -> bool {
     let uid = hex::encode(hello.dev.uid);
@@ -633,14 +638,15 @@ fn trusted(shared: &Shared, c: &Conn, peer: &str, transport: &str, hello: &Hello
 
 /// An untrusted watch: no welcome, no snapshot, nothing it sends is acted on. The link stays open
 /// and silent until it drops, so the transport does not reconnect in a loop; `agentlink status`
-/// lists it with `trusted: false` meanwhile.
+/// lists it with `trusted: false` meanwhile. Returns `true` once the watch is listed after all
+/// (`agentlink pair` or `agentlink devices trust`), so the link is served from its hello on.
 async fn refuse(
     shared: &Shared,
     c: &mut Conn,
     peer: &str,
     transport: &'static str,
     hello: &Hello,
-) -> Result<()> {
+) -> Result<bool> {
     let key = format!("untrusted:{}", hex::encode(hello.dev.uid));
     let info = serde_json::to_value(&hello.dev).unwrap_or_default();
     if let Ok(mut d) = shared.devices.lock() {
@@ -649,11 +655,21 @@ async fn refuse(
             json!({"transport": transport, "peer": peer, "dev": info, "trusted": false}),
         );
     }
+    let uid = hex::encode(hello.dev.uid);
+    let mut recheck = tokio::time::interval(TRUST_RECHECK);
     let res = loop {
-        match c.recv().await {
-            Ok(Some(_)) => {} // dropped unread
-            Ok(None) => break Ok(()),
-            Err(e) => break Err(e),
+        tokio::select! {
+            r = c.recv() => match r {
+                Ok(Some(_)) => {} // dropped unread
+                Ok(None) => break Ok(false),
+                Err(e) => break Err(e),
+            },
+            _ = recheck.tick() => {
+                if crate::trust::listed(&crate::paths::trusted_watches(), &uid) {
+                    tracing::info!("{peer}: watch {uid} is trusted now, serving it");
+                    break Ok(true);
+                }
+            }
         }
     };
     if let Ok(mut d) = shared.devices.lock() {
