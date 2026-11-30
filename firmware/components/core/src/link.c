@@ -15,7 +15,15 @@ MODEL_EXT_BSS struct envelope_r g_tx_env;
 #define USB_PREFER_MS 5000
 #define USB_PREFER_BACKOFF_MS 30000
 static uint32_t s_usb_offer_gap = USB_PREFER_MS;
+/* Liveness (issue 20261127-9140): the watch pings a welcomed link after this much silence and
+ * counts it lost when SILENT_PINGS pings in a row go unanswered for one more interval each, i.e.
+ * after (SILENT_PINGS + 1) intervals without a frame. Alone, a minute: the idle ping is a power
+ * choice (POWER.md) and a lost link has nowhere to fall back to. While another transport is up
+ * (USB plugged in, a second BLE central) a short interval lets that one take over within seconds;
+ * the daemon's own USB pings (every 5 s) keep a live USB link from ever needing one. */
 #define IDLE_PING_MS 60000
+#define BACKUP_PING_MS 4000
+#define SILENT_PINGS 2
 
 static uint32_t s_now_ms;
 
@@ -53,6 +61,25 @@ static void start_handshake(void)
         if (g_link.up[k]) hello_on(k);
 }
 
+/* The active link is gone (its transport dropped, or it went silent): drop the welcome and hello
+ * on whatever is up, the lost transport included, so the first daemon to answer takes over. */
+static void fall_back(void)
+{
+    g_link.welcomed = false;
+    if (g_link.hooks.on_link) g_link.hooks.on_link(false);
+    g_link.hello_cycle = true;
+    start_handshake();
+}
+
+/* A transport other than the active one is up: something to fall back to. */
+static bool backup_up(void)
+{
+    for (int k = 0; k < LINK_N_KINDS; k++) {
+        if (g_link.up[k] && k != (int)g_link.kind) return true;
+    }
+    return false;
+}
+
 void link_on_state(hal_link_kind_t kind, bool connected)
 {
     dbg_event("link", connected ? "up" : "down", "\"transport\":%d", (int)kind);
@@ -80,10 +107,7 @@ void link_on_state(hal_link_kind_t kind, bool connected)
             if (g_link.hooks.on_link) g_link.hooks.on_link(false);
         }
     } else if (g_link.welcomed && kind == g_link.kind) {
-        g_link.welcomed = false;
-        if (g_link.hooks.on_link) g_link.hooks.on_link(false);
-        g_link.hello_cycle = true;
-        start_handshake(); /* fall back to whichever transport is still up */
+        fall_back(); /* to whichever transport is still up */
     }
 }
 
@@ -116,7 +140,8 @@ void link_on_frame_from(hal_link_kind_t kind, const uint8_t *frame, size_t len)
         g_link.kind = kind;
         g_link.last_rx_id = 0;
     }
-    g_link.last_activity_ms = s_now_ms;
+    g_link.last_rx_ms = s_now_ms; /* any frame from the active link answers for it */
+    g_link.pings = 0;
     link_rx_dispatch(&g_rx_env, s_now_ms);
     if (!g_link.welcomed) return; /* welcome rejected */
     g_link.hello_cycle = false;
@@ -144,10 +169,22 @@ void link_tick(uint32_t now_ms)
         g_link.hello_ms[HAL_LINK_USB] = now_ms;
         s_usb_offer_gap = link_tx_hello(HAL_LINK_USB) ? USB_PREFER_MS : USB_PREFER_BACKOFF_MS;
     }
-    if (g_link.welcomed && now_ms - g_link.last_activity_ms >= IDLE_PING_MS) {
-        g_link.last_activity_ms = now_ms;
-        link_tx_ping();
+    if (!g_link.welcomed) return;
+    /* Liveness: a ping after one interval of silence, another after each unanswered one, and the
+     * link is lost one interval after the last. Counting pings, not time since the last frame,
+     * means a shorter interval (a backup transport came up) never drops a link at once. */
+    uint32_t gap = backup_up() ? BACKUP_PING_MS : IDLE_PING_MS;
+    uint32_t since = g_link.pings ? g_link.ping_ms : g_link.last_rx_ms;
+    if (now_ms - since < gap) return;
+    if (g_link.pings >= SILENT_PINGS) {
+        dbg_event("link", "silent", "\"transport\":%d,\"quiet_ms\":%u,\"backup\":%d",
+                  (int)g_link.kind, (unsigned)(now_ms - g_link.last_rx_ms), (int)backup_up());
+        fall_back();
+        return;
     }
+    g_link.ping_ms = now_ms;
+    g_link.pings++;
+    link_tx_ping();
 }
 
 /* Fills g_tx_env with a cmd envelope (no arg yet); NULL unless welcomed. */

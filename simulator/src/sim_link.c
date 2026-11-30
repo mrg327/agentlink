@@ -43,7 +43,9 @@ void sim_link_set_tx_tap(sim_tx_tap_t tap) { s_tap = tap; }
 bool hal_link_send(hal_link_kind_t kind, const uint8_t *frame, size_t len)
 {
     if ((unsigned)kind >= HAL_LINK_PORTS) return false;
-    if (s_tap && !(kind == HAL_LINK_WS && s_ws_enabled) && s_fake_up[kind]) s_tap(frame, len);
+    if (s_tap && !(kind == HAL_LINK_WS && s_ws_enabled) && s_fake_up[kind]) {
+        s_tap((int)kind, frame, len);
+    }
     if (kind == HAL_LINK_WS && s_ws_enabled) return ws_send_binary(frame, len);
     /* fake transports swallow frames; USB and BLE ones are logged so scripts can see where hellos
      * go */

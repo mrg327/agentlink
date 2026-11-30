@@ -50,7 +50,7 @@ With a window or a WebSocket link the clock is real.
 ```text
 wait MS | tap X Y | hold X Y MS | press X Y | release | swipe X1 Y1 X2 Y2 [MS] | btn A|B [long|double|held|down|up] | chord
 scrub DEG0 DEG1 [MS [RADIUS]] | session SID STATE REPO [BRANCH [SUMMARY]] | drop SID
-lift | shake | connect | disconnect | rx HEX | ui | shot FILE.png
+lift | shake | connect [usb|ble|ble2] | disconnect [...] | host_silent [...] | host_back [...] | rx [usb|ble|ble2] HEX | ui | shot FILE.png
 attention RID SID approval|question|error|done ACTS GRANT_MASK TITLE|TEXT|OPT|OPT...
 result ok | result err stale|denied|... | clear RID [WHY]
 graph SID KIND:STATE:LANE[:f][:m]... [la=K,K..] [drop=N] [gen=N] | graph off
@@ -68,7 +68,7 @@ the device sent that command since the last `expect_cmd`.
 `rx` feeds a CBOR envelope (e.g. `cbor_hex` from `protocol/vectors`) as if the daemon sent it;
 `attention`, `result` (answers the device's last command) and `clear` build such envelopes with the
 firmware's own codec. `graph` is a stand-in daemon for `cmd graph` (GRAPH.md): it answers every one for that session with
-this graph (state `run`/`ok`/`fail`, `f` fork, `m` merge, `la` the lane kinds, lane 0 first). `connect` fakes the transport being up for `--no-ws` runs. A failed `expect_*`
+this graph (state `run`/`ok`/`fail`, `f` fork, `m` merge, `la` the lane kinds, lane 0 first). `connect` fakes the transport being up for `--no-ws` runs, and the stand-in daemon on it answers every `ping` with a `pong`; `host_silent` stops that (a host that closed the port with the cable in, or a central that stops answering), `host_back` resumes it (`link_silent_*.txt`). A failed `expect_*`
 exits with code 1. `shot` writes a PNG of the framebuffer (round mask applied); `press` without a
 `release` keeps the finger down, so a hold can be photographed mid-way.
 `kit N` shows page N of a gallery of the Sigil primitives (`ui_kit.h`, GLYPHS.md §3) on the top layer and

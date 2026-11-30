@@ -179,6 +179,14 @@ sim_script_test(sim_link_prefer_usb link_prefer_usb.txt
 sim_script_test(sim_link_two_ble link_two_ble.txt
   FAIL_REGULAR_EXPRESSION "SCRIPT FAIL"
   PASS_REGULAR_EXPRESSION "\"ev\":\"welcome\".*\"ev\":\"up\",\"transport\":3.*\"ev\":\"down\",\"transport\":1.*\"fake_tx\",\"transport\":3.*\"ev\":\"welcome\"")
+# Liveness (issue 20261127-9140): a USB host that answers pings keeps the link; once it stops, the
+# watch drops the welcome and BLE takes over. A BLE-only central that goes silent is dropped after 3 min.
+sim_script_test(sim_link_silent_usb link_silent_usb.txt
+  FAIL_REGULAR_EXPRESSION "SCRIPT FAIL"
+  PASS_REGULAR_EXPRESSION "\"ev\":\"welcome\".*\"fake_pong\",\"transport\":0.*\"ev\":\"host_silent\",\"transport\":0.*\"ev\":\"silent\",\"transport\":0.*\"fake_tx\",\"transport\":1.*\"ev\":\"welcome\"")
+sim_script_test(sim_link_silent_ble link_silent_ble.txt
+  FAIL_REGULAR_EXPRESSION "SCRIPT FAIL"
+  PASS_REGULAR_EXPRESSION "\"ev\":\"welcome\".*\"fake_pong\",\"transport\":1.*\"ev\":\"host_silent\",\"transport\":1.*\"ev\":\"silent\",\"transport\":1,\"quiet_ms\":180000.*\"fake_tx\",\"transport\":1.*\"ev\":\"welcome\"")
 sim_script_test(sim_ring_empty ring_empty.txt)
 sim_script_test(sim_strings_clip strings_clip.txt)
 sim_script_test(sim_ring_one one_session.txt)

@@ -37,7 +37,7 @@ Out of scope:
 | BLE controller | `CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1`, `CONFIG_BT_CTRL_BLE_MAX_ACT=3` | `sdkconfig.defaults` |
 | Advertising | Stops when a central connects and restarts only on disconnect, so a second machine never sees the watch | `link_ble.cpp` |
 | BLE HAL | One `s_conn`, one `s_subscribed`, one reassembly buffer (`s_rasm`, 4 KB). A second connection's subscribe is adopted as *the* link | `link_ble.cpp` |
-| Link layer | One active link (`g_link.kind`). The first `welcome` claims it, and frames from other transports are dropped. USB is preferred: a USB `welcome` takes over | `link.c` |
+| Link layer | One active link (`g_link.kind`). The first `welcome` claims it, and frames from other transports are dropped. USB is preferred: a USB `welcome` takes over. A link that stops answering pings is dropped like one whose transport went down (PROTOCOL.md §3 Liveness) | `link.c` |
 | Wire ids | Each daemon numbers its sessions from 1 (`registry.rs` `next_sid`). Its request ids start at a random number in 1..2^31 and use the whole u32 range (`broker.rs` `first_rid`). Two daemons' `sid`s clash at once; `rid`s clash rarely | daemon |
 | Model | One peer: `peer_minor`, the host name, cfg, quick replies, `pointer`, plan usage. A `snapshot` replaces every session | `model.c`, `link_rx.c` |
 

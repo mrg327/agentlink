@@ -1,0 +1,22 @@
+# BLE only, a central that stops answering without a disconnect (issue 20261127-9140). Alone, the
+# watch pings once a minute of quiet (a power choice, POWER.md) and the stand-in daemon answers, so the
+# link holds. Once the central stops answering, two more pings go unanswered and the link is lost three
+# minutes after its last frame; the watch says hello again on the same central, and a welcome links it
+# again. The order is asserted by the log pattern in CMakeLists.txt.
+connect ble
+wait 200
+rx ble a400020101020103a40082000101a30048a1a2a3a4a5a6a7a801676465762d6d6163020002a2001a6aee31c0013901df03a4000101000318a00465406f63746f
+wait 200
+expect_no_label Connecting
+wait 130000
+expect_no_label Connecting
+host_silent ble
+wait 160000
+expect_no_label Connecting
+wait 20000
+expect_label Connecting
+host_back ble
+rx ble a400020101020103a40082000101a30048a1a2a3a4a5a6a7a801676465762d6d6163020002a2001a6aee31c0013901df03a4000101000318a00465406f63746f
+wait 300
+expect_no_label Connecting
+quit

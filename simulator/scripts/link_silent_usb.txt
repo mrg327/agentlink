@@ -1,0 +1,23 @@
+# A welcomed link that goes silent drops its welcome and the others take over (issue 20261127-9140).
+# USB is welcomed with BLE up; the stand-in daemon answers every ping (one every 4 s of quiet while
+# BLE is up), so 30 s pass without a hello on BLE. Then the USB host stops answering (port closed,
+# cable still in): two pings go unanswered and 8 to 12 s later the watch drops the welcome and says
+# hello on BLE, whose welcome links it. The order is asserted by the log pattern in CMakeLists.txt.
+connect ble
+connect usb
+wait 200
+rx usb a400020101020103a40082000101a30048a1a2a3a4a5a6a7a801676465762d6d6163020002a2001a6aee31c0013901df03a4000101000318a00465406f63746f
+wait 200
+expect_no_label Connecting
+wait 30000
+expect_no_label Connecting
+host_silent usb
+wait 7500
+expect_no_label Connecting
+wait 5000
+expect_label Connecting
+rx ble a400020101020103a40082000101a30048a1a2a3a4a5a6a7a801676465762d6d6163020002a2001a6aee31c0013901df03a4000101000318a00465406f63746f
+wait 300
+expect_no_label Connecting
+expect_no_label Offline
+quit

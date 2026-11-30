@@ -41,7 +41,7 @@ summary: 'The wire protocol: envelope, messages, versions, AEAD'
   - **Security (current state, 2026-11-25):** LE Secure Connections pairing with a passkey shown on the watch, bonded; the watch counts a central as linked only on an encrypted, authenticated link, and the stack refuses rx writes before that. The daemon serves only watches in its trusted list (§8). The app-layer keys and AEAD in §8 are planned, not implemented.
 - **USB CDC:** each frame is `0x00 ‖ COBS(payload ‖ crc16_be) ‖ 0x00`. The CRC is CRC-16/CCITT-FALSE (poly `0x1021`, init `0xFFFF`, no reflection, xorout 0), and the payload is at most 4096 B.
   - **Shared stream:** the same port carries ESP-IDF log text and `#`-prefixed JSON debug lines. These never contain `0x00`. A receiver splits on `0x00`: chunks that COBS-decode and pass the CRC are frames, and everything else is text.
-  - **Liveness:** after `hello` the daemon sends `ping` every 5 s. The device re-handshakes (sends a new `hello`) after 12 s without a frame.
+  - **Liveness:** after `hello` the daemon sends `ping` every 5 s. The board re-handshakes (sends a new `hello`) after 12 s without a frame. The link layer's own check (§3, *Liveness*) covers USB as well.
   - **Ping ids:** the CDDL declares `id` as an unbounded `uint`, but the device decodes it as `uint32`. The daemon's USB pings therefore use ids from 2^30 up, so they fit in 32 bits.
   - **Reset hazard:** the daemon opens the port **without touching DTR/RTS**. Explicitly setting DTR=false and then RTS=false resets the ESP32-S3.
   - **Discovery:** USB VID `0x303A`, PID `0x1001` (ESP32-S3 USB Serial/JTAG). `AGENTLINK_USB_PORT` overrides the port path.
@@ -87,12 +87,13 @@ device                                 daemon
   │◄── session / attention / clear ────│   (incremental)
   │── cmd {...} ──────────────────────►│
   │◄── result {ok|err} ────────────────│
-  │◄─► ping/pong (only if idle > 60 s; BLE supervision timeout covers most)
+  │◄─► ping/pong (device pings after 60 s of quiet, 4 s while another transport is up; §3 Liveness)
 ```
 
 - **Re-handshake:** a `hello` on a live link is a full re-handshake (device reboot or link timeout). The link's message ids reset, and the daemon replies with `welcome` and a full `snapshot`. The daemon's device registry is keyed by the device `uid`, so a re-handshake updates the same entry.
 - **USB timing:** on USB the daemon pings every 5 s and the device re-handshakes after 12 s of silence (§1).
 - **Transport arbitration** (device side, `link.c`): the device sends `hello` on every transport that is up, and the first `welcome` claims the link; frames from the other transports are then ignored. **USB is preferred when plugged in** (2026-11-10): while welcomed on BLE or WS with a USB host attached, the device also offers a `hello` on USB, at once and then every 5 s (every 30 s while those sends time out, i.e. a host that is attached but not reading). A `welcome` on USB takes the link over: it is a new link (cards dropped, a snapshot follows) and the old transport is ignored from then on. When the active transport drops, the device falls back to a handshake on whatever is still up. The daemon that loses the device simply stops hearing from it.
+- **Liveness** (device side, `link.c`, issue 20261127-9140): a transport can stay up while nobody answers on it (a USB port closed with the cable still in, a BLE central that hangs without a disconnect). So the welcomed link must answer: after a quiet interval without any frame from it the device sends `ping`, again after each unanswered one, and after two unanswered pings it counts the link as lost one interval later. It then drops the welcome and falls back to a handshake on every transport that is up, the silent one included, exactly as when the transport drops. The interval is 60 s while the active transport is the only one up (the idle ping is a power choice, [POWER.md](POWER.md); a lost link has nowhere else to go), so a lone silent link is dropped after 3 min. While another transport is up it is 4 s, so another link takes over 8 to 12 s after the active one goes silent. Any frame counts as an answer, so a busy link never pings; on USB the daemon's own 5 s pings keep it quiet too. The daemon needs no change: it has always answered `ping` with `pong`. A host that comes back answers the new `hello` and is welcomed again; USB is still preferred (offered a `hello` while another transport is active).
 
 ### `hello` (device → daemon)
 

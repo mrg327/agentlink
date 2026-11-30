@@ -159,8 +159,10 @@ not for speed.
 
 The watch needs firmware with proto 0.24, and the daemon that runs the bench must hold the watch's link. A daemon
 installed as a service can run it directly (`agentlink bench run bench/tasks/*.txt`). To try a daemon build
-without touching the service, run that build on USB alone, with its own home; a plugged-in watch prefers USB, and
-goes back to the service's BLE link when the bench daemon stops:
+without touching the service, run that build on USB alone, with its own home; a plugged-in watch prefers USB. When
+the bench daemon stops (port closed, cable still in), the watch's pings on USB go unanswered and within about 12 s
+it says `hello` on BLE, so the service's BLE link takes it back (PROTOCOL.md §3 Liveness; before issue
+20261127-9140 it stayed on the silent USB link until a reset):
 
 ```sh
 ln -sfn /some/dir /tmp/alb    # a short home: Unix socket paths are limited to about 100 bytes

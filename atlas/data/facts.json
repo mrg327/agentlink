@@ -1878,6 +1878,8 @@
   "link": {
     "hello_retry_ms": 3000,
     "idle_ping_ms": 60000,
+    "backup_ping_ms": 4000,
+    "silent_pings": 2,
     "ping_interval_ms": 5000,
     "silence_timeout_ms": 12000
   },
@@ -6312,10 +6314,12 @@
     "haptics.reply_sent": "firmware/components/core/src/feedback.c:255",
     "haptics.scroll_stop": "firmware/components/core/src/feedback.c:268",
     "haptics.tick": "firmware/components/core/src/feedback.c:195",
+    "link.backup_ping_ms": "firmware/components/core/src/link.c:25",
     "link.hello_retry_ms": "firmware/components/core/src/link.c:12",
-    "link.idle_ping_ms": "firmware/components/core/src/link.c:18",
+    "link.idle_ping_ms": "firmware/components/core/src/link.c:24",
     "link.ping_interval_ms": "daemon/crates/agentlinkd/src/usb.rs:26",
     "link.silence_timeout_ms": "firmware/boards/stopwatch/link_usb.cpp:32",
+    "link.silent_pings": "firmware/components/core/src/link.c:26",
     "messages": "protocol/agentlink.cddl:1",
     "palette.accent": "firmware/components/core/src/ui_theme.h:79",
     "palette.amber": "firmware/components/core/src/ui_theme.h:76",

@@ -53,9 +53,9 @@ bool sim_mic_load(const char *path);
 void sim_link_set_connected_kind(int kind, bool connected);
 void sim_link_inject_rx_kind(int kind, const uint8_t *frame, size_t len);
 void sim_link_inject_rx(const uint8_t *frame, size_t len);
-/* Called with every frame the device sends on a fake (--no-ws) transport: the script's stand-in
- * daemon. */
-typedef void (*sim_tx_tap_t)(const uint8_t *frame, size_t len);
+/* Called with every frame the device sends on a fake (--no-ws) transport `kind`: the script's
+ * stand-in daemon. */
+typedef void (*sim_tx_tap_t)(int kind, const uint8_t *frame, size_t len);
 void sim_link_set_tx_tap(sim_tx_tap_t tap);
 /* Plays a BLE pairing event: a passkey 0..999999, HAL_PAIR_DONE or HAL_PAIR_FAILED. */
 void sim_link_pair_event(int32_t passkey_or_end);
