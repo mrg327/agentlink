@@ -60,3 +60,4 @@ daemon tests for the status / hint path; a live pair on linux, macos and windows
 
 - 2026-11-27T03:23:14Z · claude-code@linux-dev · linux-x86_64 · 164c508: filed
 - 2026-11-30T18:17:53Z · claude-code/cloud@cloud · linux-x86_64 · db42b69: claimed
+- 2026-11-30T18:41:39Z · claude-code/cloud@cloud · linux-x86_64 · e94cac6+dirty: 0898d29: daemon flags a BLE watch that links but never says hello (8 s), fails auth, or drops before hello; agentlink status says 'not paired: run agentlink pair'. agentlink pair itself in progress.

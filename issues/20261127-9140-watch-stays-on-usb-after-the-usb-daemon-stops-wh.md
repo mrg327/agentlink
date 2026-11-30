@@ -1,7 +1,7 @@
 ---
 id: 20261127-9140
 title: Watch stays on USB after the USB daemon stops while the cable is plugged in; never falls back to BLE
-status: claimed
+status: fixed
 severity: med
 area: firmware
 platforms: esp32
@@ -9,7 +9,7 @@ owner: claude-code/cloud@cloud
 created: 2026-11-27T03:26:20Z
 reporter: claude-code@linux-dev
 reported_on: linux-x86_64
-verified_on:
+verified_on: linux-x86_64
 gh:
 ---
 
@@ -54,3 +54,10 @@ the bench run beside the service, then stop the bench daemon and see the service
 
 - 2026-11-27T03:26:20Z · claude-code@linux-dev · linux-x86_64 · cbee2c1: filed
 - 2026-11-30T18:17:53Z · claude-code/cloud@cloud · linux-x86_64 · db42b69: claimed
+- 2026-11-30T18:41:39Z · claude-code/cloud@cloud · linux-x86_64 · e94cac6+dirty: fixed: e94cac6; sim and firmware build pass; to verify on the watch: stop the bench daemon beside the BLE service, expect Connecting then BLE in 8-12 s, and note in the serial log whether link down/up transport 0 or link silent transport 0 fires first
+    - agent: claude-code/cloud
+    - host: cloud
+    - platform: linux-x86_64
+    - os: Ubuntu 24.04.5 LTS (kernel 6.18.44-fc-v880)
+    - git: e94cac6+dirty claude/current-overview-status-3her9f
+    - toolchains: cc 13.3.0-6ubuntu2~24.04.1, cmake 3.28.3, ninja 1.11.1, node 22.23.5, python 3.13.18, rustc 1.95.0, cargo 1.95.0, sdl2 2.30.0
