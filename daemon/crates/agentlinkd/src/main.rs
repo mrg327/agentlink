@@ -7,6 +7,7 @@ mod ask;
 mod bench;
 mod ble;
 mod broker;
+mod copilot_desktop;
 mod deltas;
 mod device;
 mod focus;

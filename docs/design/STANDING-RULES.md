@@ -152,12 +152,23 @@ single trailing wildcard (`npm test:*`, `Read(//srv/data/**)`) is offered and **
 
 ## 7. Other agents
 
-Copilot CLI's prompt is read off the screen and answered by typing. (GitHub's docs now describe a
-`permissionRequest` hook that can approve, deny and interrupt; not yet tried on a real install or used here,
-issue 20261126-0c43.) Its
+Copilot CLI's prompt is read off the screen and answered by typing. Its
 `Yes, and don't ask again for … in this repo` names the rule in Copilot's own words, which the daemon cannot
 verify or show as a rule, so that option is **not offered on the watch** any more (`prompt.rs`): the card offers
 `Yes` and `No`, and the terminal keeps the rest. Any agent without suggestions: no row.
+
+**Copilot with no terminal** (the GitHub Copilot desktop app runs `copilot --server` with none; also
+`copilot -p`; `copilot_desktop.rs`). There is no screen to read, so the `permissionRequest` hook is used
+(checked on Copilot CLI 1.0.120, 2026-12-03). It fires before Copilot's own rules: printing
+`{"behavior":"allow"}` runs the tool unprompted, `{"behavior":"deny","message":…}` refuses it, nothing leaves
+the app to decide. The hook is not told whether the app would prompt, and holding every call would stall
+already-allowed tools for a whole answer window, so the daemon learns it per session: a `permission_prompt`
+notification within 2 s of a request marks that request's signature (the tool, or `bash:<program>`) as one
+that prompts, and the next request with that signature waits for the watch. A held request that ends with no
+answer is let through to the app; if the tool then runs with no prompt (approved for the session in the
+app), the signature is unlearned. So the first prompt of each kind in a session is always answered in the
+app, and a watch approval is for that one call only: no standing rule is offered. A session with a terminal
+or no watch linked is never held. End to end: `daemon/tools/copilot_desktop_e2e.py`.
 
 ## 8. Protocol 0.13
 

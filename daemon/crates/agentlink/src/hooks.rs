@@ -17,7 +17,12 @@ const COPILOT_EVENTS: &[&str] = &[
     "agentStop",
     "errorOccurred",
     "notification",
+    "permissionRequest",
 ];
+/// Copilot's hook that may block while the watch answers: `permissionRequest`, held only for a session
+/// with no terminal (the Copilot desktop app) and a tool that prompts there (STANDING-RULES.md §7).
+/// Copilot kills a hook at `timeoutSec` (30 s by default), so it gets the same margin as Claude Code's.
+const COPILOT_BLOCKING: &[&str] = &["permissionRequest"];
 const CLAUDE_EVENTS: &[&str] = &[
     "SessionStart",
     "SessionEnd",
@@ -54,8 +59,8 @@ pub(crate) fn copilot_with(exe: &str) -> Value {
     let hooks: serde_json::Map<String, Value> = COPILOT_EVENTS
         .iter()
         .map(|e| {
-            let h =
-                json!([{"type": "command", "exec": exe, "args": ["copilot", e], "timeoutSec": 5}]);
+            let timeout = if COPILOT_BLOCKING.contains(e) { BLOCKING_TIMEOUT_S } else { 5 };
+            let h = json!([{"type": "command", "exec": exe, "args": ["copilot", e], "timeoutSec": timeout}]);
             (e.to_string(), h)
         })
         .collect();
@@ -552,6 +557,25 @@ mod tests {
         );
         let remote = copilot_with("/home/me/.agentlink/bin/agentlink-hook").to_string();
         assert_eq!(state_of(Agent::Copilot, Some(&remote)), State::Installed);
+    }
+
+    #[test]
+    fn copilot_permission_request_blocks_and_an_older_install_lacks_it() {
+        let c = copilot();
+        assert_eq!(
+            c["hooks"]["permissionRequest"][0]["timeoutSec"],
+            BLOCKING_TIMEOUT_S
+        );
+        assert_eq!(c["hooks"]["preToolUse"][0]["timeoutSec"], 5);
+        let mut old = c.clone();
+        old["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .remove("permissionRequest");
+        assert_eq!(
+            state_of(Agent::Copilot, Some(&old.to_string())),
+            State::Partial(vec!["permissionRequest".into()])
+        );
     }
 
     #[test]

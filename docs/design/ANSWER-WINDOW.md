@@ -72,7 +72,10 @@ denies) and makes the window a setting.
   `~/.claude/settings.json`) and the project's (`.claude/settings.json`, `.claude/settings.local.json` under the
   agent's cwd), takes the shortest (600 s when an entry has none) and keeps the window 3 s inside it. A remote
   hook's settings cannot be read; the keepalive below covers it. `agentlink hooks` now prints `timeout: 330`
-  for the two blocking hooks (it printed 30, which would cut a 60 s window to 27 s).
+  for the two blocking hooks (it printed 30, which would cut a 60 s window to 27 s). Copilot's
+  `permissionRequest` is read the same way from `timeoutSec` in `$COPILOT_HOME/hooks/*.json` (or
+  `~/.copilot/hooks`) and the project's `.github/hooks/*.json` (30 s when an entry has none);
+  `agentlink hooks install copilot` writes 330.
 - **Nobody to answer.** With no device linked the window is at most 10 s (a link that is just reconnecting).
 - **The hook and the daemon.** A new hook sends `"await": {"wait_ms": 15000, "window": true, "pinned": false}`.
   The daemon answers `{"window_ms": N}` at once, then a blank line every second, then the decision line. The

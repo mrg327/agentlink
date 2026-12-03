@@ -25,6 +25,12 @@
 //! terminal, Open on PC, daemon down) prints nothing and exits 0, which Claude Code documents as "no
 //! decision": its normal prompt appears. Silence never approves. Format: https://code.claude.com/docs/en/hooks (PermissionRequest
 //! `hookSpecificOutput.decision.behavior`, and `updatedInput` with the answers to a question).
+//!
+//! Copilot's `permissionRequest` blocks the same way. It fires before every tool call, allowed or not,
+//! so the daemon holds only what it expects to prompt in a session with no terminal (the Copilot
+//! desktop app) and answers `none` at once otherwise. A device answer is printed as Copilot's
+//! `{"behavior": "allow"|"deny"}`; no answer prints nothing, and Copilot goes on with its own rules
+//! and prompt. Format: <https://docs.github.com/en/copilot/reference/hooks-configuration>.
 
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Read};
@@ -86,10 +92,23 @@ fn branch_of(cwd: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Which Claude Code hooks wait for a decision: the permission prompt (a question's included). The
-/// question's `PreToolUse` no longer waits: one wait per question.
+/// Which hooks wait for a decision: Claude Code's permission prompt (a question's included; the
+/// question's `PreToolUse` no longer waits: one wait per question) and Copilot's `permissionRequest`.
 fn blocks_for_watch(agent: &str, event: &str) -> bool {
-    agent == "claude" && event.eq_ignore_ascii_case("permissionrequest")
+    matches!(agent, "claude" | "copilot") && event.eq_ignore_ascii_case("permissionrequest")
+}
+
+/// Copilot's `permissionRequest` output for the daemon's reply: `{"behavior": "allow"}` or a deny with
+/// a message. `None` (print nothing: Copilot's own rules and prompt decide) for anything else; a
+/// standing rule or an answer is never passed on, Copilot's hook has no field for them.
+fn copilot_output(reply: &Value) -> Option<Value> {
+    match reply["decision"].as_str()? {
+        "allow" if reply.get("permissions").is_none() && reply.get("answers").is_none() => {
+            Some(json!({"behavior": "allow"}))
+        }
+        "deny" => Some(json!({"behavior": "deny", "message": "Denied from the watch"})),
+        _ => None,
+    }
 }
 
 /// The wait for an older daemon, and whether the user pinned it with `AGENTLINK_WAIT_MS`.
@@ -917,6 +936,7 @@ fn main() {
 
     // The worker reads stdin and talks to the socket, so neither can hold the agent past the
     // deadline. It first reports what kind of hook this is, then the daemon's reply.
+    let copilot = agent == "copilot";
     let (kind_tx, kind_rx) = mpsc::channel();
     let (reply_tx, reply_rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -937,10 +957,13 @@ fn main() {
         DEADLINE
     };
     if let Ok(Some(reply)) = reply_rx.recv_timeout(budget) {
-        if let Some(out) = serde_json::from_str::<Value>(&reply)
-            .ok()
-            .and_then(|r| hook_output(&event, &payload, &r))
-        {
+        if let Some(out) = serde_json::from_str::<Value>(&reply).ok().and_then(|r| {
+            if copilot {
+                copilot_output(&r)
+            } else {
+                hook_output(&event, &payload, &r)
+            }
+        }) {
             println!("{out}");
         }
     }
@@ -1276,7 +1299,29 @@ mod tests {
     }
 
     #[test]
-    fn only_claude_permission_hooks_block() {
+    fn copilot_output_is_behavior_only() {
+        assert_eq!(
+            copilot_output(&json!({"decision": "allow"})),
+            Some(json!({"behavior": "allow"}))
+        );
+        assert_eq!(
+            copilot_output(&json!({"decision": "deny"})).unwrap()["behavior"],
+            "deny"
+        );
+        for r in [
+            json!({"decision": "none"}),
+            json!({}),
+            json!({"decision": "maybe"}),
+            // a standing rule or answers have nowhere to go: no decision, never a bare allow
+            json!({"decision": "allow", "permissions": [{"type": "addRules"}]}),
+            json!({"decision": "allow", "answers": {"q": "a"}}),
+        ] {
+            assert!(copilot_output(&r).is_none(), "{r}");
+        }
+    }
+
+    #[test]
+    fn permission_hooks_block() {
         let ask = json!({"tool_name": "AskUserQuestion"});
         let bash = json!({"tool_name": "Bash"});
         assert!(blocks_for_watch("claude", "PermissionRequest"));
@@ -1285,7 +1330,9 @@ mod tests {
             "a question waits on its PermissionRequest only"
         );
         assert!(!blocks_for_watch("claude", "Notification"));
-        assert!(!blocks_for_watch("copilot", "permissionRequest"));
+        assert!(blocks_for_watch("copilot", "permissionRequest"));
+        assert!(!blocks_for_watch("copilot", "preToolUse"));
+        assert!(!blocks_for_watch("copilot", "notification"));
         let (_, _, _, wait) = build_line("claude", "PreToolUse", &ask.to_string(), false);
         assert_eq!(wait, 0);
         let (line, event, _, wait) =

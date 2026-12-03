@@ -651,6 +651,31 @@ pub fn request_of(
     payload: &Value,
     ttl: Duration,
 ) -> Option<Request> {
+    if agent == "copilot" {
+        // held only for a session with no terminal (copilot_desktop.rs); Approve / Deny, no standing
+        // rule: Copilot's hook has no field for one
+        if event != crate::window::COPILOT_PERMISSION {
+            return None;
+        }
+        let tool = payload["toolName"].as_str().map(str::to_owned);
+        let input = crate::copilot_desktop::tool_input(payload);
+        let (title, text) = describe_copilot_tool(tool.as_deref().unwrap_or("tool"), &input);
+        return Some(Request {
+            sid,
+            key,
+            tool,
+            kind: AttKind::Approval,
+            title: Some(title),
+            text,
+            opts: Vec::new(),
+            ttl,
+            focus_only: false,
+            dictate: false,
+            notice: false,
+            standing: None,
+            questions: Vec::new(),
+        });
+    }
     if agent != "claude" {
         return None;
     }
@@ -855,6 +880,20 @@ fn describe_tool(tool: &str, input: &Value) -> (String, Option<String>) {
                 .filter(|m| !m.is_empty())
                 .map(|_| input.to_string()),
         ),
+    }
+}
+
+/// Card title and text for a Copilot tool (its tool names are lower-case: `bash`, `edit`, `view`, ..).
+fn describe_copilot_tool(tool: &str, input: &Value) -> (String, Option<String>) {
+    let s = |k: &str| input[k].as_str().map(str::to_owned);
+    match tool {
+        "bash" | "powershell" | "shell" => ("Run shell command".into(), s("command")),
+        "edit" | "create" | "write" | "str_replace_editor" | "apply_patch" => {
+            ("Edit file".into(), s("path").or_else(|| s("file_path")))
+        }
+        "view" | "read" => ("Read file".into(), s("path").or_else(|| s("file_path"))),
+        "web_fetch" | "fetch" => ("Fetch URL".into(), s("url")),
+        t => describe_tool(t, input),
     }
 }
 
