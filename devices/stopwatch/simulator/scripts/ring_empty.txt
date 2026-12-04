@@ -1,6 +1,0 @@
-# Nothing to show: a dim ring and a calm message.
-wait 200
-expect_screen ring
-expect_label Nothing running
-expect_label Offline
-shot ring_empty.png

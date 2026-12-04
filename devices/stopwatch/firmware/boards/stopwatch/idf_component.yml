@@ -1,4 +1,0 @@
-dependencies:
-  idf: ">=5.5"
-  lvgl/lvgl: "~9.5.0"
-  m5stack/m5gfx: "0.2.19"

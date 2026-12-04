@@ -1,9 +1,0 @@
-# Control for motion_cover_mute: without the cover the same request is reminded after 25 s (a soft
-# pulse) and 40 s (its pattern).
-connect
-rx a400020101020103a40082000101a30048a1a2a3a4a5a6a7a801676465762d6d6163020002a2001a6aee31c0013901df03a4000101000318a00465406f63746f
-session 2 input webapp feat/login
-wait 300
-attention 7 2 approval approve,deny,focus 0 Run shell command|npm test -- --watch=false
-wait 40800
-quit
