@@ -26,6 +26,7 @@
 
 # protocol: the schema, vectors and every codec
 /protocol/                                      @mrg327
+/examples/                                      @mrg327
 /firmware/components/agentlink_proto/           @mrg327
 /daemon/crates/agentlink-proto/                 @mrg327
 /docs/design/PROTOCOL.md                        @mrg327

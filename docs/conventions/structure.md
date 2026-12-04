@@ -28,7 +28,8 @@ The tree is split by component, not by language.
 | `firmware/` | ESP-IDF project: `components/{core,agentlink_hal,agentlink_proto}`, `main/`, `boards/<name>/`, `tools/` | C, C++ (boards) |
 | `simulator/` | The same `core` on SDL2: host HAL, script runner, `tests/`, `scripts/` | C |
 | `daemon/` | Rust workspace (`crates/*`), `integrations/` (agent extensions), `tools/` (end-to-end tests) | Rust, TS, Python |
-| `protocol/` | `agentlink.cddl` (normative), `vectors/`, `fixtures/`, `tools/` | CDDL, Python |
+| `protocol/` | `agentlink.cddl` (normative), `vectors/`, `fixtures/`, `tools/`, `conformance/` | CDDL, Python |
+| `examples/` | Starting points for a third-party device: `device-ws/` (reference device over WebSocket) | Python |
 | `index.html`, `atlas/` | The Atlas: page, JS, extracted facts, `wasm/` (core built for the browser) | JS, Python, C |
 | `bench/` | Task scripts the bench plays on the real watch | text |
 | `design/` | Design-board state (`board/*.json`), written by `tools/board` and sessions; the Mote's look profile and its generator (`mote/`) | JSON, TOML, Python |
@@ -268,7 +269,7 @@ more people.
 | `firmware/components/core/` | firmware-core |
 | `firmware/components/core/src/ui_*`, `src/fonts/`, `firmware/tools/fonts/`, `docs/design/UI-*.md`, `docs/design/GLYPHS.md`, `design/` | ui-design |
 | `firmware/components/agentlink_hal/`, `firmware/boards/`, `firmware/main/` | firmware-board |
-| `protocol/`, `firmware/components/agentlink_proto/`, `daemon/crates/agentlink-proto/`, `docs/design/PROTOCOL.md` | protocol |
+| `protocol/`, `examples/`, `firmware/components/agentlink_proto/`, `daemon/crates/agentlink-proto/`, `docs/design/PROTOCOL.md` | protocol |
 | `simulator/`, `bench/` | test-harness |
 | `daemon/` | daemon |
 | `daemon/integrations/`, `daemon/crates/agentlink-hook/` | host-integration |

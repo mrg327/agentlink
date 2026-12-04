@@ -25,7 +25,7 @@ Each rule ends with how it is checked: `checked: <tool>`, `review`, or `planned:
 | `docs/design/glyphs/` | Glyph specs for each screen | design |
 | `docs/conventions/` | These pages: how code, docs and changes are written | reference |
 | `docs/research/` | Background research that informed a design | explanation |
-| `docs/guide/` | How to use the watch | how-to |
+| `docs/guide/` | How to use the watch (vendored, below) and how to build a device for agentlink (`build-a-device.md`, ours) | how-to |
 | `docs/github/`, `docs/arduino/`, `docs/esp_idf/`, `docs/uiflow2/`, `docs/tools/` | Vendor docs mirrored by `uv run scripts/fetch_docs.py` | vendored |
 | `<component>/README.md` | How to build, test and run that component | reference |
 | `atlas/CONTRACT.md` | The Atlas module contract and `facts.json` schema | reference |
@@ -209,7 +209,8 @@ laptop.
 | [markdownlint-cli2](https://github.com/DavidAnson/markdownlint-cli2) via `npx --yes markdownlint-cli2@0.24.0` | 0.24.0 (markdownlint 0.42.0) | `.markdownlint-cli2.jsonc` | first-party `.md`, except issue files and `CLAUDE.md` imports |
 
 Vendored docs (DOC-4) are excluded from all three: `docs/StopWatch.md`, `docs/arduino/`,
-`docs/esp_idf/`, `docs/github/`, `docs/guide/`, `docs/tools/`, `docs/uiflow2/`, the list
+`docs/esp_idf/`, `docs/github/`, the three pages `scripts/fetch_docs.py` writes into `docs/guide/`
+(`build-a-device.md` there is ours and checked), `docs/tools/`, `docs/uiflow2/`, the list
 `scripts/fetch_docs.py` writes. Issue files (`issues/2*.md`) get the link and spelling checks but
 not markdownlint: their front matter and log are written by `scripts/issue` (the log nests its
 environment list four spaces deep) and their bodies are notes from many agents.

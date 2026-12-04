@@ -29,7 +29,9 @@ VENDORED = (
     "docs/arduino/",
     "docs/esp_idf/",
     "docs/github/",
-    "docs/guide/",
+    "docs/guide/restore_factory.md",
+    "docs/guide/usage.md",
+    "docs/guide/xiaozhi_voice_assistant.md",
     "docs/tools/",
     "docs/uiflow2/",
 )
