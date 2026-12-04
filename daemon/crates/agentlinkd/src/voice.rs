@@ -106,7 +106,7 @@ pub fn clean(text: &str) -> String {
 /// `text` cut to what the device holds (`max` UTF-8 bytes), ending in `…` when cut. The daemon keeps exactly
 /// this for the hold, so what is typed is what the user read.
 pub fn fit(text: &str, max: usize) -> String {
-    crate::watchtext::cut(text, max)
+    agentlink_proto::limits::cut(text, max)
 }
 
 /// One recording being received.

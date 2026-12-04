@@ -94,24 +94,6 @@ pub fn drawable(s: &str) -> String {
     out
 }
 
-/// `s` cut to `max` UTF-8 bytes on a character boundary, ending in `…` when cut.
-pub fn cut(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        return s.to_owned();
-    }
-    let room = max.saturating_sub('…'.len_utf8());
-    let mut end = 0;
-    for (i, c) in s.char_indices() {
-        if i + c.len_utf8() > room {
-            break;
-        }
-        end = i + c.len_utf8();
-    }
-    let mut out = s[..end].trim_end().to_owned();
-    out.push('…');
-    out
-}
-
 /// `s` as the watch shows it in a field of `max` bytes: drawable, cut, and never empty when `s` was
 /// not (an all-emoji branch name is one [`HIDDEN`] mark, not a blank).
 pub fn fit(s: &str, max: usize) -> String {
@@ -119,7 +101,7 @@ pub fn fit(s: &str, max: usize) -> String {
     if d.trim().is_empty() && !s.trim().is_empty() {
         return HIDDEN.to_string();
     }
-    cut(&d, max)
+    limits::cut(&d, max)
 }
 
 fn fit_in(s: &mut String, max: usize) {
@@ -266,51 +248,49 @@ mod tests {
         assert_eq!(s.hn.as_deref(), Some("WIN-BUILD-SER…"));
     }
 
-    /// The byte at which `anchor` ends in `src`, and the number after it.
-    fn cap(src: &str, anchor: &str) -> usize {
-        let at = src
-            .find(anchor)
-            .unwrap_or_else(|| panic!("{anchor} not found"))
-            + anchor.len();
-        let n: String = src[at..].chars().take_while(char::is_ascii_digit).collect();
-        n.parse().unwrap_or_else(|_| panic!("{anchor}: no size"))
+    /// The limit a buffer in the watch fixture holds, by its name in `limits`.
+    fn limit(name: &str) -> usize {
+        match name {
+            "REPO" => limits::REPO,
+            "BRANCH" => limits::BRANCH,
+            "TOOL" => limits::TOOL,
+            "SUMMARY" => limits::SUMMARY,
+            "HOST_NAME" => limits::HOST_NAME,
+            "QUESTION" => limits::QUESTION,
+            "REPLY" => limits::REPLY,
+            "MODEL" => limits::MODEL,
+            "QUEUED" => limits::QUEUED,
+            "LAST_PREVIEW" => limits::LAST_PREVIEW,
+            "TITLE" => limits::TITLE,
+            "TEXT" => limits::TEXT,
+            "OPTION" => limits::OPTION,
+            "ASK_HEADER" => limits::ASK_HEADER,
+            "ASK_QUESTION" => limits::ASK_QUESTION,
+            "ASK_LABEL" => limits::ASK_LABEL,
+            "ASK_DESC" => limits::ASK_DESC,
+            "HANDLE" => limits::HANDLE,
+            "HOST" => limits::HOST,
+            "RESULT_MSG" => limits::RESULT_MSG,
+            "SCROLL_PREVIEW" => limits::SCROLL_PREVIEW,
+            other => panic!("watch_buffers.json names no limit {other}"),
+        }
     }
 
+    /// The watch's buffers come from a fixture that `scripts/check.d/watch_buffers.py` keeps equal to
+    /// the firmware, so the daemon never reads firmware sources.
     #[test]
     fn the_watch_holds_every_limit() {
-        let model = include_str!("../../../../firmware/components/core/src/model.h");
-        let model_c = include_str!("../../../../firmware/components/core/src/model.c");
-        let rx = include_str!("../../../../firmware/components/core/src/link_rx.c");
-        let cases = [
-            (model, "char repo[", limits::REPO),
-            (model, "branch[", limits::BRANCH),
-            (model, "tool[", limits::TOOL),
-            (model, "summary[", limits::SUMMARY),
-            (model, "char hn[", limits::HOST_NAME),
-            (model, "char q[", limits::QUESTION),
-            (model, "char rp[3][", limits::REPLY),
-            (model, "char mdl[", limits::MODEL),
-            (model, "char queued[", limits::QUEUED),
-            (model, "char lp[", limits::LAST_PREVIEW),
-            (model, "char title[", limits::TITLE),
-            (model, ", text[", limits::TEXT),
-            (model, "opts[4][", limits::OPTION),
-            (model, "char h[", limits::ASK_HEADER),
-            (model, "char h[20], q[", limits::ASK_QUESTION),
-            (model, "label[MODEL_MAX_QOPTS][", limits::ASK_LABEL),
-            (model, "desc[MODEL_MAX_QOPTS][", limits::ASK_DESC),
-            (model, "char handle[", limits::HANDLE),
-            (model_c, "s_host[", limits::HOST),
-            (model_c, "s_replies[MODEL_MAX_REPLIES][", limits::REPLY),
-            (rx, "char host[", limits::HOST),
-            (rx, "buf[MODEL_MAX_REPLIES][", limits::REPLY),
-            (rx, "\n    char msg[", limits::RESULT_MSG),
-            (rx, "char preview[", limits::SCROLL_PREVIEW),
-        ];
-        for (src, anchor, limit) in cases {
+        let fx: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/watch_buffers.json")).unwrap();
+        let buffers = fx["buffers"].as_array().unwrap();
+        assert!(buffers.len() >= 24, "every text field has a buffer");
+        for b in buffers {
+            let name = b["limit"].as_str().unwrap();
+            let bytes = b["bytes"].as_u64().unwrap() as usize;
             assert!(
-                cap(src, anchor) > limit,
-                "{anchor} holds less than {limit} bytes"
+                bytes > limit(name),
+                "{} holds {bytes} bytes, less than {name} + 1",
+                b["anchor"]
             );
         }
     }

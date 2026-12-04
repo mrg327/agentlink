@@ -439,9 +439,6 @@ const PRESENCE_MINOR: u64 = 12;
 const RULES_MINOR: u64 = 13;
 /// The done summary: `session.fc` / `la` / `lr` / `tp` / `dur` (DONE-SUMMARY.md).
 const SUMMARY_MINOR: u64 = 14;
-/// Firmware update: `fw_begin` / `fw_chunk` go only to a device that announced proto 0.15 (PROTOCOL §6c), and
-/// only when the user asks (`agentlink ota`, ota.rs).
-pub const FW_MINOR: u64 = 15;
 /// A transcript of up to 2047 bytes (`voice::MAX_TEXT_BYTES`, issue f97a); older devices hold 255.
 const LONG_TRANSCRIPT_MINOR: u64 = 16;
 /// Queued messages: `session.qd`, `cmd.q` and `cmd unqueue` (PROTOCOL §6d).

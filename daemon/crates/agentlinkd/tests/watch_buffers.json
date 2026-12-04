@@ -1,0 +1,149 @@
+{
+  "about": "The watch's text buffers, each at least one byte (the NUL) larger than its agentlink-proto limit. Read from the firmware by scripts/check.d/watch_buffers.py (--update rewrites the sizes); a daemon test checks them against the limits.",
+  "buffers": [
+    {
+      "limit": "REPO",
+      "file": "firmware/components/core/src/model.h",
+      "anchor": "char repo[",
+      "bytes": 33
+    },
+    {
+      "limit": "BRANCH",
+      "file": "firmware/components/core/src/model.h",
+      "anchor": "branch[",
+      "bytes": 33
+    },
+    {
+      "limit": "TOOL",
+      "file": "firmware/components/core/src/model.h",
+      "anchor": "tool[",
+      "bytes": 25
+    },
+    {
+      "limit": "SUMMARY",
+      "file": "firmware/components/core/src/model.h",
+      "anchor": "summary[",
+      "bytes": 81
+    },
+    {
+      "limit": "HOST_NAME",
+      "file": "firmware/components/core/src/model.h",
+      "anchor": "char hn[",
+      "bytes": 17
+    },
+    {
+      "limit": "QUESTION",
+      "file": "firmware/components/core/src/model.h",
+      "anchor": "char q[",
+      "bytes": 128
+    },
+    {
+      "limit": "REPLY",
+      "file": "firmware/components/core/src/model.h",
+      "anchor": "char rp[3][",
+      "bytes": 64
+    },
+    {
+      "limit": "MODEL",
+      "file": "firmware/components/core/src/model.h",
+      "anchor": "char mdl[",
+      "bytes": 17
+    },
+    {
+      "limit": "QUEUED",
+      "file": "firmware/components/core/src/model.h",
+      "anchor": "char queued[",
+      "bytes": 97
+    },
+    {
+      "limit": "LAST_PREVIEW",
+      "file": "firmware/components/core/src/model.h",
+      "anchor": "char lp[",
+      "bytes": 164
+    },
+    {
+      "limit": "TITLE",
+      "file": "firmware/components/core/src/model.h",
+      "anchor": "char title[",
+      "bytes": 41
+    },
+    {
+      "limit": "TEXT",
+      "file": "firmware/components/core/src/model.h",
+      "anchor": ", text[",
+      "bytes": 165
+    },
+    {
+      "limit": "OPTION",
+      "file": "firmware/components/core/src/model.h",
+      "anchor": "opts[4][",
+      "bytes": 25
+    },
+    {
+      "limit": "ASK_HEADER",
+      "file": "firmware/components/core/src/model.h",
+      "anchor": "char h[",
+      "bytes": 20
+    },
+    {
+      "limit": "ASK_QUESTION",
+      "file": "firmware/components/core/src/model.h",
+      "anchor": "char h[20], q[",
+      "bytes": 164
+    },
+    {
+      "limit": "ASK_LABEL",
+      "file": "firmware/components/core/src/model.h",
+      "anchor": "label[MODEL_MAX_QOPTS][",
+      "bytes": 52
+    },
+    {
+      "limit": "ASK_DESC",
+      "file": "firmware/components/core/src/model.h",
+      "anchor": "desc[MODEL_MAX_QOPTS][",
+      "bytes": 124
+    },
+    {
+      "limit": "HANDLE",
+      "file": "firmware/components/core/src/model.h",
+      "anchor": "char handle[",
+      "bytes": 25
+    },
+    {
+      "limit": "HOST",
+      "file": "firmware/components/core/src/model.c",
+      "anchor": "s_host[",
+      "bytes": 33
+    },
+    {
+      "limit": "REPLY",
+      "file": "firmware/components/core/src/model.c",
+      "anchor": "s_replies[MODEL_MAX_REPLIES][",
+      "bytes": 64
+    },
+    {
+      "limit": "HOST",
+      "file": "firmware/components/core/src/link_rx.c",
+      "anchor": "char host[",
+      "bytes": 33
+    },
+    {
+      "limit": "REPLY",
+      "file": "firmware/components/core/src/link_rx.c",
+      "anchor": "buf[MODEL_MAX_REPLIES][",
+      "bytes": 64
+    },
+    {
+      "limit": "RESULT_MSG",
+      "file": "firmware/components/core/src/link_rx.c",
+      "anchor": "\n    char msg[",
+      "bytes": 48
+    },
+    {
+      "limit": "SCROLL_PREVIEW",
+      "file": "firmware/components/core/src/link_rx.c",
+      "anchor": "char preview[",
+      "bytes": 64
+    }
+  ]
+}

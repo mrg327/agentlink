@@ -78,6 +78,8 @@ area_steps() {
         echo "step|.|python3|python3 scripts/check.d/structure.py"
         # Generated files whose source is not one area's: the Mote look (design/mote/README.md)
         echo "step|.|python3|python3 design/mote/gen.py --check"
+        # The daemon's copy of the watch's text buffer sizes, against the firmware
+        echo "step|.|python3|python3 scripts/check.d/watch_buffers.py"
         ;;
     commits)
         echo "step|.|python3 git|python3 scripts/check.d/commit_msg.py"

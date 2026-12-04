@@ -2,8 +2,8 @@
 //!
 //! One table for the daemon: `protocol/agentlink.cddl` states the same numbers on its keys, and the
 //! watch's buffers (`model.h`, `link_rx.c`) are each at least one byte (the NUL) larger, which a
-//! daemon test checks. A sender cuts a longer string to its limit, on a character boundary, and ends
-//! it with `…` so a cut text never reads as whole.
+//! daemon test checks (from a fixture of the buffers). A sender cuts a longer string to its limit
+//! with [`cut`]: on a character boundary, ending in `…` so a cut text never reads as whole.
 
 /// `session.repo`.
 pub const REPO: usize = 32;
@@ -47,3 +47,28 @@ pub const HANDLE: usize = 24;
 pub const RESULT_MSG: usize = 47;
 /// `scroll_pos.preview`.
 pub const SCROLL_PREVIEW: usize = 48;
+
+/// `s` cut to `max` UTF-8 bytes on a character boundary, ending in `…` when cut: how a sender keeps
+/// a string within its limit on the wire.
+///
+/// ```
+/// use agentlink_proto::limits::{cut, OPTION};
+/// assert_eq!(cut("Yes, don't ask again for this command", OPTION), "Yes, don't ask again…");
+/// assert_eq!(cut("Yes", OPTION), "Yes");
+/// ```
+pub fn cut(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_owned();
+    }
+    let room = max.saturating_sub('…'.len_utf8());
+    let mut end = 0;
+    for (i, c) in s.char_indices() {
+        if i + c.len_utf8() > room {
+            break;
+        }
+        end = i + c.len_utf8();
+    }
+    let mut out = s[..end].trim_end().to_owned();
+    out.push('…');
+    out
+}

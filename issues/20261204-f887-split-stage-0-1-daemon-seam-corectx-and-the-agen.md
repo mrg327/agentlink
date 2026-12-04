@@ -30,3 +30,4 @@ Stages 0 (daemon part) and 1 of docs/design/SPLIT.md, parent 20261204-70c6.
 
 - 2026-12-04T17:59:15Z · claude-code/cloud@cloud · linux-x86_64 · c6bc1f5: filed
 - 2026-12-04T18:05:18Z · claude-code/cloud@cloud · linux-x86_64 · f02ad90: claimed
+- 2026-12-04T18:14:06Z · claude-code/cloud@cloud · linux-x86_64 · 73c9604+dirty: stage 0: limits::cut in agentlink-proto; ota owns FW_MINOR; the watch's buffer sizes come from a fixture kept equal to the firmware by scripts/check.d/watch_buffers.py (structure area), so the daemon no longer include_str!s firmware sources

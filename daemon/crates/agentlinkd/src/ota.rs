@@ -24,6 +24,9 @@ use tokio::time::Instant;
 pub const CHUNK: usize = 2048;
 /// Chunks sent and not yet answered.
 pub const WINDOW: usize = 4;
+/// Firmware update: `fw_begin` / `fw_chunk` go only to a device that announced proto 0.15 (PROTOCOL
+/// §6c), and only when the user asks (`agentlink ota`).
+pub const FW_MINOR: u64 = 15;
 /// Firmware that takes a patch (`fw_begin.patch`, proto 0.21).
 pub const DELTA_MINOR: u64 = 21;
 /// The OTA slot's size.
@@ -341,9 +344,7 @@ impl Ota {
         let mut ok: Vec<_> = g
             .devs
             .iter()
-            .filter(|(k, d)| {
-                d.minor >= crate::device::FW_MINOR && want.is_none_or(|w| k.starts_with(w))
-            })
+            .filter(|(k, d)| d.minor >= FW_MINOR && want.is_none_or(|w| k.starts_with(w)))
             .collect();
         ok.sort_by(|a, b| a.0.cmp(b.0));
         match ok.as_slice() {
@@ -606,7 +607,7 @@ impl Transfer<'_> {
                         .unwrap()
                         .devs
                         .get(&key)
-                        .is_some_and(|d| d.minor >= crate::device::FW_MINOR);
+                        .is_some_and(|d| d.minor >= FW_MINOR);
                     if !minor_ok {
                         return Err("the watch came back without OTA support".into());
                     }
