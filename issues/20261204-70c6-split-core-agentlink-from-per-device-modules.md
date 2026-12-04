@@ -1,7 +1,7 @@
 ---
 id: 20261204-70c6
 title: Split core agentlink from per-device modules
-status: claimed
+status: fixed
 severity: low
 area: docs
 platforms: any
@@ -9,7 +9,7 @@ owner: claude-code/cloud@cloud
 created: 2026-12-04T17:34:45Z
 reporter: copilot-app/opus@mac-work
 reported_on: macos-arm64
-verified_on:
+verified_on: linux-x86_64
 gh:
 ---
 
@@ -51,3 +51,10 @@ contract every device speaks) or per device.
 - 2026-12-04T17:59:14Z · claude-code/cloud@cloud · linux-x86_64 · c6bc1f5: claimed
 - 2026-12-04T18:17:58Z · claude-code/cloud@cloud · linux-x86_64 · f02ad90+dirty: Owner: split into agentlink and m5-stopwatch-agentlink now, and make third-party devices easy. Revised D3, D6, D7; added §3.8 and stage 5.
 - 2026-12-04T19:01:17Z · claude-code/cloud@cloud · linux-x86_64 · 4245831+dirty: Owner: the Atlas and the Mote move with the StopWatch; every stylistic choice is per device (D5 revised, D8).
+- 2026-12-04T20:27:13Z · claude-code/cloud@cloud · linux-x86_64 · 13c7733: fixed: all stages done: 0-3 (f887, 737a, ff51, c847), 4-5 (31d4); SPLIT.md §3.12 as built, status implemented. Checks as in 31d4
+    - agent: claude-code/cloud
+    - host: cloud
+    - platform: linux-x86_64
+    - os: Ubuntu 24.04.5 LTS (kernel 6.18.44-fc-v1252)
+    - git: 13c7733 worktree-agent-ae75196f081cbf588
+    - toolchains: cc 13.3.0-6ubuntu2~24.04.1, cmake 3.28.3, ninja 1.11.1, node 22.23.5, python 3.13.18, rustc 1.95.0, cargo 1.95.0, sdl2 2.30.0
