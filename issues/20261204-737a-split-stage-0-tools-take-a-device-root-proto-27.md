@@ -38,3 +38,4 @@ Stage 0 tooling (extract.py, gen.py, regen.sh, scripts/check protocol take a dev
     - os: Ubuntu 24.04.5 LTS (kernel 6.18.44-fc-v1252)
     - git: 4c323ea+dirty worktree-agent-ac3fce32cfb35437c
     - toolchains: cc 13.3.0-6ubuntu2~24.04.1, cmake 3.28.3, ninja 1.11.1, node 22.23.5, python 3.13.18, rustc 1.95.0, cargo 1.95.0, sdl2 2.30.0
+- 2026-12-04T18:44:20Z · claude-code/cloud@cloud · linux-x86_64 · ad8cc6e: Firmware ESP-IDF build now run and passes (after the banner fix in the ff51 branch commit).
