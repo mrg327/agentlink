@@ -13,6 +13,6 @@ cargo install --locked --path crates/agentlinkd
 
 | File | Concern |
 |---|---|
-| `src/main.rs` | Logging, then `agentlink_core::Core` with the StopWatch's module (feature `stopwatch`, default; the StopWatch's own `agentlinkd-stopwatch` is the same daemon built from its side) |
+| `src/main.rs` | Logging, then `agentlink_core::Core` with no device module: WebSocket devices only. A device repository builds its own `agentlinkd` with its module ([m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink) for the StopWatch) |
 | `build.rs` | Embeds an Info.plist on macOS (Bluetooth usage string for launchd) |
 | `tests/smoke.rs` | End to end: hello over WebSocket, a hook event, the trace |
