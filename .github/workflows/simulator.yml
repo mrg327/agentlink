@@ -4,14 +4,14 @@ on:
   push:
     branches: [main]
     paths:
-      - "simulator/**"
-      - "firmware/components/**"
+      - "devices/stopwatch/simulator/**"
+      - "devices/stopwatch/firmware/components/**"
       - "protocol/**"
       - ".github/workflows/simulator.yml"
   pull_request:
     paths:
-      - "simulator/**"
-      - "firmware/components/**"
+      - "devices/stopwatch/simulator/**"
+      - "devices/stopwatch/firmware/components/**"
       - "protocol/**"
       - ".github/workflows/simulator.yml"
   workflow_dispatch:

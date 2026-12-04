@@ -15,41 +15,48 @@
 # daemon: the Rust workspace
 /daemon/                                        @mrg327
 
+# the StopWatch: everything under its device root (docs/design/SPLIT.md §3.4), its own
+# repository in stage 4; the narrower StopWatch paths below keep their roles
+/devices/                                       @mrg327
+/devices/stopwatch/                             @mrg327
+/devices/stopwatch/daemon/                      @mrg327
+
 # firmware-core: the portable watch logic
-/firmware/                                      @mrg327
-/firmware/components/core/                      @mrg327
+/devices/stopwatch/firmware/                    @mrg327
+/devices/stopwatch/firmware/components/core/    @mrg327
 
 # firmware-board: the HAL contract, boards and the ESP-IDF entry point
-/firmware/components/agentlink_hal/             @mrg327
-/firmware/boards/                               @mrg327
-/firmware/main/                                 @mrg327
+/devices/stopwatch/firmware/components/agentlink_hal/  @mrg327
+/devices/stopwatch/firmware/boards/             @mrg327
+/devices/stopwatch/firmware/main/               @mrg327
 
 # protocol: the schema, vectors and every codec
 /protocol/                                      @mrg327
 /examples/                                      @mrg327
-/firmware/components/agentlink_proto/           @mrg327
+/devices/stopwatch/firmware/components/agentlink_proto/  @mrg327
 /daemon/crates/agentlink-proto/                 @mrg327
 /docs/design/PROTOCOL.md                        @mrg327
 
 # ui-design: screens, fonts and glyphs, the design board
-/firmware/components/core/src/ui_*              @mrg327
-/firmware/components/core/src/fonts/            @mrg327
-/firmware/tools/fonts/                          @mrg327
-/docs/design/UI-*.md                            @mrg327
-/docs/design/GLYPHS.md                          @mrg327
-/design/                                        @mrg327
+/devices/stopwatch/firmware/components/core/src/ui_*  @mrg327
+/devices/stopwatch/firmware/components/core/src/fonts/  @mrg327
+/devices/stopwatch/firmware/tools/fonts/        @mrg327
+/devices/stopwatch/docs/design/UI-*.md          @mrg327
+/devices/stopwatch/docs/design/GLYPHS.md        @mrg327
+/devices/stopwatch/design/                      @mrg327
+/devices/stopwatch/tools/board/                 @mrg327
 
 # test-harness: simulator and bench
-/simulator/                                     @mrg327
-/bench/                                         @mrg327
+/devices/stopwatch/simulator/                   @mrg327
+/devices/stopwatch/bench/                       @mrg327
 
 # host-integration: agent hooks and extensions
 /daemon/integrations/                           @mrg327
 /daemon/crates/agentlink-hook/                  @mrg327
 
 # atlas: the visual guide and the core built for the browser
-/atlas/                                         @mrg327
-/index.html                                     @mrg327
+/devices/stopwatch/atlas/                       @mrg327
+/devices/stopwatch/index.html                   @mrg327
 
 # tooling: scripts, tools, CI, conventions
 /scripts/                                       @mrg327

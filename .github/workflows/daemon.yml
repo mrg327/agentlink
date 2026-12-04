@@ -3,9 +3,9 @@ name: daemon
 on:
   push:
     branches: [main]
-    paths: ["daemon/**", "protocol/**", "examples/**", ".github/workflows/daemon.yml"]
+    paths: ["daemon/**", "devices/stopwatch/daemon/**", "protocol/**", "examples/**", ".github/workflows/daemon.yml"]
   pull_request:
-    paths: ["daemon/**", "protocol/**", "examples/**", ".github/workflows/daemon.yml"]
+    paths: ["daemon/**", "devices/stopwatch/daemon/**", "protocol/**", "examples/**", ".github/workflows/daemon.yml"]
   workflow_dispatch:
 
 concurrency:

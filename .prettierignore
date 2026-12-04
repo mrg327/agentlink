@@ -3,13 +3,13 @@
 # listed below so a bare `prettier --check .` stays inside that scope.
 
 # Vendored and generated
-atlas/vendor/
-atlas/data/facts.json
-atlas/css/tokens.generated.css
-atlas/js/proto/names.generated.js
+devices/stopwatch/atlas/vendor/
+devices/stopwatch/atlas/data/facts.json
+devices/stopwatch/atlas/css/tokens.generated.css
+devices/stopwatch/atlas/js/proto/names.generated.js
 protocol/vectors/
-firmware/components/core/src/fonts/
-firmware/managed_components/
+devices/stopwatch/firmware/components/core/src/fonts/
+devices/stopwatch/firmware/managed_components/
 **/package-lock.json
 
 # Dependencies and build output

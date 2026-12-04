@@ -95,6 +95,19 @@ def ignore_patterns(root: Path) -> list[str]:
     return [s for line in lines if (s := line.strip()) and not s.startswith("#")]
 
 
+def device_prefix(root: str | os.PathLike[str]) -> str:
+    """The device root (scripts/device-root, or $AGENTLINK_DEVICE_ROOT) as a path prefix.
+
+    "" for the repository root, else the directory with a trailing slash.
+    """
+    val = os.environ.get("AGENTLINK_DEVICE_ROOT", "")
+    if not val:
+        with open(os.path.join(root, "scripts", "device-root"), encoding="utf-8") as f:
+            val = next((s.strip() for s in f if s.strip() and not s.lstrip().startswith("#")), "")
+    val = val.strip().strip("/")
+    return "" if val in ("", ".") else val + "/"
+
+
 def ignored(rel: str, patterns: list[str]) -> bool:
     """Whether rel matches one of the .clang-format-ignore globs (`**` spans directories)."""
     return any(fnmatch.fnmatchcase(rel, p) for p in patterns)
@@ -102,7 +115,7 @@ def ignored(rel: str, patterns: list[str]) -> bool:
 
 def lvgl_source(root: Path) -> Path:
     """A shared LVGL checkout at the tag simulator/CMakeLists.txt pins, cloned on first use."""
-    text = (root / "simulator" / "CMakeLists.txt").read_text(encoding="utf-8")
+    text = (root / device_prefix(root) / "simulator" / "CMakeLists.txt").read_text(encoding="utf-8")
     m = re.search(r"FetchContent_Declare\(lvgl\b[^)]*?GIT_TAG\s+(\S+)", text, re.S)
     if not m:
         sys.exit("lint_c: no LVGL GIT_TAG in simulator/CMakeLists.txt")
@@ -119,10 +132,11 @@ def compile_db(root: Path) -> Path:
     """Configure the simulator in the cache (again if a CMakeLists.txt is newer); return its dir."""
     build = CACHE / "sim-db" / hashlib.sha256(str(root).encode()).hexdigest()[:12]
     db = build / "compile_commands.json"
-    lists = [root / "simulator" / "CMakeLists.txt"]
-    lists += (root / "firmware" / "components").glob("*/CMakeLists.txt")
+    dev = root / device_prefix(root)  # the simulator and firmware are the device's
+    lists = [dev / "simulator" / "CMakeLists.txt"]
+    lists += (dev / "firmware" / "components").glob("*/CMakeLists.txt")
     if not db.exists() or db.stat().st_mtime < max(p.stat().st_mtime for p in lists):
-        cmd = ["cmake", "-S", str(root / "simulator"), "-B", str(build), "-G", "Ninja"]
+        cmd = ["cmake", "-S", str(dev / "simulator"), "-B", str(build), "-G", "Ninja"]
         cmd += ["-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DCMAKE_BUILD_TYPE=Debug"]
         cmd += [f"-DFETCHCONTENT_SOURCE_DIR_LVGL={lvgl_source(root)}"]
         run(cmd)

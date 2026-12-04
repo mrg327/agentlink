@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Keeps the daemon's copy of the watch's text buffer sizes equal to the firmware's.
 
-Usage: python3 scripts/check.d/watch_buffers.py [--update]   (from anywhere in the repository)
+Usage: python3 scripts/watch_buffers.py [--update]   (from anywhere in the repository)
 
 The daemon checks that each text limit in agentlink-proto `limits` fits the watch's buffer for it,
 from a fixture (FIXTURE below) instead of reading firmware/ itself (docs/design/SPLIT.md §3.6,
@@ -17,7 +17,7 @@ import os
 import re
 import sys
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))  # the device root
 FIXTURE = "daemon/crates/agentlink-stopwatch/tests/watch_buffers.json"
 
 
@@ -55,7 +55,7 @@ def main() -> int:
             json.dump(fixture, f, indent=2)
             f.write("\n")
     for b in bad:
-        print(f"watch_buffers: {b} - run python3 scripts/check.d/watch_buffers.py --update")
+        print(f"watch_buffers: {b} - run python3 scripts/watch_buffers.py --update")
     n = len(fixture["buffers"])
     print(f"watch_buffers: {'ok' if not bad else 'FAIL'}: {n} buffers, {len(bad)} differ")
     return 1 if bad else 0

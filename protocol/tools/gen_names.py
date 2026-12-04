@@ -6,7 +6,7 @@ Reads protocol/agentlink.cddl and protocol/ext/*.cddl (rule names, `name = N` co
 
   daemon/crates/agentlink-proto/src/enums.rs     Rust enums (`uint_enum!`)
   daemon/crates/agentlink-proto/src/messages.rs  Rust message table (`messages!`, envelope.rs)
-  atlas/js/proto/names.generated.js              JS `ENUMS`, `MSG_TYPES`, `MSG_NS`
+  <device>/atlas/js/proto/names.generated.js     JS `ENUMS`, `MSG_TYPES`, `MSG_NS`
   protocol/tools/gen_vectors.py                  Python `MT` and `MT_NS` (between GENERATED lines)
   <device>/firmware/components/agentlink_proto/include/agentlink_names.h   C enums (`al_*_t`)
 
@@ -66,7 +66,7 @@ class CddlError(ValueError):
 def device_root() -> str:
     """The device root (scripts/device-root, or $AGENTLINK_DEVICE_ROOT) as a path prefix.
 
-    Relative to the repository root: "" for the root itself, else e.g. "devices/stopwatch/".
+    Relative to the repository root: "" for the root itself, else the directory and a slash.
     """
     val = os.environ.get("AGENTLINK_DEVICE_ROOT", "")
     if not val:
@@ -410,7 +410,7 @@ def repo_outputs(schema: Schema) -> dict[Path, str]:
     return {
         ROOT / OUT_RUST_ENUMS: gen_rust_enums(schema),
         ROOT / OUT_RUST_MESSAGES: gen_rust_messages(schema),
-        ROOT / OUT_JS: gen_js(schema),
+        ROOT / (device_root() + OUT_JS): gen_js(schema),
         ROOT / OUT_PY: gen_py(schema, py),
         ROOT / (device_root() + OUT_C): gen_c(schema),
     }

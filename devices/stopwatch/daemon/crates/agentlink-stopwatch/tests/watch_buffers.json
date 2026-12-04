@@ -1,5 +1,5 @@
 {
-  "about": "The watch's text buffers, each at least one byte (the NUL) larger than its agentlink-proto limit. Read from the firmware by scripts/check.d/watch_buffers.py (--update rewrites the sizes); a daemon test checks them against the limits.",
+  "about": "The watch's text buffers, each at least one byte (the NUL) larger than its agentlink-proto limit. Read from the firmware by scripts/watch_buffers.py (--update rewrites the sizes); a daemon test checks them against the limits.",
   "buffers": [
     {
       "limit": "REPO",

@@ -13,10 +13,10 @@ const globals = require('globals');
 export default [
   {
     ignores: [
-      'atlas/vendor/**',
+      'devices/stopwatch/atlas/vendor/**',
       '**/node_modules/**',
       '**/build/**',
-      'firmware/managed_components/**',
+      'devices/stopwatch/firmware/managed_components/**',
       'daemon/integrations/pi/**',
     ],
   },
@@ -44,13 +44,14 @@ export default [
       'jsdoc/require-jsdoc': ['error', { publicOnly: true }],
     },
   },
-  { files: ['atlas/js/**'], languageOptions: { globals: globals.browser } },
+  { files: ['devices/stopwatch/atlas/js/**'], languageOptions: { globals: globals.browser } },
   {
     files: [
-      'atlas/test/**',
-      'atlas/tools/**',
+      'devices/stopwatch/atlas/test/**',
+      'devices/stopwatch/atlas/tools/**',
       'tools/**',
-      'firmware/tools/**',
+      'devices/stopwatch/tools/**',
+      'devices/stopwatch/firmware/tools/**',
       'eslint.config.mjs',
     ],
     languageOptions: { globals: globals.node },

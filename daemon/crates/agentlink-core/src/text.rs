@@ -1,6 +1,6 @@
 //! Text as a device can show it (PROTOCOL.md §2a).
 //!
-//! The watch's fonts draw ASCII, Latin-1 and a few punctuation marks (`firmware/tools/fonts`); the
+//! The watch's fonts draw ASCII, Latin-1 and a few punctuation marks (the device's font tools); the
 //! daemon sends every string in that set, so nothing reaches a device as empty boxes or cut inside a
 //! character.
 //!

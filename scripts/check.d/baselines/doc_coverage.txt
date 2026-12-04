@@ -1,80 +1,80 @@
 # Undocumented items held by scripts/check.d/doc_coverage.py: may only shrink.
 # One per line: lang path [kind] symbol. Regenerate with --update-baseline.
-c firmware/boards/stopwatch/sw_power/include/sw_power.h undocumented sw_ioe_ok
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_audio_play
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_battery_mv
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_battery_read
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_board_info
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_link_start
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_motion_set_callback
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_ota_error
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_pref_set
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_retained_set
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_retained_words
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_rtc_set_unix
-c firmware/components/core/include/core.h undocumented core_ui_has_label
-js atlas/js/bus.js createBus
-js atlas/js/flow/chapter.js mount
-js atlas/js/flow/chapter.js onEnter
-js atlas/js/flow/chapter.js onLeave
-js atlas/js/flow/diagram.js createDiagram
-js atlas/js/flow/inspector.js createInspector
-js atlas/js/gestures/actions.js rowColor
-js atlas/js/gestures/chapter.js mount
-js atlas/js/gestures/chapter.js onEnter
-js atlas/js/gestures/chapter.js onLeave
-js atlas/js/gestures/dom.js bodySlot
-js atlas/js/gestures/dom.js clamp
-js atlas/js/gestures/dom.js cssVar
-js atlas/js/gestures/dom.js fitCanvas
-js atlas/js/gestures/dom.js h
-js atlas/js/gestures/dom.js hexA
-js atlas/js/gestures/dom.js svg
-js atlas/js/gestures/haptics.js createSeismograph
-js atlas/js/gestures/lab.js createLab
-js atlas/js/gestures/matrix.js createMatrix
-js atlas/js/proto/blefrag.js Reassembler
-js atlas/js/proto/blefrag.js parseHeader
-js atlas/js/proto/cbor.js decodeAt
-js atlas/js/proto/cbor.js encode
-js atlas/js/proto/cobs.js cobsEncode
-js atlas/js/proto/crc16.js crc16
-js atlas/js/proto/messages.js attention
-js atlas/js/proto/messages.js clear
-js atlas/js/proto/messages.js cmd
-js atlas/js/proto/messages.js gone
-js atlas/js/proto/messages.js hello
-js atlas/js/proto/messages.js ping
-js atlas/js/proto/messages.js pong
-js atlas/js/proto/messages.js result
-js atlas/js/proto/messages.js sessionUpd
-js atlas/js/proto/messages.js snapshot
-js atlas/js/proto/messages.js welcome
-js atlas/js/proto/mock-daemon.js createMockDaemon
-js atlas/js/replay/chapter.js mount
-js atlas/js/replay/chapter.js onLeave
-js atlas/js/replay/trace.js basename
-js atlas/js/replay/trace.js buildTimeline
-js atlas/js/replay/trace.js parseTrace
-js atlas/js/replay/trace.js stateAt
-js atlas/js/sound/chapter.js mount
-js atlas/js/sound/chapter.js onLeave
-js atlas/js/sound/synth.js durationMs
-js atlas/js/sound/synth.js hold
-js atlas/js/sound/synth.js midiHz
-js atlas/js/sound/synth.js render
-js atlas/js/sound/synth.js repeat
-js atlas/js/stage/art.js deviceHTML
-js atlas/js/stage/art.js faceSVG
-js atlas/js/stage/art.js glassSVG
-js atlas/js/stage/art.js slabsHTML
-js atlas/js/stage/art.js usbHTML
-js atlas/js/stage/chapters/glance.js mount
-js atlas/js/stage/chapters/glance.js onLeave
-js atlas/js/stage/fx.js createFx
-js atlas/js/stage/stage.js createStage
-js atlas/js/stage/stub-watch.js createStubWatch
-js atlas/js/watch-runtime.js createWatch
+c devices/stopwatch/firmware/boards/stopwatch/sw_power/include/sw_power.h undocumented sw_ioe_ok
+c devices/stopwatch/firmware/components/agentlink_hal/include/hal.h undocumented hal_audio_play
+c devices/stopwatch/firmware/components/agentlink_hal/include/hal.h undocumented hal_battery_mv
+c devices/stopwatch/firmware/components/agentlink_hal/include/hal.h undocumented hal_battery_read
+c devices/stopwatch/firmware/components/agentlink_hal/include/hal.h undocumented hal_board_info
+c devices/stopwatch/firmware/components/agentlink_hal/include/hal.h undocumented hal_link_start
+c devices/stopwatch/firmware/components/agentlink_hal/include/hal.h undocumented hal_motion_set_callback
+c devices/stopwatch/firmware/components/agentlink_hal/include/hal.h undocumented hal_ota_error
+c devices/stopwatch/firmware/components/agentlink_hal/include/hal.h undocumented hal_pref_set
+c devices/stopwatch/firmware/components/agentlink_hal/include/hal.h undocumented hal_retained_set
+c devices/stopwatch/firmware/components/agentlink_hal/include/hal.h undocumented hal_retained_words
+c devices/stopwatch/firmware/components/agentlink_hal/include/hal.h undocumented hal_rtc_set_unix
+c devices/stopwatch/firmware/components/core/include/core.h undocumented core_ui_has_label
+js devices/stopwatch/atlas/js/bus.js createBus
+js devices/stopwatch/atlas/js/flow/chapter.js mount
+js devices/stopwatch/atlas/js/flow/chapter.js onEnter
+js devices/stopwatch/atlas/js/flow/chapter.js onLeave
+js devices/stopwatch/atlas/js/flow/diagram.js createDiagram
+js devices/stopwatch/atlas/js/flow/inspector.js createInspector
+js devices/stopwatch/atlas/js/gestures/actions.js rowColor
+js devices/stopwatch/atlas/js/gestures/chapter.js mount
+js devices/stopwatch/atlas/js/gestures/chapter.js onEnter
+js devices/stopwatch/atlas/js/gestures/chapter.js onLeave
+js devices/stopwatch/atlas/js/gestures/dom.js bodySlot
+js devices/stopwatch/atlas/js/gestures/dom.js clamp
+js devices/stopwatch/atlas/js/gestures/dom.js cssVar
+js devices/stopwatch/atlas/js/gestures/dom.js fitCanvas
+js devices/stopwatch/atlas/js/gestures/dom.js h
+js devices/stopwatch/atlas/js/gestures/dom.js hexA
+js devices/stopwatch/atlas/js/gestures/dom.js svg
+js devices/stopwatch/atlas/js/gestures/haptics.js createSeismograph
+js devices/stopwatch/atlas/js/gestures/lab.js createLab
+js devices/stopwatch/atlas/js/gestures/matrix.js createMatrix
+js devices/stopwatch/atlas/js/proto/blefrag.js Reassembler
+js devices/stopwatch/atlas/js/proto/blefrag.js parseHeader
+js devices/stopwatch/atlas/js/proto/cbor.js decodeAt
+js devices/stopwatch/atlas/js/proto/cbor.js encode
+js devices/stopwatch/atlas/js/proto/cobs.js cobsEncode
+js devices/stopwatch/atlas/js/proto/crc16.js crc16
+js devices/stopwatch/atlas/js/proto/messages.js attention
+js devices/stopwatch/atlas/js/proto/messages.js clear
+js devices/stopwatch/atlas/js/proto/messages.js cmd
+js devices/stopwatch/atlas/js/proto/messages.js gone
+js devices/stopwatch/atlas/js/proto/messages.js hello
+js devices/stopwatch/atlas/js/proto/messages.js ping
+js devices/stopwatch/atlas/js/proto/messages.js pong
+js devices/stopwatch/atlas/js/proto/messages.js result
+js devices/stopwatch/atlas/js/proto/messages.js sessionUpd
+js devices/stopwatch/atlas/js/proto/messages.js snapshot
+js devices/stopwatch/atlas/js/proto/messages.js welcome
+js devices/stopwatch/atlas/js/proto/mock-daemon.js createMockDaemon
+js devices/stopwatch/atlas/js/replay/chapter.js mount
+js devices/stopwatch/atlas/js/replay/chapter.js onLeave
+js devices/stopwatch/atlas/js/replay/trace.js basename
+js devices/stopwatch/atlas/js/replay/trace.js buildTimeline
+js devices/stopwatch/atlas/js/replay/trace.js parseTrace
+js devices/stopwatch/atlas/js/replay/trace.js stateAt
+js devices/stopwatch/atlas/js/sound/chapter.js mount
+js devices/stopwatch/atlas/js/sound/chapter.js onLeave
+js devices/stopwatch/atlas/js/sound/synth.js durationMs
+js devices/stopwatch/atlas/js/sound/synth.js hold
+js devices/stopwatch/atlas/js/sound/synth.js midiHz
+js devices/stopwatch/atlas/js/sound/synth.js render
+js devices/stopwatch/atlas/js/sound/synth.js repeat
+js devices/stopwatch/atlas/js/stage/art.js deviceHTML
+js devices/stopwatch/atlas/js/stage/art.js faceSVG
+js devices/stopwatch/atlas/js/stage/art.js glassSVG
+js devices/stopwatch/atlas/js/stage/art.js slabsHTML
+js devices/stopwatch/atlas/js/stage/art.js usbHTML
+js devices/stopwatch/atlas/js/stage/chapters/glance.js mount
+js devices/stopwatch/atlas/js/stage/chapters/glance.js onLeave
+js devices/stopwatch/atlas/js/stage/fx.js createFx
+js devices/stopwatch/atlas/js/stage/stage.js createStage
+js devices/stopwatch/atlas/js/stage/stub-watch.js createStubWatch
+js devices/stopwatch/atlas/js/watch-runtime.js createWatch
 js daemon/integrations/pi/agentlink.ts createSender
 js daemon/integrations/pi/agentlink.ts default
 js daemon/integrations/pi/agentlink.ts endLine
@@ -82,26 +82,26 @@ js daemon/integrations/pi/agentlink.ts failureText
 js daemon/integrations/pi/agentlink.ts lastAssistant
 js daemon/integrations/pi/agentlink.ts resultText
 js daemon/integrations/pi/agentlink.ts stopLine
-js tools/board/render.mjs uiSha
-py atlas/tools/extract.py Drift
-py atlas/tools/extract.py build
-py atlas/tools/extract.py css
-py atlas/tools/extract.py extract_ble
-py atlas/tools/extract.py extract_display
-py atlas/tools/extract.py extract_gesture
-py atlas/tools/extract.py extract_gesture_map
-py atlas/tools/extract.py extract_haptics
-py atlas/tools/extract.py extract_link
-py atlas/tools/extract.py extract_messages
-py atlas/tools/extract.py extract_palette
-py atlas/tools/extract.py extract_ring
-py atlas/tools/extract.py extract_sounds
-py atlas/tools/extract.py extract_states
-py atlas/tools/extract.py extract_usb
-py atlas/tools/extract.py find_all
-py atlas/tools/extract.py line_of
-py atlas/tools/extract.py main
-py atlas/tools/extract.py text
+js devices/stopwatch/tools/board/render.mjs uiSha
+py devices/stopwatch/atlas/tools/extract.py Drift
+py devices/stopwatch/atlas/tools/extract.py build
+py devices/stopwatch/atlas/tools/extract.py css
+py devices/stopwatch/atlas/tools/extract.py extract_ble
+py devices/stopwatch/atlas/tools/extract.py extract_display
+py devices/stopwatch/atlas/tools/extract.py extract_gesture
+py devices/stopwatch/atlas/tools/extract.py extract_gesture_map
+py devices/stopwatch/atlas/tools/extract.py extract_haptics
+py devices/stopwatch/atlas/tools/extract.py extract_link
+py devices/stopwatch/atlas/tools/extract.py extract_messages
+py devices/stopwatch/atlas/tools/extract.py extract_palette
+py devices/stopwatch/atlas/tools/extract.py extract_ring
+py devices/stopwatch/atlas/tools/extract.py extract_sounds
+py devices/stopwatch/atlas/tools/extract.py extract_states
+py devices/stopwatch/atlas/tools/extract.py extract_usb
+py devices/stopwatch/atlas/tools/extract.py find_all
+py devices/stopwatch/atlas/tools/extract.py line_of
+py devices/stopwatch/atlas/tools/extract.py main
+py devices/stopwatch/atlas/tools/extract.py text
 py daemon/crates/agentlink-keys/data/build_lexicon.py add
 py daemon/crates/agentlink-core/src/focus/kitty_wheel.py handle_result
 py daemon/crates/agentlink-core/src/focus/kitty_wheel.py main
@@ -143,29 +143,29 @@ py daemon/tools/last_message_e2e.py check
 py daemon/tools/last_message_e2e.py clear_of
 py daemon/tools/last_message_e2e.py main
 py daemon/tools/last_message_e2e.py upd_with
-py daemon/tools/ota_e2e.py <module>
-py daemon/tools/ota_e2e.py Watch.ack
-py daemon/tools/ota_e2e.py check
-py daemon/tools/ota_e2e.py cli
-py daemon/tools/ota_e2e.py connect
-py daemon/tools/ota_e2e.py finish
-py daemon/tools/ota_e2e.py hello
-py daemon/tools/ota_e2e.py main
-py daemon/tools/ota_e2e.py make_image
-py daemon/tools/power_e2e.py <module>
-py daemon/tools/power_e2e.py Ws
-py daemon/tools/power_e2e.py Ws.close
-py daemon/tools/power_e2e.py Ws.drain
-py daemon/tools/power_e2e.py Ws.recv
-py daemon/tools/power_e2e.py Ws.send
-py daemon/tools/power_e2e.py cbor_dec
-py daemon/tools/power_e2e.py cbor_enc
-py daemon/tools/power_e2e.py check
-py daemon/tools/power_e2e.py connect
-py daemon/tools/power_e2e.py hello
-py daemon/tools/power_e2e.py mv_of
-py daemon/tools/power_e2e.py power
-py daemon/tools/power_e2e.py run
+py devices/stopwatch/daemon/tools/ota_e2e.py <module>
+py devices/stopwatch/daemon/tools/ota_e2e.py Watch.ack
+py devices/stopwatch/daemon/tools/ota_e2e.py check
+py devices/stopwatch/daemon/tools/ota_e2e.py cli
+py devices/stopwatch/daemon/tools/ota_e2e.py connect
+py devices/stopwatch/daemon/tools/ota_e2e.py finish
+py devices/stopwatch/daemon/tools/ota_e2e.py hello
+py devices/stopwatch/daemon/tools/ota_e2e.py main
+py devices/stopwatch/daemon/tools/ota_e2e.py make_image
+py devices/stopwatch/daemon/tools/power_e2e.py <module>
+py devices/stopwatch/daemon/tools/power_e2e.py Ws
+py devices/stopwatch/daemon/tools/power_e2e.py Ws.close
+py devices/stopwatch/daemon/tools/power_e2e.py Ws.drain
+py devices/stopwatch/daemon/tools/power_e2e.py Ws.recv
+py devices/stopwatch/daemon/tools/power_e2e.py Ws.send
+py devices/stopwatch/daemon/tools/power_e2e.py cbor_dec
+py devices/stopwatch/daemon/tools/power_e2e.py cbor_enc
+py devices/stopwatch/daemon/tools/power_e2e.py check
+py devices/stopwatch/daemon/tools/power_e2e.py connect
+py devices/stopwatch/daemon/tools/power_e2e.py hello
+py devices/stopwatch/daemon/tools/power_e2e.py mv_of
+py devices/stopwatch/daemon/tools/power_e2e.py power
+py devices/stopwatch/daemon/tools/power_e2e.py run
 py daemon/tools/presence_e2e.py <module>
 py daemon/tools/presence_e2e.py Dev
 py daemon/tools/presence_e2e.py Dev.cmd
@@ -209,31 +209,31 @@ py daemon/tools/summary_e2e.py done_delta
 py daemon/tools/summary_e2e.py edit
 py daemon/tools/summary_e2e.py hook
 py daemon/tools/summary_e2e.py main
-py docs/design/glyphs/mock.py <module>
-py docs/design/glyphs/mock.py Scr
-py docs/design/glyphs/mock.py Scr.arc
-py docs/design/glyphs/mock.py Scr.disc
-py docs/design/glyphs/mock.py Scr.glyph
-py docs/design/glyphs/mock.py Scr.keys
-py docs/design/glyphs/mock.py Scr.minutes
-py docs/design/glyphs/mock.py Scr.out
-py docs/design/glyphs/mock.py Scr.pill
-py docs/design/glyphs/mock.py Scr.ring
-py docs/design/glyphs/mock.py Scr.text
-py docs/design/glyphs/mock.py a_ask
-py docs/design/glyphs/mock.py a_home
-py docs/design/glyphs/mock.py a_menu
-py docs/design/glyphs/mock.py b_ask
-py docs/design/glyphs/mock.py b_home
-py docs/design/glyphs/mock.py b_menu
-py docs/design/glyphs/mock.py c_ask
-py docs/design/glyphs/mock.py c_home
-py docs/design/glyphs/mock.py c_menu
-py docs/design/glyphs/mock.py dim
-py docs/design/glyphs/mock.py fig
-py docs/design/glyphs/mock.py ph
-py docs/design/glyphs/mock.py summary
-py protocol/fixtures/ota/gen.py blob
+py devices/stopwatch/docs/design/glyphs/mock.py <module>
+py devices/stopwatch/docs/design/glyphs/mock.py Scr
+py devices/stopwatch/docs/design/glyphs/mock.py Scr.arc
+py devices/stopwatch/docs/design/glyphs/mock.py Scr.disc
+py devices/stopwatch/docs/design/glyphs/mock.py Scr.glyph
+py devices/stopwatch/docs/design/glyphs/mock.py Scr.keys
+py devices/stopwatch/docs/design/glyphs/mock.py Scr.minutes
+py devices/stopwatch/docs/design/glyphs/mock.py Scr.out
+py devices/stopwatch/docs/design/glyphs/mock.py Scr.pill
+py devices/stopwatch/docs/design/glyphs/mock.py Scr.ring
+py devices/stopwatch/docs/design/glyphs/mock.py Scr.text
+py devices/stopwatch/docs/design/glyphs/mock.py a_ask
+py devices/stopwatch/docs/design/glyphs/mock.py a_home
+py devices/stopwatch/docs/design/glyphs/mock.py a_menu
+py devices/stopwatch/docs/design/glyphs/mock.py b_ask
+py devices/stopwatch/docs/design/glyphs/mock.py b_home
+py devices/stopwatch/docs/design/glyphs/mock.py b_menu
+py devices/stopwatch/docs/design/glyphs/mock.py c_ask
+py devices/stopwatch/docs/design/glyphs/mock.py c_home
+py devices/stopwatch/docs/design/glyphs/mock.py c_menu
+py devices/stopwatch/docs/design/glyphs/mock.py dim
+py devices/stopwatch/docs/design/glyphs/mock.py fig
+py devices/stopwatch/docs/design/glyphs/mock.py ph
+py devices/stopwatch/docs/design/glyphs/mock.py summary
+py devices/stopwatch/protocol/fixtures/ota/gen.py blob
 py protocol/tools/gen_vectors.py env
 py protocol/tools/gen_vectors.py main
 py protocol/tools/validate_vectors.py main
@@ -256,12 +256,12 @@ py scripts/check.d/structure.py read
 py scripts/check.d/structure.py tier_of
 py scripts/check.d/structure.py top_dirs
 py scripts/check.d/structure.py unit_of
-py scripts/fetch_docs.py fetch_page
-py scripts/fetch_docs.py get
-py scripts/fetch_docs.py main
-py scripts/fetch_docs.py write_bytes
-py scripts/fetch_docs.py write_text
-rust daemon/crates/agentlink-delta/src/lib.rs LOOKAHEAD_SZ2
+py devices/stopwatch/scripts/fetch_docs.py fetch_page
+py devices/stopwatch/scripts/fetch_docs.py get
+py devices/stopwatch/scripts/fetch_docs.py main
+py devices/stopwatch/scripts/fetch_docs.py write_bytes
+py devices/stopwatch/scripts/fetch_docs.py write_text
+rust devices/stopwatch/daemon/crates/agentlink-delta/src/lib.rs LOOKAHEAD_SZ2
 rust daemon/crates/agentlink-keys/src/decode.rs Candidate.score
 rust daemon/crates/agentlink-keys/src/decode.rs Candidate.word
 rust daemon/crates/agentlink-keys/src/decode.rs Decoder::layout

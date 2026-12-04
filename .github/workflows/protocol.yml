@@ -3,9 +3,9 @@ name: protocol
 on:
   push:
     branches: [main]
-    paths: ["protocol/**", ".github/workflows/protocol.yml"]
+    paths: ["protocol/**", "devices/stopwatch/firmware/components/agentlink_proto/**", ".github/workflows/protocol.yml"]
   pull_request:
-    paths: ["protocol/**", ".github/workflows/protocol.yml"]
+    paths: ["protocol/**", "devices/stopwatch/firmware/components/agentlink_proto/**", ".github/workflows/protocol.yml"]
   workflow_dispatch:
 
 concurrency:

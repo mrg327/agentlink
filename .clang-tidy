@@ -25,7 +25,7 @@ Checks: >
   readability-function-size,
   readability-identifier-naming
 # First-party headers only: not LVGL, third_party/, the font tables, zcbor or agentlink_codec_*.
-HeaderFilterRegex: '(firmware/components|firmware/boards|simulator)/'
+HeaderFilterRegex: '(devices/stopwatch/firmware/components|devices/stopwatch/firmware/boards|devices/stopwatch/simulator)/'
 ExcludeHeaderFilterRegex: '(third_party/|/fonts/|/zcbor_|/agentlink_codec_|/lv_conf\.h$|/_deps/|/build[^/]*/)'
 CheckOptions:
   # C-SIZE-01

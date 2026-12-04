@@ -28,7 +28,8 @@ ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 cd "$ROOT"
 
 # The device root (scripts/device-root, overridden by $AGENTLINK_DEVICE_ROOT), as a path prefix:
-# "" for the repository root, else "devices/stopwatch/". Device steps run through it.
+# "" for the repository root, else the device directory with a trailing slash. Device steps run
+# through it.
 DEVICE="${AGENTLINK_DEVICE_ROOT:-$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' scripts/device-root | head -n 1)}"
 DEVICE="${DEVICE%/}"
 case "$DEVICE" in "" | .) DEVICE="" ;; *) DEVICE="$DEVICE/" ;; esac
@@ -57,6 +58,7 @@ area_steps() {
     daemon)
         # clippy with the workspace lint table, all three OS targets, against its baseline
         echo "step|.|cargo|python3 scripts/check.d/lint_rust.py"
+        # The workspace holds the device's crates too (its members list), until the split's stage 4
         echo "step|daemon|cargo|cargo test --workspace"
         # The reference device (examples/device-ws) and the conformance runner against agentlinkd
         echo "step|.|cargo uv python3|python3 daemon/tools/device_ws_e2e.py"
@@ -70,8 +72,9 @@ area_steps() {
         echo "step|.|uv|${DEVICE}firmware/components/agentlink_proto/regen.sh --check"
         ;;
     atlas)
-        echo "step|.|python3|python3 atlas/tools/extract.py --check"
-        echo "step|.|node|node --test atlas/test/*.test.mjs"
+        # The Atlas is the device's (docs/design/SPLIT.md D5), so it runs from the device root.
+        echo "step|.|python3|python3 ${DEVICE}atlas/tools/extract.py --check"
+        echo "step|.|node|node --test ${DEVICE}atlas/test/*.test.mjs"
         ;;
     firmware)
         echo "step|.|idf.py python3|idf.py -C ${DEVICE}firmware build"
@@ -85,10 +88,10 @@ area_steps() {
         ;;
     structure)
         echo "step|.|python3|python3 scripts/check.d/structure.py"
-        # Generated files whose source is not one area's: the Mote look (design/mote/README.md)
-        echo "step|.|python3|python3 design/mote/gen.py --check"
-        # The daemon's copy of the watch's text buffer sizes, against the firmware
-        echo "step|.|python3|python3 scripts/check.d/watch_buffers.py"
+        # Generated files whose source is not one area's: the device's Mote look (its
+        # design/mote/README.md), and its daemon module's copy of the watch's text buffer sizes
+        echo "step|.|python3|python3 ${DEVICE}design/mote/gen.py --check"
+        echo "step|.|python3|python3 ${DEVICE}scripts/watch_buffers.py"
         ;;
     commits)
         echo "step|.|python3 git|python3 scripts/check.d/commit_msg.py"
@@ -112,13 +115,16 @@ areas_for_path() {
     .github/workflows/atlas.yml) echo "atlas" ;;
     .github/workflows/firmware.yml) echo "firmware" ;;
     esac
+    # Device paths go through the device root, so core names none of them.
     case "$1" in
-    firmware/*) echo "sim firmware atlas" ;;
-    simulator/*) echo "sim" ;;
-    daemon/crates/agentlink-core/src/* | daemon/crates/agentlink-stopwatch/src/*) echo "daemon atlas" ;;
-    daemon/* | examples/*) echo "daemon" ;;
+    "${DEVICE}"firmware/components/agentlink_proto/*) echo "protocol sim firmware atlas" ;;
+    "${DEVICE}"firmware/*) echo "sim firmware atlas" ;;
+    "${DEVICE}"simulator/*) echo "sim" ;;
+    daemon/crates/agentlink-core/src/* | "${DEVICE}"daemon/crates/agentlink-stopwatch/src/*) echo "daemon atlas" ;;
+    daemon/* | examples/* | "${DEVICE}"daemon/*) echo "daemon" ;;
     protocol/*) echo "protocol daemon sim firmware atlas" ;;
-    atlas/* | index.html) echo "atlas" ;;
+    "${DEVICE}"atlas/* | "${DEVICE}"index.html) echo "atlas" ;;
+    "${DEVICE}"design/mote/* | "${DEVICE}"scripts/watch_buffers.py) echo "structure" ;;
     esac
     case "$1" in
     docs/* | *.md | _typos.toml | .markdownlint-cli2.jsonc) echo "docs" ;;
@@ -194,9 +200,10 @@ list_areas() {
     echo "(scripts/check.d/format.sh --fix writes); it covers Rust, so the daemon area leaves"
     echo "cargo fmt out."
     echo
-    echo "--changed maps paths to areas: firmware/ -> sim firmware atlas; simulator/ -> sim;"
-    echo "daemon/ and examples/ -> daemon (agentlink-core/src and agentlink-stopwatch/src also atlas);"
-    echo "protocol/ -> protocol daemon sim firmware"
+    echo "--changed maps paths to areas (device paths under the device root, ${DEVICE:-./}):"
+    echo "firmware/ -> sim firmware atlas (its agentlink_proto also protocol); simulator/ -> sim;"
+    echo "daemon/, the device's daemon/ and examples/ -> daemon (agentlink-core/src and"
+    echo "agentlink-stopwatch/src also atlas); protocol/ -> protocol daemon sim firmware"
     echo "atlas; atlas/ and index.html -> atlas; docs/ and *.md -> docs; any C, C++, Python,"
     echo "JS/TS or Rust file or formatter config -> format; a workflow -> its area (checks.yml ->"
     echo "format docs)."

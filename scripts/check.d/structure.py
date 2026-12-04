@@ -4,6 +4,8 @@
 Usage: python3 scripts/check.d/structure.py [--update-baseline]   (from anywhere in the repository)
 
 It verifies, each finding tagged with its rule ID:
+  Device paths (firmware/, simulator/, atlas/, the device's crates and docs) are read under the
+  device root (scripts/device-root, or $AGENTLINK_DEVICE_ROOT), so this script names none of them.
   1. Includes (S-DEP-01..09, S-CORE-01..04): every #include in firmware/, simulator/ and atlas/wasm/
      is resolved through the build's include directories to the unit that owns the header, and the
      edge is tested against RULES below. ESP-IDF and FreeRTOS headers in core only under
@@ -16,7 +18,11 @@ It verifies, each finding tagged with its rule ID:
   5. Generated and vendored files (S-GEN-02): each is marked in .gitattributes.
   6. Maps and READMEs (S-TOP-01, S-DOC-01, S-OWN-01): each top-level directory is in the README.md
      map, the structure.md table and .github/CODEOWNERS; each build unit has a README.md or a row
-     naming it in the nearest README above it.
+     naming it in the nearest README above it. The device root's own top-level directories are
+     units too, named in its README.md.
+  7. The device boundary (S-DEV-01, docs/design/SPLIT.md §3.4): core never reads the devices'
+     directory. No file outside it names a path in it, except DEVICE_REF_ALLOWED and the wiring in
+     DEVICE_REF_EXEMPT, and no core crate depends on a device crate except CRATE_DEVICE_EDGES.
 
 Prints `path:line: RULE-ID message - how to fix` per finding and a one-line summary. Existing
 findings are listed in scripts/check.d/baselines/structure.txt (one stable key per line, no line
@@ -38,7 +44,24 @@ from dataclasses import dataclass
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 BASELINE = os.path.join(ROOT, "scripts", "check.d", "baselines", "structure.txt")
 
-FW = "firmware/components"
+DEVICES_DIR = "devices"  # where device roots live; core never reads below it (S-DEV-01)
+
+
+def device_root() -> str:
+    """The device root (scripts/device-root, or $AGENTLINK_DEVICE_ROOT) as a path prefix.
+
+    "" for the repository root, else the directory with a trailing slash.
+    """
+    val = os.environ.get("AGENTLINK_DEVICE_ROOT", "")
+    if not val:
+        with open(os.path.join(ROOT, "scripts", "device-root"), encoding="utf-8") as f:
+            val = next((s.strip() for s in f if s.strip() and not s.lstrip().startswith("#")), "")
+    val = val.strip().strip("/")
+    return "" if val in ("", ".") else val + "/"
+
+
+DEV = device_root()
+FW = f"{DEV}firmware/components"
 CORE = f"{FW}/core"
 
 # ----------------------------------------------------------------------------------------------
@@ -54,10 +77,10 @@ INCLUDE_DIRS = [
     f"{CORE}/third_party/detools/heatshrink",
     f"{FW}/agentlink_hal/include",
     f"{FW}/agentlink_proto/include",
-    "firmware/boards/stopwatch",
-    "firmware/boards/stopwatch/sw_power/include",
-    "simulator/src",
-    "atlas/wasm",
+    f"{DEV}firmware/boards/stopwatch",
+    f"{DEV}firmware/boards/stopwatch/sw_power/include",
+    f"{DEV}simulator/src",
+    f"{DEV}atlas/wasm",
 ]
 
 # Units: (path prefix or fnmatch glob, unit). First match wins, so specific entries come first.
@@ -69,17 +92,17 @@ UNITS = [
     (f"{FW}/agentlink_hal/", "hal"),
     (f"{FW}/agentlink_proto/test/", "proto.test"),
     (f"{FW}/agentlink_proto/", "proto"),
-    ("firmware/boards/", "board"),
-    ("firmware/main/", "main"),
-    ("simulator/src/main.c", "sim.harness"),
-    ("simulator/src/sim_script.c", "sim.harness"),
-    ("simulator/src/sim_fw_image.c", "sim.harness"),
-    ("simulator/src/", "sim.hal"),
-    ("simulator/tests/", "sim.tests"),
-    ("simulator/lv_conf.h", "lv_conf"),
-    ("atlas/wasm/lv_conf.h", "lv_conf"),
-    ("atlas/wasm/web_main.c", "web.main"),
-    ("atlas/wasm/", "web.hal"),
+    (f"{DEV}firmware/boards/", "board"),
+    (f"{DEV}firmware/main/", "main"),
+    (f"{DEV}simulator/src/main.c", "sim.harness"),
+    (f"{DEV}simulator/src/sim_script.c", "sim.harness"),
+    (f"{DEV}simulator/src/sim_fw_image.c", "sim.harness"),
+    (f"{DEV}simulator/src/", "sim.hal"),
+    (f"{DEV}simulator/tests/", "sim.tests"),
+    (f"{DEV}simulator/lv_conf.h", "lv_conf"),
+    (f"{DEV}atlas/wasm/lv_conf.h", "lv_conf"),
+    (f"{DEV}atlas/wasm/web_main.c", "web.main"),
+    (f"{DEV}atlas/wasm/", "web.hal"),
 ]
 
 # External header families, by the include path (first match wins).
@@ -199,10 +222,11 @@ TIER_ALLOW = {
 
 # Rust crates (S-CRATE-*): library crates, binary crates, and the allowed workspace edges.
 CRATE_LIBS = {"agentlink-proto", "agentlink-keys", "agentlink-delta"}
-CRATE_BINS = {"agentlinkd", "agentlink", "agentlink-hook"}
+CRATE_BINS = {"agentlinkd", "agentlink", "agentlink-hook", "agentlinkd-stopwatch"}
 CRATE_EDGES = {
-    # A thin main: core plus the device modules built in.
+    # A thin main: core plus the device modules built in (feature `stopwatch`, until stage 4).
     "agentlinkd": {"agentlink-core", "agentlink-stopwatch", "agentlink-proto"},
+    # The CLI's core commands; `agentlink <name>` runs a device's `agentlink-<name>` from PATH.
     "agentlink": {"agentlink-proto"},
     "agentlink-hook": set(),
     "agentlink-proto": set(),
@@ -213,7 +237,12 @@ CRATE_EDGES = {
     "agentlink-core": {"agentlink-proto", "agentlink-keys"},
     # A device module: core's public API only, so it can live in its own repository.
     "agentlink-stopwatch": {"agentlink-core", "agentlink-proto", "agentlink-delta"},
+    # The device's CLI commands (agentlink-pair, agentlink-ota, ...) and its daemon binary.
+    "agentlink-stopwatch-cli": {"agentlink-proto"},
+    "agentlinkd-stopwatch": {"agentlink-core", "agentlink-stopwatch"},
 }
+# Core crates that may depend on a device crate until the split's stage 4 (S-DEV-01).
+CRATE_DEVICE_EDGES = {("agentlinkd", "agentlink-stopwatch")}
 
 # Generated and vendored files (structure.md "Generated, vendored and derived files").
 GENERATED = [
@@ -222,41 +251,69 @@ GENERATED = [
     f"{FW}/agentlink_proto/include/agentlink_names.h",
     "daemon/crates/agentlink-proto/src/enums.rs",
     "daemon/crates/agentlink-proto/src/messages.rs",
-    "atlas/js/proto/names.generated.js",
+    f"{DEV}atlas/js/proto/names.generated.js",
     "protocol/vectors/**/*.json",
-    "protocol/fixtures/ota/*.bin",
-    "protocol/fixtures/ota/*.patch",
-    "atlas/data/facts.json",
-    "atlas/css/tokens.generated.css",
-    "atlas/css/mote.generated.css",
-    "atlas/img/mote.svg",
-    "atlas/img/favicon-*.svg",
-    "atlas/img/favicon-*.png",
+    f"{DEV}protocol/fixtures/ota/*.bin",
+    f"{DEV}protocol/fixtures/ota/*.patch",
+    f"{DEV}atlas/data/facts.json",
+    f"{DEV}atlas/css/tokens.generated.css",
+    f"{DEV}atlas/css/mote.generated.css",
+    f"{DEV}atlas/img/mote.svg",
+    f"{DEV}atlas/img/favicon-*.svg",
+    f"{DEV}atlas/img/favicon-*.png",
     f"{CORE}/src/mote_look.h",
-    "daemon/crates/agentlink/src/mote.rs",
-    "atlas/vendor/watch.*",
+    f"{DEV}daemon/crates/agentlink-stopwatch-cli/src/mote.rs",
+    f"{DEV}atlas/vendor/watch.*",
     f"{CORE}/src/fonts/font_*.c",
     "daemon/crates/agentlink-keys/data/english.txt",
     "daemon/Cargo.lock",
-    "firmware/tools/fonts/package-lock.json",
+    f"{DEV}firmware/tools/fonts/package-lock.json",
 ]
 VENDORED = [
     f"{FW}/agentlink_proto/src/zcbor_*",
     f"{FW}/agentlink_proto/include/zcbor_*",
     f"{CORE}/third_party/*",
-    "docs/StopWatch.md",
-    "docs/arduino/*",
-    "docs/esp_idf/*",
-    "docs/github/*",
-    "docs/guide/restore_factory.md",
-    "docs/guide/usage.md",
-    "docs/guide/xiaozhi_voice_assistant.md",
-    "docs/tools/*",
-    "docs/uiflow2/*",
+    f"{DEV}docs/StopWatch.md",
+    f"{DEV}docs/arduino/*",
+    f"{DEV}docs/esp_idf/*",
+    f"{DEV}docs/github/*",
+    f"{DEV}docs/guide/restore_factory.md",
+    f"{DEV}docs/guide/usage.md",
+    f"{DEV}docs/guide/xiaozhi_voice_assistant.md",
+    f"{DEV}docs/tools/*",
+    f"{DEV}docs/uiflow2/*",
 ]
 
 C_EXT = (".c", ".h", ".cpp", ".hpp", ".cc")
-C_ROOTS = ("firmware/", "simulator/", "atlas/wasm/")
+C_ROOTS = (f"{DEV}firmware/", f"{DEV}simulator/", f"{DEV}atlas/wasm/")
+
+# S-DEV-01: files outside the devices' directory that may name a path in it, and why.
+DEVICE_REF_ALLOWED = {
+    # until stage 4: the device's crates are members, agentlinkd's `stopwatch` feature a path dep
+    "daemon/Cargo.toml": "the workspace members and the agentlink-stopwatch path dependency",
+    "scripts/device-root": "the device root setting itself, which every other core tool reads",
+}
+# The monorepo's wiring rather than core: CI path filters, CODEOWNERS, attributes, ignore lists,
+# lint baselines keyed by path, the tracker's history, and docs (their cross links are listed in
+# docs/design/SPLIT.md §3.11). Each splits in two at stage 4; none is code core runs.
+DEVICE_REF_EXEMPT = (
+    ".github/*",
+    ".gitattributes",
+    ".gitignore",
+    ".editorconfig",
+    ".clang-format-ignore",
+    ".clang-tidy",
+    ".prettierignore",
+    ".markdownlint-cli2.jsonc",
+    "_typos.toml",
+    "ruff.toml",
+    "eslint.config.mjs",
+    "tsconfig.json",
+    "scripts/check.d/baselines/*",
+    "issues/*",
+    "*.md",
+)
+DEVICE_REF_RE = re.compile(rf"(?<![\w.-]){DEVICES_DIR}/\w")
 
 # ----------------------------------------------------------------------------------------------
 
@@ -539,13 +596,16 @@ def file_scope_defs(rel: str) -> set[str]:
 def check_hal(all_files: list[str], out: list[Finding]) -> None:
     hals: dict[str, list[str]] = {}
     for rel in all_files:
-        m = re.match(r"firmware/boards/([^/]+)/.*\.(c|cpp|cc)$", rel)
+        m = re.match(rf"{re.escape(DEV)}firmware/boards/([^/]+)/.*\.(c|cpp|cc)$", rel)
         if m:
-            hals.setdefault(f"firmware/boards/{m.group(1)}", []).append(rel)
-        elif re.match(r"simulator/src/sim_\w+\.c$", rel) and unit_of(rel) == "sim.hal":
-            hals.setdefault("simulator/src", []).append(rel)
-        elif rel == "atlas/wasm/web_hal.c":
-            hals.setdefault("atlas/wasm", []).append(rel)
+            hals.setdefault(f"{DEV}firmware/boards/{m.group(1)}", []).append(rel)
+        elif (
+            re.match(rf"{re.escape(DEV)}simulator/src/sim_\w+\.c$", rel)
+            and unit_of(rel) == "sim.hal"
+        ):
+            hals.setdefault(f"{DEV}simulator/src", []).append(rel)
+        elif rel == f"{DEV}atlas/wasm/web_hal.c":
+            hals.setdefault(f"{DEV}atlas/wasm", []).append(rel)
     decls = hal_decls()
     for hal, srcs in sorted(hals.items()):
         defined: set[str] = set()
@@ -574,7 +634,7 @@ def check_core_srcs(all_files: list[str], out: list[Finding]) -> None:
     m = re.search(r"set\(\s*CORE_SRCS(.*?)\)", text, re.S)
     listed = set(m.group(1).split()) if m else set()
     for rel in all_files:
-        if re.match(rf"{CORE}/src/.*\.c$", rel):
+        if re.match(rf"{re.escape(CORE)}/src/.*\.c$", rel):
             short = rel[len(CORE) + 1 :]
             if short not in listed:
                 out.append(
@@ -597,7 +657,7 @@ def check_crates(all_files: list[str], out: list[Finding]) -> None:
     members = ws.get("workspace", {}).get("members", [])
     crates: dict[str, tuple[str, dict]] = {}
     for mem in members:
-        rel = f"daemon/{mem}/Cargo.toml"
+        rel = os.path.normpath(f"daemon/{mem}/Cargo.toml").replace(os.sep, "/")
         if rel in all_files:
             data = tomllib.loads(read(rel))
             crates[data["package"]["name"]] = (rel, data)
@@ -634,6 +694,23 @@ def check_crates(all_files: list[str], out: list[Finding]) -> None:
                             f"{name} {real}",
                             f"{dep} uses path = - declare it in [workspace.dependencies] "
                             f"and write `{dep}.workspace = true`",
+                        )
+                    )
+                if (
+                    rel.startswith(DEVICES_DIR + "/")
+                    or not crates[real][0].startswith(DEVICES_DIR + "/")
+                    or (name, real) in CRATE_DEVICE_EDGES
+                ):
+                    pass
+                else:
+                    out.append(
+                        Finding(
+                            rel,
+                            line,
+                            "S-DEV-01",
+                            f"{name} {real}",
+                            f"core crate {name} depends on the device crate {real} - a device "
+                            "depends on core, never the reverse (docs/design/SPLIT.md D7)",
                         )
                     )
                 if real in CRATE_EDGES[name]:
@@ -757,23 +834,29 @@ def check_maps(all_files: list[str], out: list[Finding]) -> None:
     dirs = {os.path.dirname(p) for p in all_files}
     units = set()
     for p in all_files:
-        parts = p.split("/")
+        # The device root is laid out like a repository of its own: the same units under it.
+        base = DEV if DEV and p.startswith(DEV) else ""
+        parts = p[len(base) :].split("/")
+        if base and len(parts) >= 2:
+            units.add(base + parts[0])
         if len(parts) >= 4 and parts[:2] == ["firmware", "components"]:
-            units.add("/".join(parts[:3]))
+            units.add(base + "/".join(parts[:3]))
         if len(parts) >= 4 and parts[:2] == ["firmware", "boards"]:
-            units.add("/".join(parts[:3]))
-            if len(parts) >= 5 and f"{'/'.join(parts[:4])}/CMakeLists.txt" in all_files:
-                units.add("/".join(parts[:4]))
+            units.add(base + "/".join(parts[:3]))
+            if len(parts) >= 5 and f"{base}{'/'.join(parts[:4])}/CMakeLists.txt" in all_files:
+                units.add(base + "/".join(parts[:4]))
         if len(parts) >= 3 and parts[:2] == ["firmware", "main"]:
-            units.add("firmware/main")
+            units.add(base + "firmware/main")
         if len(parts) >= 4 and parts[:2] == ["daemon", "crates"]:
-            units.add("/".join(parts[:3]))
+            units.add(base + "/".join(parts[:3]))
         if len(parts) >= 3 and parts[0] == "daemon" and parts[1] in ("integrations", "tools"):
-            units.add("daemon/" + parts[1])
+            units.add(base + "daemon/" + parts[1])
         if len(parts) >= 3 and parts[0] == "tools":
-            units.add("tools/" + parts[1])
+            units.add(base + "tools/" + parts[1])
         if len(parts) >= 3 and parts[:2] == ["atlas", "wasm"]:
-            units.add("atlas/wasm")
+            units.add(base + "atlas/wasm")
+    if DEV:
+        units.add(DEV.rstrip("/"))
     units |= set(tops)
     readmes = {os.path.dirname(p) for p in all_files if os.path.basename(p) == "README.md"}
     for u in sorted(units):
@@ -799,6 +882,36 @@ def check_maps(all_files: list[str], out: list[Finding]) -> None:
             )
 
 
+# ---- 7. the device boundary -------------------------------------------------------------------
+
+
+def check_device_refs(all_files: list[str], out: list[Finding]) -> None:
+    """S-DEV-01: no core file names a path under the devices' directory (crate edges: above)."""
+    for rel in all_files:
+        if rel.startswith(DEVICES_DIR + "/") or rel in DEVICE_REF_ALLOWED:
+            continue
+        if any(fnmatch.fnmatchcase(rel, p) for p in DEVICE_REF_EXEMPT):
+            continue
+        try:
+            with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+                text = f.read()
+        except (UnicodeDecodeError, OSError):
+            continue
+        for no, line in enumerate(text.splitlines(), 1):
+            if DEVICE_REF_RE.search(line):
+                out.append(
+                    Finding(
+                        rel,
+                        no,
+                        "S-DEV-01",
+                        rel,
+                        f"core names a path under {DEVICES_DIR}/ - read the device through the "
+                        "device root (scripts/device-root) or the protocol, never by path",
+                    )
+                )
+                break
+
+
 # ---- driver ----------------------------------------------------------------------------------
 
 
@@ -819,6 +932,7 @@ def main(argv: list[str]) -> int:
     check_crates(all_files, out)
     check_attributes(all_files, out)
     check_maps(all_files, out)
+    check_device_refs(all_files, out)
 
     keys = sorted({f.baseline_key() for f in out})
     if "--update-baseline" in argv:

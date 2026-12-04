@@ -1,7 +1,7 @@
 ; agentlink protocol 0.26, the base. Normative together with the extensions in ext/*.cddl
 ; (protocol/README.md): a codec is generated from this file plus the extensions its device claims.
 ; The version is [major, minor] in hello and welcome; its history is the comment above
-; hello_major_l_minor in firmware/components/core/src/link_tx.c.
+; hello_major_l_minor in the StopWatch firmware's link_tx.c (its components/core/src).
 ; See docs/design/PROTOCOL.md for semantics. Integer keys; symbolic names in comments.
 ; Number ranges (docs/conventions/protocol.md PROTO-13), for new numbers; existing ones keep theirs:
 ;   message types  1-31 base, 32-63 extensions, 64-95 debug (the debug extension)

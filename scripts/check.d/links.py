@@ -23,17 +23,36 @@ import subprocess
 import sys
 import urllib.parse
 
-# Vendored mirrors written by scripts/fetch_docs.py (DOC-4): not edited by hand, so not checked.
-VENDORED = (
-    "docs/StopWatch.md",
-    "docs/arduino/",
-    "docs/esp_idf/",
-    "docs/github/",
-    "docs/guide/restore_factory.md",
-    "docs/guide/usage.md",
-    "docs/guide/xiaozhi_voice_assistant.md",
-    "docs/tools/",
-    "docs/uiflow2/",
+
+def device_prefix(root: str | os.PathLike[str]) -> str:
+    """The device root (scripts/device-root, or $AGENTLINK_DEVICE_ROOT) as a path prefix.
+
+    "" for the repository root, else the directory with a trailing slash.
+    """
+    val = os.environ.get("AGENTLINK_DEVICE_ROOT", "")
+    if not val:
+        with open(os.path.join(root, "scripts", "device-root"), encoding="utf-8") as f:
+            val = next((s.strip() for s in f if s.strip() and not s.lstrip().startswith("#")), "")
+    val = val.strip().strip("/")
+    return "" if val in ("", ".") else val + "/"
+
+
+# Vendored mirrors written by the device's scripts/fetch_docs.py (DOC-4): not edited by hand, so
+# not checked. They sit under the device root.
+_DEV = device_prefix(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+VENDORED = tuple(
+    _DEV + p
+    for p in (
+        "docs/StopWatch.md",
+        "docs/arduino/",
+        "docs/esp_idf/",
+        "docs/github/",
+        "docs/guide/restore_factory.md",
+        "docs/guide/usage.md",
+        "docs/guide/xiaozhi_voice_assistant.md",
+        "docs/tools/",
+        "docs/uiflow2/",
+    )
 )
 
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")

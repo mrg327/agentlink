@@ -16,7 +16,10 @@ import {
 import { fragment, Reassembler, FIRST, LAST } from '../js/proto/blefrag.js';
 import { encodeMsg, decodeMsg, describe } from '../js/proto/messages.js';
 
-const vecDir = join(dirname(fileURLToPath(import.meta.url)), '../../protocol/vectors');
+// Core's vectors: $AGENTLINK_CORE_ROOT, else the repository this device directory sits in.
+const coreRoot =
+  process.env.AGENTLINK_CORE_ROOT ?? join(dirname(fileURLToPath(import.meta.url)), '../../../..');
+const vecDir = join(coreRoot, 'protocol/vectors');
 // The Atlas decodes everything: vectors/base and every vectors/ext/<ns>.
 const vectors = readdirSync(vecDir, { recursive: true, encoding: 'utf8' })
   .filter((f) => f.endsWith('.json'))

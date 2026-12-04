@@ -123,7 +123,7 @@ mod tests {
         }
     }
 
-    /// The watch's buffers come from a fixture that `scripts/check.d/watch_buffers.py` keeps equal to
+    /// The watch's buffers come from a fixture that `scripts/watch_buffers.py` keeps equal to
     /// the firmware, so the daemon never reads firmware sources.
     #[test]
     fn the_watch_holds_every_limit() {

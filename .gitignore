@@ -1,29 +1,30 @@
 # Rust
 /daemon/target/
 # ESP-IDF
-/firmware/build/
-/firmware/managed_components/
-/firmware/sdkconfig
-/firmware/sdkconfig.old
-/firmware/dependencies.lock
+/devices/stopwatch/firmware/build/
+/devices/stopwatch/firmware/managed_components/
+/devices/stopwatch/firmware/sdkconfig
+/devices/stopwatch/firmware/sdkconfig.old
+/devices/stopwatch/firmware/dependencies.lock
 # Simulator
 /build/
-/simulator/build/
+/devices/stopwatch/simulator/build/
 selftest_*.png
 # Misc
-# Vendor PDFs are third-party and large; regenerate with `uv run scripts/fetch_docs.py`.
-/docs/**/*.pdf
-/docs/*.pdf
+# Vendor PDFs are third-party and large; regenerate with `uv run devices/stopwatch/scripts/fetch_docs.py`.
+/devices/stopwatch/docs/**/*.pdf
+/devices/stopwatch/docs/*.pdf
 .DS_Store
 *.pyc
 __pycache__/
 /.agentlink/
-/firmware/build-*/
+/devices/stopwatch/firmware/build-*/
 .playwright-mcp/
-atlas/wasm/build/
+/devices/stopwatch/atlas/wasm/build/
 
 # bench records the task scripts save when run by hand from the repo root (bench save FILE)
 /*.bin
+/devices/stopwatch/*.bin
 
 # JS lint tools (npm ci --prefix tools/lint) and linter caches
 node_modules/

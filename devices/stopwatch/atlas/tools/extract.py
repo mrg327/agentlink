@@ -16,36 +16,41 @@ Python 3 stdlib only.
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
+# The device root (this repository's root once the StopWatch has its own, docs/design/SPLIT.md
+# §3.5): firmware/, daemon/ and atlas/ are read from here, and recorded relative to it.
 ROOT = Path(__file__).resolve().parents[2]
 OUT_JSON = ROOT / "atlas/data/facts.json"
 OUT_CSS = ROOT / "atlas/css/tokens.generated.css"
 
 
-def device_root() -> str:
-    """The device root (scripts/device-root, or $AGENTLINK_DEVICE_ROOT) as a path prefix.
+def core_root() -> Path:
+    """Core agentlink's checkout, which holds the protocol.
 
-    Relative to the repository root: "" for the root itself, else e.g. "devices/stopwatch/".
+    $AGENTLINK_CORE_ROOT, else the git top level: the StopWatch still lives inside core's
+    repository, under devices/stopwatch.
     """
-    val = os.environ.get("AGENTLINK_DEVICE_ROOT", "")
-    if not val:
-        for line in (ROOT / "scripts/device-root").read_text(encoding="utf-8").splitlines():
-            if line.strip() and not line.lstrip().startswith("#"):
-                val = line.strip()
-                break
-    p = Path(val or ".")
-    if p.is_absolute():
-        p = p.resolve().relative_to(ROOT)
-    rel = p.as_posix().strip("/")
-    return "" if rel in ("", ".") else rel + "/"
+    val = os.environ.get("AGENTLINK_CORE_ROOT", "")
+    if val:
+        return Path(val).resolve()
+    out = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return Path(out.stdout.strip())
 
 
-DEVICE = device_root()
+CORE_ROOT = core_root()
+# Paths read from core rather than the device, recorded as core paths (protocol/agentlink.cddl).
+CORE_PATHS = ("protocol/",)
 
-CORE = DEVICE + "firmware/components/core/src/"
-BOARD = DEVICE + "firmware/boards/stopwatch/"
+CORE = "firmware/components/core/src/"
+BOARD = "firmware/boards/stopwatch/"
 SOURCES = {}
 _cache: dict[str, str] = {}
 
@@ -56,7 +61,7 @@ class Drift(Exception):
 
 def text(rel: str) -> str:
     if rel not in _cache:
-        p = ROOT / rel
+        p = (CORE_ROOT if rel.startswith(CORE_PATHS) else ROOT) / rel
         if not p.exists():
             raise Drift(f"source file missing: {rel}")
         _cache[rel] = p.read_text(encoding="utf-8")
@@ -124,7 +129,9 @@ CDDL = "protocol/agentlink.cddl"
 # The base and every extension (protocol/ext/*.cddl); the Atlas shows the whole protocol.
 CDDLS = [
     CDDL,
-    *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "protocol/ext").glob("*.cddl")),
+    *sorted(
+        p.relative_to(CORE_ROOT).as_posix() for p in (CORE_ROOT / "protocol/ext").glob("*.cddl")
+    ),
 ]
 
 

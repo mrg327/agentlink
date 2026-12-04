@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Serve The Atlas (index.html + atlas/) from the repo root.
+# Serve The Atlas (index.html + atlas/) from the device root (this script's parent).
 # Usage: scripts/atlas [port] [--open]
 set -euo pipefail
 PORT=8700

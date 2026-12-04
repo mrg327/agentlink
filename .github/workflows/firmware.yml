@@ -3,9 +3,9 @@ name: firmware
 on:
   push:
     branches: [main]
-    paths: ["firmware/**", "protocol/**", ".github/workflows/firmware.yml"]
+    paths: ["devices/stopwatch/firmware/**", "protocol/**", ".github/workflows/firmware.yml"]
   pull_request:
-    paths: ["firmware/**", "protocol/**", ".github/workflows/firmware.yml"]
+    paths: ["devices/stopwatch/firmware/**", "protocol/**", ".github/workflows/firmware.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -28,14 +28,14 @@ jobs:
         with:
           esp_idf_version: v5.5
           target: esp32s3
-          path: firmware
+          path: devices/stopwatch/firmware
           # the build, then the internal-RAM floor BLE needs at boot (tools/check_dram.py)
           command: idf.py build && python tools/check_dram.py
       - uses: actions/upload-artifact@v4
         with:
           name: firmware-esp32s3
           path: |
-            firmware/build/*.bin
-            firmware/build/bootloader/*.bin
-            firmware/build/partition_table/*.bin
+            devices/stopwatch/firmware/build/*.bin
+            devices/stopwatch/firmware/build/bootloader/*.bin
+            devices/stopwatch/firmware/build/partition_table/*.bin
           if-no-files-found: error

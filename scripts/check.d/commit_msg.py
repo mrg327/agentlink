@@ -59,7 +59,7 @@ MERGE_SUMMARY_RE = re.compile(r"^Merge branch '[^']+': \S.*$")
 # CHG-23: top-level components, then the module and crate names the page lists.
 AREAS = {
     "firmware", "sim", "daemon", "protocol", "atlas", "bench", "board", "tools", "scripts",
-    "docs", "ci", "issue",
+    "docs", "ci", "issue", "stopwatch",
     "ui", "nav", "power", "ble", "ota", "voice", "jobs", "keys", "core",
     "agentlinkd", "agentlink", "hook",
 }  # fmt: skip
