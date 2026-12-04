@@ -52,7 +52,7 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/daemon/target
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: dtolnay/rust-toolchain@1.120.0
         with:
           components: clippy
           targets: aarch64-apple-darwin, x86_64-pc-windows-msvc
