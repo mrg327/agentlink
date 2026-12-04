@@ -40,7 +40,7 @@ ENV = dict(
     AGENTLINK_WS_ADDR=f"127.0.0.1:{PORT}",
     AGENTLINK_TRUST_WS_AS_BLE="1",
 )
-with open(f"{REPO}/protocol/vectors/hello_sim.json", encoding="utf-8") as vec:
+with open(f"{REPO}/protocol/vectors/base/hello_sim.json", encoding="utf-8") as vec:
     BASE: Any = cbor2.loads(bytes.fromhex(json.load(vec)["cbor_hex"]))
 
 results: list[bool] = []

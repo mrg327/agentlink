@@ -14,7 +14,11 @@ protocol/fixtures/ota/*.patch binary
 # rerun it, commit both. GitHub collapses their diffs. Checked by scripts/check.d/structure.py.
 firmware/components/agentlink_proto/src/agentlink_codec_*.c linguist-generated=true
 firmware/components/agentlink_proto/include/agentlink_codec_*.h linguist-generated=true
-protocol/vectors/*.json linguist-generated=true
+protocol/vectors/**/*.json linguist-generated=true
+firmware/components/agentlink_proto/include/agentlink_names.h linguist-generated=true
+daemon/crates/agentlink-proto/src/enums.rs linguist-generated=true
+daemon/crates/agentlink-proto/src/messages.rs linguist-generated=true
+atlas/js/proto/names.generated.js linguist-generated=true
 protocol/fixtures/ota/base.bin linguist-generated=true
 protocol/fixtures/ota/new.bin linguist-generated=true
 protocol/fixtures/ota/*.patch linguist-generated=true
@@ -40,6 +44,8 @@ docs/StopWatch.md linguist-vendored=true
 docs/arduino/** linguist-vendored=true
 docs/esp_idf/** linguist-vendored=true
 docs/github/** linguist-vendored=true
-docs/guide/** linguist-vendored=true
+docs/guide/restore_factory.md linguist-vendored=true
+docs/guide/usage.md linguist-vendored=true
+docs/guide/xiaozhi_voice_assistant.md linguist-vendored=true
 docs/tools/** linguist-vendored=true
 docs/uiflow2/** linguist-vendored=true

@@ -1933,7 +1933,7 @@
           "name": "batt_pct"
         }
       ],
-      "source": "protocol/agentlink.cddl:68"
+      "source": "protocol/agentlink.cddl:50"
     },
     {
       "name": "welcome",
@@ -1991,7 +1991,7 @@
           "name": "pointer"
         }
       ],
-      "source": "protocol/agentlink.cddl:69"
+      "source": "protocol/agentlink.cddl:51"
     },
     {
       "name": "snapshot",
@@ -2014,7 +2014,7 @@
           "name": "away"
         }
       ],
-      "source": "protocol/agentlink.cddl:70"
+      "source": "protocol/agentlink.cddl:52"
     },
     {
       "name": "session_upd",
@@ -2275,7 +2275,7 @@
           "name": "lp"
         }
       ],
-      "source": "protocol/agentlink.cddl:71"
+      "source": "protocol/agentlink.cddl:53"
     },
     {
       "name": "gone",
@@ -2283,7 +2283,7 @@
       "dir": "pc→dev",
       "summary": "A session ended and left the list",
       "fields": [],
-      "source": "protocol/agentlink.cddl:72"
+      "source": "protocol/agentlink.cddl:54"
     },
     {
       "name": "attention",
@@ -2411,7 +2411,7 @@
           "name": "qs"
         }
       ],
-      "source": "protocol/agentlink.cddl:73"
+      "source": "protocol/agentlink.cddl:55"
     },
     {
       "name": "clear",
@@ -2434,7 +2434,7 @@
           "name": "why"
         }
       ],
-      "source": "protocol/agentlink.cddl:74"
+      "source": "protocol/agentlink.cddl:56"
     },
     {
       "name": "cmd",
@@ -2508,12 +2508,12 @@
         {
           "key": 9,
           "optional": true,
-          "type": "pointer_arg",
-          "note": "ptr  with cmd_op_pointer (proto 0.20)",
+          "type": "$pointer_arg",
+          "note": "ptr  with cmd_op_pointer (proto 0.20); defined by ext/pointer.cddl",
           "name": "ptr"
         }
       ],
-      "source": "protocol/agentlink.cddl:75"
+      "source": "protocol/agentlink.cddl:57"
     },
     {
       "name": "result",
@@ -2550,7 +2550,7 @@
           "name": "pos"
         }
       ],
-      "source": "protocol/agentlink.cddl:76"
+      "source": "protocol/agentlink.cddl:58"
     },
     {
       "name": "detail",
@@ -2601,7 +2601,7 @@
           "name": "lm"
         }
       ],
-      "source": "protocol/agentlink.cddl:77"
+      "source": "protocol/agentlink.cddl:59"
     },
     {
       "name": "cfg",
@@ -2652,7 +2652,7 @@
           "name": "done_buzz"
         }
       ],
-      "source": "protocol/agentlink.cddl:78"
+      "source": "protocol/agentlink.cddl:60"
     },
     {
       "name": "batt",
@@ -2675,7 +2675,7 @@
           "name": "chg"
         }
       ],
-      "source": "protocol/agentlink.cddl:79"
+      "source": "protocol/agentlink.cddl:61"
     },
     {
       "name": "ping",
@@ -2683,7 +2683,7 @@
       "dir": "both",
       "summary": "Link-liveness probe",
       "fields": [],
-      "source": "protocol/agentlink.cddl:80"
+      "source": "protocol/agentlink.cddl:62"
     },
     {
       "name": "pong",
@@ -2691,7 +2691,7 @@
       "dir": "both",
       "summary": "Answer to a ping",
       "fields": [],
-      "source": "protocol/agentlink.cddl:81"
+      "source": "protocol/agentlink.cddl:63"
     },
     {
       "name": "log",
@@ -2714,7 +2714,7 @@
           "name": "msg"
         }
       ],
-      "source": "protocol/agentlink.cddl:82"
+      "source": "protocol/agentlink.cddl:64"
     },
     {
       "name": "audio_start",
@@ -2744,7 +2744,7 @@
           "name": "sid"
         }
       ],
-      "source": "protocol/agentlink.cddl:83"
+      "source": "protocol/ext/voice.cddl:15"
     },
     {
       "name": "audio",
@@ -2774,7 +2774,7 @@
           "name": "data"
         }
       ],
-      "source": "protocol/agentlink.cddl:84"
+      "source": "protocol/ext/voice.cddl:16"
     },
     {
       "name": "audio_end",
@@ -2811,7 +2811,7 @@
           "name": "autosend_ms"
         }
       ],
-      "source": "protocol/agentlink.cddl:85"
+      "source": "protocol/ext/voice.cddl:17"
     },
     {
       "name": "transcript",
@@ -2841,7 +2841,7 @@
           "name": "autosend_ms"
         }
       ],
-      "source": "protocol/agentlink.cddl:86"
+      "source": "protocol/ext/voice.cddl:18"
     },
     {
       "name": "kb_start",
@@ -2871,7 +2871,7 @@
           "name": "keys"
         }
       ],
-      "source": "protocol/agentlink.cddl:87"
+      "source": "protocol/ext/keys.cddl:13"
     },
     {
       "name": "kb_stroke",
@@ -2901,7 +2901,7 @@
           "name": "pts"
         }
       ],
-      "source": "protocol/agentlink.cddl:88"
+      "source": "protocol/ext/keys.cddl:14"
     },
     {
       "name": "kb_cands",
@@ -2945,7 +2945,7 @@
           "name": "err"
         }
       ],
-      "source": "protocol/agentlink.cddl:89"
+      "source": "protocol/ext/keys.cddl:15"
     },
     {
       "name": "usage",
@@ -3003,7 +3003,7 @@
           "name": "wko"
         }
       ],
-      "source": "protocol/agentlink.cddl:90"
+      "source": "protocol/ext/usage.cddl:10"
     },
     {
       "name": "fw_begin",
@@ -3040,7 +3040,7 @@
           "name": "patch"
         }
       ],
-      "source": "protocol/agentlink.cddl:91"
+      "source": "protocol/ext/fw.cddl:12"
     },
     {
       "name": "fw_chunk",
@@ -3063,7 +3063,7 @@
           "name": "data"
         }
       ],
-      "source": "protocol/agentlink.cddl:92"
+      "source": "protocol/ext/fw.cddl:13"
     },
     {
       "name": "fw_ack",
@@ -3093,7 +3093,7 @@
           "name": "msg"
         }
       ],
-      "source": "protocol/agentlink.cddl:93"
+      "source": "protocol/ext/fw.cddl:14"
     },
     {
       "name": "power",
@@ -3207,7 +3207,7 @@
           "name": "nd"
         }
       ],
-      "source": "protocol/agentlink.cddl:94"
+      "source": "protocol/ext/power.cddl:10"
     },
     {
       "name": "graph",
@@ -3251,7 +3251,7 @@
           "name": "gen"
         }
       ],
-      "source": "protocol/agentlink.cddl:95"
+      "source": "protocol/ext/graph.cddl:10"
     },
     {
       "name": "dbg_ui_state_req",
@@ -3259,7 +3259,7 @@
       "dir": "pc→dev",
       "summary": "Debug: ask which screen is showing",
       "fields": [],
-      "source": "protocol/agentlink.cddl:96"
+      "source": "protocol/ext/debug.cddl:21"
     },
     {
       "name": "dbg_ui_state",
@@ -3310,7 +3310,7 @@
           "name": "fps"
         }
       ],
-      "source": "protocol/agentlink.cddl:97"
+      "source": "protocol/ext/debug.cddl:22"
     },
     {
       "name": "dbg_screenshot_req",
@@ -3318,7 +3318,7 @@
       "dir": "pc→dev",
       "summary": "Debug: ask for a screenshot",
       "fields": [],
-      "source": "protocol/agentlink.cddl:98"
+      "source": "protocol/ext/debug.cddl:23"
     },
     {
       "name": "dbg_screenshot_chunk",
@@ -3362,7 +3362,7 @@
           "name": "last"
         }
       ],
-      "source": "protocol/agentlink.cddl:99"
+      "source": "protocol/ext/debug.cddl:24"
     },
     {
       "name": "dbg_inject_input",
@@ -3392,7 +3392,7 @@
           "name": "y"
         }
       ],
-      "source": "protocol/agentlink.cddl:100"
+      "source": "protocol/ext/debug.cddl:25"
     },
     {
       "name": "dbg_set_log_level",
@@ -3408,7 +3408,7 @@
           "name": "lvl"
         }
       ],
-      "source": "protocol/agentlink.cddl:101"
+      "source": "protocol/ext/debug.cddl:26"
     }
   ],
   "sounds": {

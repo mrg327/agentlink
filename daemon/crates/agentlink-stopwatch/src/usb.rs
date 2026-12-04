@@ -332,7 +332,7 @@ mod tests {
 
     fn hello_bytes() -> Vec<u8> {
         let p = format!(
-            "{}/../../../protocol/vectors/hello_sim.json",
+            "{}/../../../protocol/vectors/base/hello_sim.json",
             env!("CARGO_MANIFEST_DIR")
         );
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();

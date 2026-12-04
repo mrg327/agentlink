@@ -13,6 +13,6 @@ cargo install --locked --path crates/agentlinkd
 
 | File | Concern |
 |---|---|
-| `src/main.rs` | Logging, then `agentlink_core::run` |
+| `src/main.rs` | Logging, then `agentlink_core::Core` with the StopWatch's module (feature `stopwatch`) |
 | `build.rs` | Embeds an Info.plist on macOS (Bluetooth usage string for launchd) |
 | `tests/smoke.rs` | End to end: hello over WebSocket, a hook event, the trace |

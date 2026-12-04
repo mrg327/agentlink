@@ -10,6 +10,7 @@
 
 pub mod battery;
 mod body;
+mod enum_impls;
 mod enums;
 mod envelope;
 pub mod limits;

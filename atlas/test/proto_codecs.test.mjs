@@ -17,8 +17,10 @@ import { fragment, Reassembler, FIRST, LAST } from '../js/proto/blefrag.js';
 import { encodeMsg, decodeMsg, describe } from '../js/proto/messages.js';
 
 const vecDir = join(dirname(fileURLToPath(import.meta.url)), '../../protocol/vectors');
-const vectors = readdirSync(vecDir)
+// The Atlas decodes everything: vectors/base and every vectors/ext/<ns>.
+const vectors = readdirSync(vecDir, { recursive: true, encoding: 'utf8' })
   .filter((f) => f.endsWith('.json'))
+  .sort()
   .map((f) => [f, JSON.parse(readFileSync(join(vecDir, f), 'utf8'))]);
 const hex = (u) => Buffer.from(u).toString('hex');
 const unhex = (s) => Uint8Array.from(Buffer.from(s, 'hex'));

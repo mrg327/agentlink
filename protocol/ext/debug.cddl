@@ -1,0 +1,91 @@
+; agentlink extension `debug`. Debug and observability (types 64-95, PROTO-13): UI state, screenshots, injected input,
+; log level, and the bench (BENCH.md).
+; Claimed by feature_debug. log and log_level stay in the base.
+; A codec for a device that claims it is generated from agentlink.cddl plus this file
+; (protocol/README.md); the vectors are in vectors/ext/debug/.
+
+envelope /= msg_dbg_ui_state_req / msg_dbg_ui_state / msg_dbg_screenshot_req
+         / msg_dbg_screenshot_chunk / msg_dbg_inject_input / msg_dbg_set_log_level
+         / msg_dbg_touch / msg_dbg_bench / msg_dbg_frames
+
+msg_dbg_ui_state_req     = { 0 => mt_dbg_ui_state_req, hdr, 3 => empty }
+msg_dbg_ui_state         = { 0 => mt_dbg_ui_state, hdr, 3 => dbg_ui_state }
+msg_dbg_screenshot_req   = { 0 => mt_dbg_screenshot_req, hdr, 3 => empty }
+msg_dbg_screenshot_chunk = { 0 => mt_dbg_screenshot_chunk, hdr, 3 => dbg_screenshot_chunk }
+msg_dbg_inject_input     = { 0 => mt_dbg_inject_input, hdr, 3 => dbg_inject_input }
+msg_dbg_set_log_level    = { 0 => mt_dbg_set_log_level, hdr, 3 => dbg_set_log_level }
+msg_dbg_touch            = { 0 => mt_dbg_touch, hdr, 3 => dbg_touch }
+msg_dbg_bench            = { 0 => mt_dbg_bench, hdr, 3 => dbg_bench }
+msg_dbg_frames           = { 0 => mt_dbg_frames, hdr, 3 => dbg_frames }
+
+mt_dbg_ui_state_req = 64
+mt_dbg_ui_state = 65
+mt_dbg_screenshot_req = 66
+mt_dbg_screenshot_chunk = 67
+mt_dbg_inject_input = 68
+mt_dbg_set_log_level = 69
+mt_dbg_touch = 70     ; bench (proto 0.24, BENCH.md): daemon → device, one finger stroke to play
+mt_dbg_bench = 71     ; daemon → device: start / stop / mark the frame timeline
+mt_dbg_frames = 72    ; device → daemon: frame timeline records
+
+; ───────────────────────── debug / observability ─────────────────────────
+dbg_ui_state = {
+  0 => tstr,          ; screen   "glance" | "list" | "detail" | "attention" | "badge" | "settings" | "pairing" | "off"
+  ? 1 => uint,        ; sel_sid
+  ? 2 => uint,        ; rid      attention card shown
+  3 => [0*8 tstr],      ; visible  short labels of visible elements, top→bottom
+  4 => tstr,          ; power    "active" | "standby" | "badge" | "deep" | "docked"
+  ? 5 => uint        ; fps
+}
+dbg_screenshot_chunk = {
+  0 => uint,      ; w
+  1 => uint,      ; h
+  2 => uint,      ; offset (bytes into RGB565 little-endian buffer)
+  3 => bstr,      ; data
+  4 => bool      ; last
+}
+dbg_inject_input = {
+  0 => input_event,   ; kind
+  ? 1 => int,   ; x
+  ? 2 => int   ; y
+}
+dbg_set_log_level = {
+  0 => log_level   ; lvl
+}
+; BENCH.md §2 (proto 0.24). The finger presses at the first point, moves to the next every dt ms and lifts dt ms
+; after the last; the points are int16 little-endian x, y pairs in the coordinates the user sees.
+dbg_touch = {
+  0 => uint .size 2,  ; dt    ms between samples, 1..2000
+  1 => bstr .size (4..2048)  ; pts   1..512 points
+}
+dbg_bench = {
+  0 => bench_op,      ; op
+  ? 1 => uint         ; arg   with bench_op_mark: a number written into the timeline
+}
+dbg_frames = {
+  0 => uint,          ; seq   index of the first record
+  1 => bstr .size (0..1024),  ; recs  16-byte records (BENCH.md §3)
+  2 => bool,          ; last
+  3 => uint           ; lost  records not kept, the buffer being full
+}
+bench_op = bench_op_start / bench_op_stop / bench_op_mark
+bench_op_start = 0
+bench_op_stop = 1
+bench_op_mark = 2
+input_event = input_event_tap / input_event_double_tap / input_event_long_press /
+  input_event_swipe_up / input_event_swipe_down / input_event_swipe_left /
+  input_event_swipe_right / input_event_btn_a / input_event_btn_b /
+  input_event_btn_a_long / input_event_btn_b_long / input_event_lift / input_event_shake
+input_event_tap = 0
+input_event_double_tap = 1
+input_event_long_press = 2
+input_event_swipe_up = 3
+input_event_swipe_down = 4
+input_event_swipe_left = 5
+input_event_swipe_right = 6
+input_event_btn_a = 7
+input_event_btn_b = 8
+input_event_btn_a_long = 9
+input_event_btn_b_long = 10
+input_event_lift = 11
+input_event_shake = 12

@@ -34,7 +34,9 @@ static bool decode_display_caps(zcbor_state_t *state, struct display_caps *resul
 static bool decode_repeated_display_caps_m(zcbor_state_t *state, struct display_caps_m *result);
 static bool decode_input_kind(zcbor_state_t *state, struct input_kind_r *result);
 static bool decode_repeated_caps_uint2uint(zcbor_state_t *state, struct caps_uint2uint *result);
-static bool decode_feature(zcbor_state_t *state, struct feature_r *result);
+static bool decode_repeated_ext_minors_tstruint(zcbor_state_t *state, struct ext_minors_tstruint *result);
+static bool decode_ext_minors(zcbor_state_t *state, struct ext_minors *result);
+static bool decode_repeated_caps_ext_minors_m(zcbor_state_t *state, struct caps_ext_minors_m *result);
 static bool decode_caps(zcbor_state_t *state, struct caps *result);
 static bool decode_repeated_hello_uint3uint(zcbor_state_t *state, struct hello_uint3uint *result);
 static bool decode_hello(zcbor_state_t *state, struct hello *result);
@@ -384,20 +386,43 @@ static bool decode_repeated_caps_uint2uint(
 	return res;
 }
 
-static bool decode_feature(
-		zcbor_state_t *state, struct feature_r *result)
+static bool decode_repeated_ext_minors_tstruint(
+		zcbor_state_t *state, struct ext_minors_tstruint *result)
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((((zcbor_uint_decode(state, &(*result).feature_choice, sizeof((*result).feature_choice)))) && ((((((*result).feature_choice == feature_focus_m_c) && ((1)))
-	|| (((*result).feature_choice == feature_ack_m_c) && ((1)))
-	|| (((*result).feature_choice == feature_approve_m_c) && ((1)))
-	|| (((*result).feature_choice == feature_reply_m_c) && ((1)))
-	|| (((*result).feature_choice == feature_voice_m_c) && ((1)))
-	|| (((*result).feature_choice == feature_badge_m_c) && ((1)))
-	|| (((*result).feature_choice == feature_debug_m_c) && ((1)))
-	|| (((*result).feature_choice == feature_scroll_m_c) && ((1)))
-	|| (((*result).feature_choice == feature_keys_m_c) && ((1)))) || (zcbor_error(state, ZCBOR_ERR_WRONG_VALUE), false))))));
+	bool res = ((((zcbor_tstr_decode(state, (&(*result).ext_minors_tstruint_key))))
+	&& (zcbor_uint32_decode(state, (&(*result).ext_minors_tstruint)))));
+
+	log_result(state, res, __func__);
+	return res;
+}
+
+static bool decode_ext_minors(
+		zcbor_state_t *state, struct ext_minors *result)
+{
+	zcbor_log("%s\r\n", __func__);
+
+	bool res = (((zcbor_map_start_decode(state) && ((zcbor_multi_decode(0, 8, &(*result).ext_minors_tstruint_count, (zcbor_decoder_t *)decode_repeated_ext_minors_tstruint, state, (*&(*result).ext_minors_tstruint), sizeof(struct ext_minors_tstruint))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_map_end_decode(state))));
+
+	if (false) {
+		/* For testing that the types of the arguments are correct.
+		 * A compiler error here means a bug in zcbor.
+		 */
+		decode_repeated_ext_minors_tstruint(state, (*&(*result).ext_minors_tstruint));
+	}
+
+	log_result(state, res, __func__);
+	return res;
+}
+
+static bool decode_repeated_caps_ext_minors_m(
+		zcbor_state_t *state, struct caps_ext_minors_m *result)
+{
+	zcbor_log("%s\r\n", __func__);
+
+	bool res = ((((zcbor_uint32_expect(state, (9))))
+	&& (decode_ext_minors(state, (&(*result).caps_ext_minors_m)))));
 
 	log_result(state, res, __func__);
 	return res;
@@ -423,16 +448,18 @@ static bool decode_caps(
 	&& (((zcbor_uint32_expect(state, (7))))
 	&& (zcbor_uint32_decode(state, (&(*result).caps_uint7uint))))
 	&& (((zcbor_uint32_expect(state, (8))))
-	&& (zcbor_list_start_decode(state) && ((zcbor_multi_decode(0, 12, &(*result).caps_feature_m_l_feature_m_count, (zcbor_decoder_t *)decode_feature, state, (*&(*result).caps_feature_m_l_feature_m), sizeof(struct feature_r))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state)))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_map_end_decode(state))));
+	&& (zcbor_list_start_decode(state) && ((zcbor_multi_decode(0, 16, &(*result).caps_uint_l_uint_count, (zcbor_decoder_t *)zcbor_uint32_decode, state, (*&(*result).caps_uint_l_uint), sizeof(uint32_t))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state)))
+	&& zcbor_present_decode(&((*result).caps_ext_minors_m_present), (zcbor_decoder_t *)decode_repeated_caps_ext_minors_m, state, (&(*result).caps_ext_minors_m))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_map_end_decode(state))));
 
 	if (false) {
 		/* For testing that the types of the arguments are correct.
 		 * A compiler error here means a bug in zcbor.
 		 */
 		decode_input_kind(state, (*&(*result).caps_input_kind_m_l_input_kind_m));
-		decode_feature(state, (*&(*result).caps_feature_m_l_feature_m));
+		zcbor_uint32_decode(state, (*&(*result).caps_uint_l_uint));
 		decode_repeated_display_caps_m(state, (&(*result).display_caps_m));
 		decode_repeated_caps_uint2uint(state, (&(*result).caps_uint2uint));
+		decode_repeated_caps_ext_minors_m(state, (&(*result).caps_ext_minors_m));
 	}
 
 	log_result(state, res, __func__);

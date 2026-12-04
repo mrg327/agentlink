@@ -56,7 +56,7 @@ readability-braces-around-statements	firmware/components/core/src/graph.c	4
 readability-braces-around-statements	firmware/components/core/src/keys.c	4
 readability-braces-around-statements	firmware/components/core/src/link.c	3
 readability-braces-around-statements	firmware/components/core/src/link_rx.c	18
-readability-braces-around-statements	firmware/components/core/src/link_tx.c	7
+readability-braces-around-statements	firmware/components/core/src/link_tx.c	5
 readability-braces-around-statements	firmware/components/core/src/model.c	15
 readability-braces-around-statements	firmware/components/core/src/motion.c	2
 readability-braces-around-statements	firmware/components/core/src/nav.c	8

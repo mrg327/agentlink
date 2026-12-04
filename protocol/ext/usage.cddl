@@ -1,0 +1,24 @@
+; agentlink extension `usage`. Plan usage gauges (PROTOCOL.md §6b, GAUGES.md).
+; Claimed by feature_usage. No hook in the base.
+; A codec for a device that claims it is generated from agentlink.cddl plus this file
+; (protocol/README.md); the vectors are in vectors/ext/usage/.
+
+envelope /= msg_usage
+
+msg_usage                = { 0 => mt_usage, hdr, 3 => usage }
+
+mt_usage = 23
+
+; ───────────────────────── usage (proto 0.10, GAUGES.md) ─────────────────────────
+; The plan's rate-limit windows, from Claude Code's status line. A full replacement: a window that is
+; absent is unknown (no subscription, no reading yet, or it has reset), never zero. Sent only to devices
+; with proto ≥ 0.10.
+usage = {
+  0 => uint,      ; at    when the daemon last read these figures (unix); the device ages them from here
+  ? 1 => uint,    ; h5    5-hour window used, percent 0-100 (rounded down)
+  ? 2 => uint,    ; h5r   5-hour window resets at (unix)
+  ? 3 => uint,    ; h5o   at the current pace the 5-hour window runs out at (unix); absent = not before it resets
+  ? 4 => uint,    ; wk    weekly window used, percent 0-100
+  ? 5 => uint,    ; wkr   weekly window resets at (unix)
+  ? 6 => uint     ; wko   at the current pace the weekly window runs out at (unix)
+}

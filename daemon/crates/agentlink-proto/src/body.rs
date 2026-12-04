@@ -52,8 +52,83 @@ body!(Caps {
     #[n(5)] mic: bool,
     #[n(6)] batt: bool,
     #[n(7)] max_msg: u64,
-    #[n(8)] feats: Vec<Feature>,
+    #[n(8)] feats: Feats,
+    /// Per extension namespace (`protocol/ext/<ns>.cddl`), the minor the device speaks.
+    #[n(9)] #[serde(skip_serializing_if = "Option::is_none")] ext: Option<std::collections::BTreeMap<String, u64>>,
 });
+
+/// `caps.feats`, an open list of feature flags (issue 20261204-ff51).
+///
+/// It reads as the [`Feature`]s this crate knows (`feats.contains(&Feature::Voice)`); a flag it
+/// does not know is kept, in order, so the hello re-encodes unchanged, and is otherwise ignored.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Feats {
+    known: Vec<Feature>,
+    wire: Vec<u64>,
+}
+
+impl Feats {
+    /// The flags as they are on the wire, known or not.
+    pub fn wire(&self) -> &[u64] {
+        &self.wire
+    }
+}
+
+impl From<Vec<Feature>> for Feats {
+    fn from(known: Vec<Feature>) -> Self {
+        let wire = known.iter().map(|f| u64::from(*f)).collect();
+        Feats { known, wire }
+    }
+}
+
+impl std::ops::Deref for Feats {
+    type Target = [Feature];
+    fn deref(&self) -> &[Feature] {
+        &self.known
+    }
+}
+
+impl Serialize for Feats {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.wire.len()))?;
+        for &n in &self.wire {
+            match Feature::try_from(n) {
+                Ok(f) => seq.serialize_element(&f)?,
+                Err(n) => seq.serialize_element(&n)?,
+            }
+        }
+        seq.end()
+    }
+}
+
+impl<C> Encode<C> for Feats {
+    fn encode<W: minicbor::encode::Write>(
+        &self,
+        e: &mut minicbor::Encoder<W>,
+        _: &mut C,
+    ) -> Result<(), minicbor::encode::Error<W::Error>> {
+        e.array(self.wire.len() as u64)?;
+        for &n in &self.wire {
+            e.u64(n)?;
+        }
+        Ok(())
+    }
+}
+
+impl<'b, C> Decode<'b, C> for Feats {
+    fn decode(d: &mut minicbor::Decoder<'b>, _: &mut C) -> Result<Self, minicbor::decode::Error> {
+        let mut out = Feats::default();
+        for n in d.array_iter::<u64>()? {
+            let n = n?;
+            out.wire.push(n);
+            if let Ok(f) = Feature::try_from(n) {
+                out.known.push(f);
+            }
+        }
+        Ok(out)
+    }
+}
 body!(DisplayCaps {
     #[n(0)]
     shape: DispShape,

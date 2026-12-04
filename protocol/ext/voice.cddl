@@ -1,0 +1,39 @@
+; agentlink extension `voice`. Voice dictation (PROTOCOL.md §6): the device records, the daemon transcribes.
+; Claimed by feature_voice; the daemon offers it with welcome.voice. Hooks in the base: welcome key 5,
+; action_dictate, cmd_op_dictate (12), cmd.aids.
+; A codec for a device that claims it is generated from agentlink.cddl plus this file
+; (protocol/README.md); the vectors are in vectors/ext/voice/.
+
+envelope /= msg_audio_start / msg_audio / msg_audio_end
+         / msg_transcript
+
+msg_audio_start          = { 0 => mt_audio_start, hdr, 3 => audio_start }
+msg_audio                = { 0 => mt_audio, hdr, 3 => audio }
+msg_audio_end            = { 0 => mt_audio_end, hdr, 3 => audio_end }
+msg_transcript           = { 0 => mt_transcript, hdr, 3 => transcript }
+
+mt_audio_start = 16
+mt_audio = 17
+mt_audio_end = 18
+mt_transcript = 19
+
+; ───────────────────────── audio (v3) ─────────────────────────
+audio_start = {
+  0 => uint,                              ; aid
+  1 => audio_codec,   ; codec
+  ? 2 => uint                            ; sid
+}
+audio = {
+  0 => uint,               ; aid
+  1 => uint,               ; seq
+  2 => bstr .size (0..240) ; data
+}
+audio_end = { 0 => uint }  ; aid
+transcript = {
+  0 => uint,   ; aid
+  1 => tstr,   ; text      "" when nothing was heard (or the recording failed); <= 2047 bytes (proto >= 0.16), else <= 255
+  2 => uint   ; autosend_ms  0: never; the device sends only on the user's hold (cmd_op_dictate)
+}
+audio_codec = audio_codec_adpcm16k / audio_codec_opus16k
+audio_codec_adpcm16k = 0
+audio_codec_opus16k = 1

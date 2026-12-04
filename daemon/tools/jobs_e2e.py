@@ -31,7 +31,7 @@ for k in list(env):
     if k.startswith("KITTY") or k in ("TMUX", "TMUX_PANE"):
         del env[k]
 hello = cbor2.loads(
-    bytes.fromhex(json.load(open(f"{REPO}/protocol/vectors/hello_sim.json"))["cbor_hex"])
+    bytes.fromhex(json.load(open(f"{REPO}/protocol/vectors/base/hello_sim.json"))["cbor_hex"])
 )
 hello[3][0] = [0, 9]
 

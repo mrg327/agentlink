@@ -29,8 +29,10 @@ scripts/atlas --open        # serves index.html at http://localhost:8700/
 | `docs/design/` | **Start here.** `DESIGN.md`, `PROTOCOL.md`, `FIRMWARE.md` |
 | `docs/conventions/` | How code, names, docs and commits are written, and how `scripts/check` verifies them |
 | `docs/research/` | Background research: similar products, use cases, host integration, UI |
+| `docs/guide/build-a-device.md` | How to build your own device for agentlink |
 | `docs/` (rest) | Vendor documentation for the StopWatch (`uv run scripts/fetch_docs.py`) |
-| `protocol/` | Normative CDDL schema plus shared test vectors |
+| `protocol/` | Normative CDDL schema plus shared test vectors; `conformance/` checks a device against it |
+| `examples/` | Starting points for your own device: `device-ws/`, a reference device over WebSocket ([build a device](docs/guide/build-a-device.md)) |
 | `daemon/` | Rust workspace: `agentlinkd`, `agentlink-hook`, `agentlink` CLI |
 | `firmware/` | ESP-IDF project: portable `core` + `hal` contract + `boards/<name>` |
 | `simulator/` | The same firmware core on SDL2, linked to the daemon over WebSocket |

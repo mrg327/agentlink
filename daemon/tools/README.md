@@ -18,6 +18,7 @@ is in the comment at the top of each script.
 | Script | Feature (design doc) |
 |---|---|
 | `answer_window_e2e.py` | Answer window and full text ([ANSWER-WINDOW.md](../../docs/design/ANSWER-WINDOW.md)) |
+| `device_ws_e2e.py` | The reference device and the conformance runner against a real daemon ([build-a-device.md](../../docs/guide/build-a-device.md)); `python3`, run by `scripts/check daemon` |
 | `gauges_e2e.py` | Status line to gauges ([GAUGES.md](../../docs/design/GAUGES.md)) |
 | `jobs_e2e.py` | Terminal jobs in a real bash pty ([JOBS.md](../../docs/design/JOBS.md)) |
 | `last_message_e2e.py` | Last message and questions ([LAST-MESSAGE.md](../../docs/design/LAST-MESSAGE.md)) |
