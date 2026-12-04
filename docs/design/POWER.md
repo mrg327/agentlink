@@ -10,7 +10,7 @@ summary: 'Power report: where the battery goes'
 
 Issue 20261113-ee04. Protocol 0.19 ([PROTOCOL.md](PROTOCOL.md) §6f). Code: `components/core/src/power_report.c`
 (accounting and cadence), `boards/stopwatch/board.cpp` and `link_ble.cpp` (voltages, deep-sleep time, BLE interval,
-Battery Level notify), `daemon/crates/agentlinkd/src/power.rs` (the log), `daemon/crates/agentlink/src/power.rs`
+Battery Level notify), `daemon/crates/agentlink-core/src/power.rs` (the log), `daemon/crates/agentlink/src/power.rs`
 (`agentlink power`), `daemon/crates/agentlink-proto/src/battery.rs` (the curve and the log's columns).
 
 The watch cannot measure current. The PM1 gives the battery voltage, the input voltage and a charging flag

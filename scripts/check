@@ -106,7 +106,7 @@ areas_for_path() {
     case "$1" in
     firmware/*) echo "sim firmware atlas" ;;
     simulator/*) echo "sim" ;;
-    daemon/crates/agentlinkd/src/*) echo "daemon atlas" ;;
+    daemon/crates/agentlink-core/src/*) echo "daemon atlas" ;;
     daemon/*) echo "daemon" ;;
     protocol/*) echo "protocol daemon sim firmware atlas" ;;
     atlas/* | index.html) echo "atlas" ;;
@@ -186,7 +186,7 @@ list_areas() {
     echo "cargo fmt out."
     echo
     echo "--changed maps paths to areas: firmware/ -> sim firmware atlas; simulator/ -> sim;"
-    echo "daemon/ -> daemon (agentlinkd/src also atlas); protocol/ -> protocol daemon sim firmware"
+    echo "daemon/ -> daemon (agentlink-core/src also atlas); protocol/ -> protocol daemon sim firmware"
     echo "atlas; atlas/ and index.html -> atlas; docs/ and *.md -> docs; any C, C++, Python,"
     echo "JS/TS or Rust file or formatter config -> format; a workflow -> its area (checks.yml ->"
     echo "format docs)."

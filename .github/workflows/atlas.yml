@@ -9,7 +9,7 @@ on:
       - "firmware/components/core/**"
       - "firmware/boards/stopwatch/**"
       - "protocol/**"
-      - "daemon/crates/agentlinkd/src/**"
+      - "daemon/crates/agentlink-core/src/**"
       - ".github/workflows/atlas.yml"
   pull_request:
     paths:
@@ -18,7 +18,7 @@ on:
       - "firmware/components/core/**"
       - "firmware/boards/stopwatch/**"
       - "protocol/**"
-      - "daemon/crates/agentlinkd/src/**"
+      - "daemon/crates/agentlink-core/src/**"
       - ".github/workflows/atlas.yml"
   workflow_dispatch:
 

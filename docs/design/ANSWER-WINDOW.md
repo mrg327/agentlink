@@ -52,7 +52,7 @@ denies) and makes the window a setting.
 
 ## 3. The window
 
-- **One decision point.** `window::answer_window(&Ask)` in `daemon/crates/agentlinkd/src/window.rs` decides the
+- **One decision point.** `window::answer_window(&Ask)` in `daemon/crates/agentlink-core/src/window.rs` decides the
   window for each request, from the event, the agent's working directory, whether the hook is remote, the hook's
   own pinned wait and the number of linked devices. Presence detection lives here and nowhere else
   ([PRESENCE.md](PRESENCE.md)): with the user at the keyboard and that terminal focused the default window is 2 s, at the

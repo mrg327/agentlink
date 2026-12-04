@@ -47,7 +47,7 @@ Avoid also: **Glance** (DESIGN.md's first screen, now HOME), **Deck** for HOME o
 | Activity | UI name of the WATCH screen | C `MODE_WATCH` | UI-V3.md §4.4 |
 | Agent | The coding agent: Claude Code, Copilot CLI, Copilot cloud, pi, or a job | wire `agent`; C `agent_t`, `AGENT_*`; Rust `Agent` | DESIGN.md §4 |
 | AGENT | Session menu: one session's actions | C `MODE_AGENT`, `ui_agent.c`, `AG_*` | UI-V3.md §4.2 |
-| Agent graph | The turn's tool calls as nodes on lanes | wire `graph`, `cmd_op_graph`; C `graph.c`, `MODE_GRAPH`; Rust `agentlinkd/src/graph.rs` | GRAPH.md |
+| Agent graph | The turn's tool calls as nodes on lanes | wire `graph`, `cmd_op_graph`; C `graph.c`, `MODE_GRAPH`; Rust `agentlink-core/src/graph.rs` | GRAPH.md |
 | `agentlink` | The CLI: `decode`, `bench`, `hooks`, `shell-init`, `ssh`, `trace`, `ota` | `daemon/crates/agentlink` | daemon/README.md |
 | `agentlinkd` | The daemon on the PC | `daemon/crates/agentlinkd` | DESIGN.md §3 |
 | Alert mode | full, quiet (haptics only) or silent (glow only) | wire `alert_mode`; C `alert_mode_t`, `ALERT_*`; Rust `AlertMode` | DESIGN.md §6 |
@@ -64,7 +64,7 @@ Avoid also: **Glance** (DESIGN.md's first screen, now HOME), **Deck** for HOME o
 | Audit log | Every grant and answer, as JSONL | `~/.agentlink/audit.jsonl` | README.md |
 | Away events | What happened while the device was not linked, sent in the snapshot | wire `snapshot.away`, `away_event` | PROTOCOL.md §4 |
 | Badge mode | Showing the device off; deferred | wire `feature_badge` | DESIGN.md §8 |
-| Bench | Drives the real watch as a finger and records a frame timeline | `agentlink bench`; wire `dbg_touch`, `dbg_bench`, `dbg_frames`; C `bench.c`; Rust `agentlinkd/src/bench.rs` | BENCH.md |
+| Bench | Drives the real watch as a finger and records a frame timeline | `agentlink bench`; wire `dbg_touch`, `dbg_bench`, `dbg_frames`; C `bench.c`; Rust `agentlink-core/src/bench.rs` | BENCH.md |
 | Board | One hardware target implementing the HAL | `firmware/boards/<name>/`; C `hal_board_info_t` | FIRMWARE.md §2 |
 | Broker | Daemon part that holds a blocking hook until the watch or terminal answers | Rust `broker.rs`: `Broker`, `Request`, `Decision` | DESIGN.md §6a |
 | Burst | A result (approved, sent) as one hero glyph, then the screen moves on | C `ui_burst` | GLYPHS.md §3.7 |
@@ -91,7 +91,7 @@ Avoid also: **Glance** (DESIGN.md's first screen, now HOME), **Deck** for HOME o
 | Feature | One capability flag in `caps.feats` | wire `feature_*`; Rust `Feature` | PROTOCOL.md §3 |
 | Firmware update (OTA) | The daemon writes a signed image to the spare app slot | wire `fw_begin`, `fw_chunk`, `fw_ack`; C `ota.c`; Rust `ota.rs`; `agentlink ota` | FIRMWARE.md §9 |
 | Focus (Open on PC) | Bring the session's terminal to the front | wire `cmd_op_focus`, `action_focus`; C `LINK_OP_FOCUS`, `AG_FOCUS` | DESIGN.md §10 |
-| Focus driver | Daemon code per terminal or OS that focuses, scrolls and types | Rust `agentlinkd/src/focus/` (kitty, tmux, macOS Terminal, Windows Terminal) | DESIGN.md §10 |
+| Focus driver | Daemon code per terminal or OS that focuses, scrolls and types | Rust `agentlink-core/src/focus/` (kitty, tmux, macOS Terminal, Windows Terminal) | DESIGN.md §10 |
 | Gauges | Plan usage (5 h, weekly) and per-session context, model, mode, PR | wire `usage`, `session.ctx`…`prs`; C `gauges.c`; Rust `usage.rs` | GAUGES.md |
 | Gesture | A touch, button or motion event after recognition | C `gesture_kind_t`, `G_*`; wire `input_event` (debug injection) | UI-V2.md §3 |
 | Glow | A brief dim ring lit for a request while the display is off; the first touch only reveals | C `power.h` | DESIGN.md §6 |

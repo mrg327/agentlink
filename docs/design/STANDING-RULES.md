@@ -72,7 +72,7 @@ From the [hooks reference](https://code.claude.com/docs/en/hooks) (PermissionReq
 - Removing: `/permissions` "lists all permission rules and the `settings.json` file each rule comes from", and a
   change there applies from Claude's next tool call.
 
-## 4. What the watch may grant (`daemon/crates/agentlinkd/src/standing.rs`)
+## 4. What the watch may grant (`daemon/crates/agentlink-core/src/standing.rs`)
 
 **One of Claude Code's own suggestions, verbatim, and only one the watch can show in full.** An entry is offered
 only when all of this holds; otherwise it is ignored:

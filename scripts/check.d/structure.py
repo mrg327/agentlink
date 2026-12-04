@@ -201,12 +201,18 @@ TIER_ALLOW = {
 CRATE_LIBS = {"agentlink-proto", "agentlink-keys", "agentlink-delta"}
 CRATE_BINS = {"agentlinkd", "agentlink", "agentlink-hook"}
 CRATE_EDGES = {
-    "agentlinkd": {"agentlink-proto", "agentlink-keys", "agentlink-delta"},
+    # A thin main: core plus the device modules built in.
+    "agentlinkd": {"agentlink-core", "agentlink-stopwatch", "agentlink-proto"},
     "agentlink": {"agentlink-proto"},
     "agentlink-hook": set(),
     "agentlink-proto": set(),
     "agentlink-keys": set(),
     "agentlink-delta": set(),
+    # Core agentlink as a library (docs/design/SPLIT.md §3.2): the daemon's logic and the device
+    # seam (DeviceModule, Transport, Link) that device modules build on.
+    "agentlink-core": {"agentlink-proto", "agentlink-keys", "agentlink-delta"},
+    # A device module: core's public API only, so it can live in its own repository.
+    "agentlink-stopwatch": {"agentlink-core", "agentlink-proto", "agentlink-delta"},
 }
 
 # Generated and vendored files (structure.md "Generated, vendored and derived files").

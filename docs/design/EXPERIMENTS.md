@@ -151,7 +151,7 @@ The second item (the waveform glyph) is the fun switchboard, until STATUS has ro
 
 ## Daemon
 
-`daemon/crates/agentlinkd/src/pointer.rs` has three backends:
+`daemon/crates/agentlink-core/src/pointer.rs` has three backends:
 
 - **macOS:** CoreGraphics events. Needs the Accessibility permission. With an ad hoc signature it is lost on
   every rebuild; `launchd.sh cert` (once) makes the signature stable so the grant survives (daemon/README.md).

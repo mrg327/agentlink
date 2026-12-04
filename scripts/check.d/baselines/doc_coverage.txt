@@ -103,8 +103,8 @@ py atlas/tools/extract.py line_of
 py atlas/tools/extract.py main
 py atlas/tools/extract.py text
 py daemon/crates/agentlink-keys/data/build_lexicon.py add
-py daemon/crates/agentlinkd/src/focus/kitty_wheel.py handle_result
-py daemon/crates/agentlinkd/src/focus/kitty_wheel.py main
+py daemon/crates/agentlink-core/src/focus/kitty_wheel.py handle_result
+py daemon/crates/agentlink-core/src/focus/kitty_wheel.py main
 py daemon/tools/answer_window_e2e.py <module>
 py daemon/tools/answer_window_e2e.py Dev
 py daemon/tools/answer_window_e2e.py Dev.cmd

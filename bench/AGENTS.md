@@ -4,7 +4,7 @@ Task scripts the bench plays on the real watch, as a finger, to measure what the
 [README.md](README.md) and [docs/design/BENCH.md](../docs/design/BENCH.md).
 
 Scripts use the simulator script language ([simulator/README.md](../simulator/README.md)).
-Bench code lives in `firmware/components/core/src/bench.c`, `daemon/crates/agentlinkd/src/bench.rs`
+Bench code lives in `firmware/components/core/src/bench.c`, `daemon/crates/agentlink-core/src/bench.rs`
 and `daemon/crates/agentlink/src/bench.rs`; follow [c.md](../docs/conventions/c.md) and
 [rust.md](../docs/conventions/rust.md) there.
 

@@ -17,6 +17,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentlink-core"
+version = "0.1.0"
+dependencies = [
+ "agentlink-delta",
+ "agentlink-keys",
+ "agentlink-proto",
+ "anyhow",
+ "async-trait",
+ "btleplug",
+ "chrono",
+ "futures-util",
+ "hex",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-serial",
+ "tokio-tungstenite",
+ "tracing",
+ "uuid",
+ "windows",
+]
+
+[[package]]
 name = "agentlink-delta"
 version = "0.1.0"
 dependencies = [
@@ -52,26 +77,15 @@ dependencies = [
 name = "agentlinkd"
 version = "0.1.0"
 dependencies = [
- "agentlink-delta",
- "agentlink-keys",
+ "agentlink-core",
  "agentlink-proto",
  "anyhow",
- "async-trait",
- "btleplug",
- "chrono",
  "futures-util",
  "hex",
- "libc",
- "serde",
  "serde_json",
- "sha2",
  "tokio",
- "tokio-serial",
  "tokio-tungstenite",
- "tracing",
  "tracing-subscriber",
- "uuid",
- "windows",
 ]
 
 [[package]]

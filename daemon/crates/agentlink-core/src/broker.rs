@@ -10,7 +10,7 @@
 
 use crate::registry::{now_unix, Registry, Update};
 use crate::standing::Standing;
-use crate::watchtext::fit;
+use crate::text::fit;
 use agentlink_proto::{
     limits, Action, AskOpt, AskQ, AttKind, Attention, Clear, ClearWhy, Envelope, Message,
     ResultErr, RuleScope,

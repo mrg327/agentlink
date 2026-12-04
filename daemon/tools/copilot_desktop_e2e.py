@@ -1,4 +1,4 @@
-"""Copilot desktop end to end (STANDING-RULES.md §7, agentlinkd/src/copilot_desktop.rs).
+"""Copilot desktop end to end (STANDING-RULES.md §7, agentlink-core/src/copilot_desktop.rs).
 
 Copilot hook lines piped into the real `agentlink-hook copilot <event>` -> agentlinkd -> a fake
 device on WebSocket, for a Copilot CLI with no terminal (the GitHub Copilot desktop app runs

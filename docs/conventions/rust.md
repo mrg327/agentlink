@@ -56,7 +56,7 @@ struct SessionManager { .. }            struct Registry { .. }
 
 ## 2. Crate layout and dependency direction
 
-The workspace is six crates under `daemon/crates/` (Microsoft M-CRATES-FLAT-FOLDER). Shared versions
+The workspace is eight crates under `daemon/crates/` (Microsoft M-CRATES-FLAT-FOLDER). Shared versions
 and metadata live in the root `daemon/Cargo.toml` (`[workspace.package]`,
 `[workspace.dependencies]`). The edition is 2021 and the MSRV is 1.88.
 
@@ -67,14 +67,18 @@ and metadata live in the root `daemon/Cargo.toml` (`[workspace.package]`,
 | `agentlink-delta` | lib | Applies detools sequential firmware patches (bsdiff + heatshrink) | none |
 | `agentlink-hook` | bin | Tiny shim run by agent hooks; forwards hook JSON to the daemon and never blocks | none |
 | `agentlink` | bin | CLI: status, trace, decode, hooks, device, OTA, remotes | proto |
-| `agentlinkd` | bin | The daemon: session registry, hook IPC, BLE/USB/WebSocket transports, trace | proto, keys, delta |
+| `agentlink-core` | lib | Core agentlink: session registry, hook IPC, the protocol host, trace, and the device seam (`DeviceModule`, `Transport`, `Link`) | proto, keys, delta |
+| `agentlink-stopwatch` | lib | The M5 StopWatch's device module: USB, BLE, pairing, trust, OTA, power, bench, glyph filter | core, proto, delta |
+| `agentlinkd` | bin | The daemon: a thin main that runs core with the device modules built in (`stopwatch` feature) | core, stopwatch |
 
-The allowed direction is **binaries → libraries, never the reverse, and never library → library**:
+The allowed direction is **binaries → libraries, never the reverse**, and library → library only for
+the device seam ([SPLIT.md](../design/SPLIT.md) §3.2): core on the leaves, a device module on core's
+public API and the leaves, so a device can live in its own repository and core never depends on it:
 
 ```text
-agentlinkd ──► agentlink-proto ◄── agentlink
-     ├───────► agentlink-keys
-     └───────► agentlink-delta
+agentlinkd ──► agentlink-stopwatch ──► agentlink-core ──► agentlink-proto ◄── agentlink
+     └───────────────────────────────►       │      ├──► agentlink-keys
+                                             └──────┴──► agentlink-delta
 agentlink-hook (no internal deps)
 ```
 
@@ -87,8 +91,8 @@ agentlink-hook (no internal deps)
 - **RS-7. No binary crate depends on another binary crate.** Code that two binaries share moves
   into a library crate, or into `agentlink-proto` if it is protocol. `planned: phase 2`
 - **RS-8. Refer to sibling crates through `[workspace.dependencies]`** (`agentlink-keys.workspace =
-  true`), not `path = "../…"` (M-CRATES-IN-WORKSPACE). `agentlinkd` still uses paths for `keys` and
-  `delta`, which is a baseline item. `review`; `planned: phase 2`
+  true`), not `path = "../…"` (M-CRATES-IN-WORKSPACE). `review`; `checked: scripts/check structure`
+  (S-CRATE-04)
 - **RS-9. A new crate goes under `daemon/crates/`, is named `agentlink-<word>`, inherits
   `version`, `edition` and `license` from the workspace, and has a one-line `description`.** Its
   row goes into the table above and into [structure.md](structure.md). `review`
@@ -98,10 +102,11 @@ agentlink-hook (no internal deps)
 This is what the code does today, written down so new code matches.
 
 - **RS-10. A module is a file: `foo.rs`, with children in `foo/`.** Don't add new `mod.rs` files.
-  `agentlinkd/src/focus/mod.rs` is the one existing exception, and moves to `focus.rs` when that
+  `agentlink-core/src/focus/mod.rs` is the one existing exception, and moves to `focus.rs` when that
   module is next touched. `review`
-- **RS-11. Binary crates declare their modules in `main.rs`**. `agentlinkd` has no `lib.rs`, and
-  that is fine while nothing outside it needs its code. `review`
+- **RS-11. Binary crates declare their modules in `main.rs`, library crates in `lib.rs`.**
+  `agentlinkd`'s main is thin: the daemon's code is in `agentlink-core`, whose modules are private
+  except the documented public API (RS-14). `review`
 - **RS-12. Unit tests sit at the bottom of the file they test, in `#[cfg(test)] mod tests`**
   (53 files do this today). Cross-module and end-to-end tests go in `tests/` (`agentlinkd/tests/
   smoke.rs`, `agentlink-keys/tests/gate.rs`, `agentlink-proto/tests/vectors.rs`). Tools that are run
@@ -194,9 +199,9 @@ A panic in `agentlinkd` takes down the link to the watch for every session, so w
 
 ## 6. Unsafe
 
-`unsafe` exists only for OS calls: CoreGraphics and `SendInput` in `agentlinkd/src/pointer.rs`, Win32
-in `agentlinkd/src/focus/windows_terminal.rs` and `agentlink-hook/src/main.rs`, and `libc::kill` in
-`agentlinkd/src/keepawake.rs`.
+`unsafe` exists only for OS calls: CoreGraphics and `SendInput` in `agentlink-core/src/pointer.rs`, Win32
+in `agentlink-core/src/focus/windows_terminal.rs` and `agentlink-hook/src/main.rs`, and `libc::kill` in
+`agentlink-core/src/keepawake.rs`.
 
 - **RS-26. `proto`, `keys`, `delta` and `agentlink` forbid unsafe** with `#![forbid(unsafe_code)]`
   in their crate root (`tests/` may use `libc` for timing, under `#[expect(unsafe_code, reason)]`).
@@ -433,7 +438,7 @@ for `unsafe {` and `unsafe … fn`.
 | **Total** | **108** | **13** | **424** | **59** | **5** | **1** | **17** | **1** |
 
 `clippy::panic`, `clippy::todo` and `clippy::unimplemented` report nothing. The only unsafe block
-without a `// SAFETY:` comment is the second `libc::kill` at `agentlinkd/src/keepawake.rs:325`.
+without a `// SAFETY:` comment is the second `libc::kill` at `agentlink-core/src/keepawake.rs:325`.
 `missing_docs` applies only to library crates, because binaries export nothing. The 424 indexing
 hits are why RS-24 keeps `indexing_slicing` out of the workspace table.
 
@@ -450,7 +455,7 @@ Other baseline items:
   `Result<_, String>` functions in `agentlinkd` (RS-15, RS-17).
 - `agentlinkd` refers to `agentlink-keys` and `agentlink-delta` by path, not through
   `[workspace.dependencies]` (RS-8).
-- One `mod.rs` (`agentlinkd/src/focus/mod.rs`) (RS-10).
+- One `mod.rs` (`agentlink-core/src/focus/mod.rs`) (RS-10).
 - 8 `#[allow]` attributes, of which 3 have a reason comment (RS-21).
 - `daemon/clippy.toml` and `[workspace.lints]` landed in phase 3 (section 8); the table above was
   measured before them, with tests left out, so its numbers differ from the lint baseline.

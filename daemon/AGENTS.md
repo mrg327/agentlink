@@ -16,11 +16,11 @@ scripts/check daemon
 uv run --with cbor2 --with websockets python daemon/tools/<feature>_e2e.py "$PWD"   # from the repo root
 ```
 
-A change in `crates/agentlinkd/src` also needs `scripts/check atlas`.
+A change in `crates/agentlink-core/src` also needs `scripts/check atlas`.
 
 ## Where new code goes
 
-- A feature: `crates/agentlinkd/src/<feature>.rs`, its CLI side in `crates/agentlink/src/<feature>.rs`,
+- A feature: `crates/agentlink-core/src/<feature>.rs`, its CLI side in `crates/agentlink/src/<feature>.rs`,
   an end-to-end test in `tools/<feature>_e2e.py`, a section in `README.md` (S-NEW-04).
 - A new library crate only for logic with no daemon state, no async and no IO.
 

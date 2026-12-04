@@ -144,21 +144,26 @@ code follows today; the include script makes them visible.
 ### Daemon crates (Rust)
 
 ```text
-   agentlinkd ----> agentlink-proto      agentlink-hook   (no workspace deps)
-       |  \-------> agentlink-keys
-       \----------> agentlink-delta
-   agentlink (CLI) -> agentlink-proto
+   agentlinkd (main) --> agentlink-stopwatch --> agentlink-core --> agentlink-proto
+          \                    \--------------------------------> agentlink-delta
+           \---------------------------------> agentlink-core --> agentlink-keys
+   agentlink (CLI) -> agentlink-proto      agentlink-hook   (no workspace deps)
 ```
 
-- **S-CRATE-01** Library crates (`agentlink-proto`, `agentlink-keys`, `agentlink-delta`) depend on no
-  workspace crate. `checked: scripts/check structure` (reads each crate's `Cargo.toml`). Baseline: none.
+- **S-CRATE-01** Leaf library crates (`agentlink-proto`, `agentlink-keys`, `agentlink-delta`) depend on
+  no workspace crate. `checked: scripts/check structure` (reads each crate's `Cargo.toml`). Baseline: none.
+  Two library crates are not leaves ([SPLIT.md](../design/SPLIT.md) §3.2): `agentlink-core`, the
+  daemon's logic and the device seam (`DeviceModule`, `Transport`, `Link`), on the leaves; and a device
+  module, `agentlink-stopwatch`, on core's public API, `agentlink-proto` and its own leaves, never on
+  core's internals, so it can move to its own repository. The allowed edges are `CRATE_EDGES` in
+  `scripts/check.d/structure.py`.
 - **S-CRATE-02** Binary crates depend on library crates, never on another binary; `agentlinkd` and the
   `agentlink` CLI talk over IPC. `checked: cargo` (a binary crate cannot be a dependency) and
   `checked: scripts/check structure`. Baseline: none.
 - **S-CRATE-03** `agentlink-hook` depends on no workspace crate. It stays tiny and fail-open, and it
   speaks JSON to the daemon socket, not the wire protocol. `checked: scripts/check structure`. Baseline: none.
 - **S-CRATE-04** Workspace crate dependencies are declared through `[workspace.dependencies]`.
-  `checked: scripts/check structure`. Baseline: `agentlinkd/Cargo.toml` uses `path =` for `agentlink-keys` and `agentlink-delta`.
+  `checked: scripts/check structure`. Baseline: none.
 
 ### Scripts and tools (Python, JS)
 
@@ -184,9 +189,9 @@ code follows today; the include script makes them visible.
   [protocol.md](protocol.md)); the symbolic vector in `protocol/tools/gen_vectors.py`, then regenerate
   `protocol/vectors/`; `agentlink_proto/regen.sh` for the C codec; the hand-written types in
   `daemon/crates/agentlink-proto`; handling in `core/src/link_rx.c` / `link_tx.c` and
-  `agentlinkd/src/device.rs`; `docs/design/PROTOCOL.md`; `python3 atlas/tools/extract.py` (it fails on
+  `agentlink-core/src/device.rs`; `docs/design/PROTOCOL.md`; `python3 atlas/tools/extract.py` (it fails on
   an unlisted message type). `checked: protocol vectors diff, atlas --check`.
-- **S-NEW-04 Daemon feature.** A module `daemon/crates/agentlinkd/src/<feature>.rs`; its CLI side in
+- **S-NEW-04 Daemon feature.** A module `daemon/crates/agentlink-core/src/<feature>.rs`; its CLI side in
   `daemon/crates/agentlink/src/<feature>.rs`; an end-to-end test in `daemon/tools/<feature>_e2e.py`; a
   section in `daemon/README.md`. A new library crate only when the logic needs no daemon state, no
   async runtime and no IO (like `agentlink-keys`, `agentlink-delta`). `review`.
@@ -306,5 +311,5 @@ an entry that no longer occurs fails as stale, and `--update-baseline` rewrites 
 The area also runs `python3 design/mote/gen.py --check`: the Mote's look feeds the firmware, the
 Atlas and the CLI, so its staleness check runs on every change rather than in one of their areas.
 For the same reason it runs `python3 scripts/check.d/watch_buffers.py`: the daemon checks its text
-limits against a fixture of the watch's buffer sizes (`daemon/crates/agentlinkd/tests/watch_buffers.json`)
+limits against a fixture of the watch's buffer sizes (`daemon/crates/agentlink-core/tests/watch_buffers.json`)
 instead of reading `firmware/`, and this script keeps the fixture equal to the firmware.

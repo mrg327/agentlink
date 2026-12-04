@@ -25,5 +25,5 @@ cargo test -p agentlink-proto            # from daemon/: tests/vectors.rs reads 
 - S-CRATE-01 / RS-5: depends on no workspace crate. RS-26: no `unsafe`.
 - PROTO-15: fields are declared in key order, so they encode in ascending key order.
 - PROTO-17: a minor bump changes `PROTO` here together with the CDDL, `link_tx.c` and the gate in
-  `agentlinkd/src/device.rs` ([protocol.md](../../../docs/conventions/protocol.md)).
+  `agentlink-core/src/device.rs` ([protocol.md](../../../docs/conventions/protocol.md)).
 - Hand-kept mirror of the CDDL; the vectors hold the two together (structure.md S-GEN table).

@@ -2,7 +2,7 @@
 # RULE<TAB>path<TAB>count, sorted. Regenerate with --update-baseline.
 B023	daemon/tools/jobs_e2e.py	1
 B905	daemon/tools/power_e2e.py	1
-BLE001	daemon/crates/agentlinkd/src/focus/kitty_wheel.py	1
+BLE001	daemon/crates/agentlink-core/src/focus/kitty_wheel.py	1
 BLE001	daemon/tools/gauges_e2e.py	1
 BLE001	daemon/tools/jobs_e2e.py	1
 BLE001	protocol/tools/validate_vectors.py	1
@@ -44,7 +44,7 @@ D102	docs/design/glyphs/mock.py	9
 D102	scripts/check.d/structure.py	1
 D103	atlas/tools/extract.py	18
 D103	daemon/crates/agentlink-keys/data/build_lexicon.py	1
-D103	daemon/crates/agentlinkd/src/focus/kitty_wheel.py	2
+D103	daemon/crates/agentlink-core/src/focus/kitty_wheel.py	2
 D103	daemon/tools/answer_window_e2e.py	8
 D103	daemon/tools/gauges_e2e.py	4
 D103	daemon/tools/jobs_e2e.py	3
@@ -171,7 +171,7 @@ mypy:assignment	protocol/tools/gen_vectors.py	1
 mypy:assignment	scripts/check.d/structure.py	1
 mypy:assignment	scripts/fetch_docs.py	1
 mypy:attr-defined	scripts/check.d/structure.py	4
-mypy:import-not-found	daemon/crates/agentlinkd/src/focus/kitty_wheel.py	2
+mypy:import-not-found	daemon/crates/agentlink-core/src/focus/kitty_wheel.py	2
 mypy:import-not-found	firmware/tools/fonts/tabular.py	1
 mypy:import-untyped	daemon/tools/ota_e2e.py	1
 mypy:import-untyped	docs/design/glyphs/mock.py	1
@@ -182,7 +182,7 @@ mypy:name-defined	daemon/tools/presence_e2e.py	15
 mypy:no-any-return	protocol/tools/gen_vectors.py	1
 mypy:no-untyped-call	atlas/tools/extract.py	23
 mypy:no-untyped-call	daemon/crates/agentlink-keys/data/build_lexicon.py	3
-mypy:no-untyped-call	daemon/crates/agentlinkd/src/focus/kitty_wheel.py	13
+mypy:no-untyped-call	daemon/crates/agentlink-core/src/focus/kitty_wheel.py	13
 mypy:no-untyped-call	daemon/tools/answer_window_e2e.py	95
 mypy:no-untyped-call	daemon/tools/gauges_e2e.py	48
 mypy:no-untyped-call	daemon/tools/jobs_e2e.py	11
@@ -198,7 +198,7 @@ mypy:no-untyped-call	protocol/tools/gen_vectors.py	1
 mypy:no-untyped-call	scripts/fetch_docs.py	1
 mypy:no-untyped-def	atlas/tools/extract.py	20
 mypy:no-untyped-def	daemon/crates/agentlink-keys/data/build_lexicon.py	2
-mypy:no-untyped-def	daemon/crates/agentlinkd/src/focus/kitty_wheel.py	10
+mypy:no-untyped-def	daemon/crates/agentlink-core/src/focus/kitty_wheel.py	10
 mypy:no-untyped-def	daemon/tools/answer_window_e2e.py	15
 mypy:no-untyped-def	daemon/tools/gauges_e2e.py	7
 mypy:no-untyped-def	daemon/tools/jobs_e2e.py	1

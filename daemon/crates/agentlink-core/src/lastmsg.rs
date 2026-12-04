@@ -88,7 +88,7 @@ pub fn clean(text: &str) -> String {
     if let Some((_, body)) = &mut fence {
         flush_code(&mut out, body); // an unclosed fence runs to the end
     }
-    cap(&blank_runs(&crate::watchtext::drawable(&out.join("\n"))))
+    cap(&blank_runs(&crate::text::drawable(&out.join("\n"))))
 }
 
 /// The start of a cleaned message for the card: its first paragraph (after a heading-like line, the

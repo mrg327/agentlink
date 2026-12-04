@@ -30,7 +30,7 @@ tallied).
 
 ## 1. Data sources, and what each figure means and misses
 
-All of it is tallied by the daemon (`agentlinkd/src/turn.rs`) from the hook payloads of the session
+All of it is tallied by the daemon (`agentlink-core/src/turn.rs`) from the hook payloads of the session
 ([hooks](https://code.claude.com/docs/en/hooks), checked 2026-11-12). The status line's cumulative
 `cost.total_lines_added` / `total_lines_removed` are **not** used (see "Why not the status line"). The tally
 starts at `UserPromptSubmit` and the summary is taken at `Stop` (or `StopFailure`, or a `Notification` that

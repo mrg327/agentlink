@@ -178,7 +178,7 @@ First touch/button with the display off only wakes it and is dropped (`core/app.
 | any | LIFT | ignored | `core/app.c:176` |
 | link event | attention (approval/question/error/done) | haptic + glow if display off; auto-open the session unless busy elsewhere or kind = done | `core/app.c:145-155` |
 
-Actions go out as `LINK_OP_FOCUS/APPROVE/DENY/ACK` (`core/app.c:109-137`). The daemon enforces `hold_ms >= MIN_APPROVE_HOLD_MS = 1000` for approve (`daemon/crates/agentlinkd/src/device.rs:17,333`; `docs/design/PROTOCOL.md:151`). The firmware hold is 1200 ms, so a ~200 ms margin remains for dispatch/timer skew. Note the hold timer starts when `G_PRESS` is *dispatched* (after `lv_timer_handler`, `core/ui_detail.c:124`), which is <=~25 ms after the real touch; the daemon-side check is therefore never optimistic. A drift out of the button while holding does **not** cancel; only a release does (`core/ui_detail.c:128-132`).
+Actions go out as `LINK_OP_FOCUS/APPROVE/DENY/ACK` (`core/app.c:109-137`). The daemon enforces `hold_ms >= MIN_APPROVE_HOLD_MS = 1000` for approve (`daemon/crates/agentlink-core/src/device.rs:17,333`; `docs/design/PROTOCOL.md:151`). The firmware hold is 1200 ms, so a ~200 ms margin remains for dispatch/timer skew. Note the hold timer starts when `G_PRESS` is *dispatched* (after `lv_timer_handler`, `core/ui_detail.c:124`), which is <=~25 ms after the real touch; the daemon-side check is therefore never optimistic. A drift out of the button while holding does **not** cancel; only a release does (`core/ui_detail.c:128-132`).
 
 Snooze does not exist in the firmware or action set today (`ui_actions_t` = focus, approve, deny, ack, tick; `core/app.c:139`).
 
