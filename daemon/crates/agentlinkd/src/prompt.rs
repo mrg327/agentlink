@@ -341,7 +341,7 @@ pub fn permission_request(
 }
 
 /// The choices a form field is drawn with, or none for free text.
-fn field_labels(field: &Value) -> Vec<String> {
+pub(crate) fn field_labels(field: &Value) -> Vec<String> {
     if let Some(e) = field["enum"].as_array() {
         e.iter()
             .filter_map(|v| v.as_str().map(str::to_owned))
@@ -361,7 +361,7 @@ fn field_labels(field: &Value) -> Vec<String> {
 
 /// A field without fixed choices that is typed as text (string or number); anything else
 /// (multi-select arrays, objects) is not answered from the device.
-fn is_text_field(field: &Value) -> bool {
+pub(crate) fn is_text_field(field: &Value) -> bool {
     matches!(
         field["type"].as_str(),
         None | Some("string") | Some("number") | Some("integer")

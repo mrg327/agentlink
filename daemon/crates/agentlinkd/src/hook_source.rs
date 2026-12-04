@@ -270,7 +270,21 @@ where
         if event.eq_ignore_ascii_case("subagentstop") {
             continue; // a sub-agent ended: only the graph cares, the parent's cards stay
         }
-        let Some(wait) = v["await"]["wait_ms"].as_u64() else {
+        // Copilot's ask_user waits on its preToolUse: held for the watch only with no terminal to
+        // type the answer into (LAST-MESSAGE.md §3.4); otherwise released at once and typed as before
+        let ask_user = copilot
+            && lower == "pretooluse"
+            && v["payload"]["toolName"].as_str() == Some("ask_user");
+        let mut wait = v["await"]["wait_ms"].as_u64();
+        if ask_user && wait.is_some() && !(v["tty"].is_null() && broker.devices() > 0) {
+            let reply = format!(
+                "{}\n",
+                serde_json::to_string(&Outcome::NONE).unwrap_or_default()
+            );
+            let _ = w.write_all(reply.as_bytes()).await;
+            wait = None;
+        }
+        let Some(wait) = wait else {
             // The terminal moved on: whatever this session had pending was answered there.
             // A notification is not a move: it may be the very prompt the card is about.
             if let Some(key) = &key {

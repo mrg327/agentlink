@@ -34,11 +34,14 @@ pub const CLAUDE_HOOK_DEFAULT: Duration = Duration::from_secs(600);
 pub const COPILOT_HOOK_DEFAULT: Duration = Duration::from_secs(30);
 /// Copilot's hook event that may block (camelCase; Claude Code's is `PermissionRequest`).
 pub const COPILOT_PERMISSION: &str = "permissionRequest";
+/// Copilot's hook event that holds an `ask_user` question for the watch (a session with no terminal).
+pub const COPILOT_PRE_TOOL: &str = "preToolUse";
 
 /// What the daemon knows about a request when it decides the window.
 #[derive(Debug, Clone, Default)]
 pub struct Ask<'a> {
-    /// Hook event: Claude Code's (`PermissionRequest`, `PreToolUse`) or Copilot's `permissionRequest`.
+    /// Hook event: Claude Code's (`PermissionRequest`, `PreToolUse`) or Copilot's (`permissionRequest`,
+    /// `preToolUse`).
     pub event: &'a str,
     /// The agent's working directory (`payload.cwd`), for its project settings.
     pub cwd: Option<&'a str>,
@@ -57,7 +60,7 @@ pub fn answer_window(ask: &Ask) -> Duration {
     let configured = ask.pinned.or_else(configured);
     let hook_timeout = if ask.remote {
         None
-    } else if ask.event == COPILOT_PERMISSION {
+    } else if ask.event == COPILOT_PERMISSION || ask.event == COPILOT_PRE_TOOL {
         copilot_hook_timeout(&copilot_files(ask.cwd), ask.event)
     } else {
         hook_timeout(&settings_files(ask.cwd), ask.event)

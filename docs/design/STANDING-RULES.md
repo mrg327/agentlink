@@ -168,7 +168,8 @@ that prompts, and the next request with that signature waits for the watch. A he
 answer is let through to the app; if the tool then runs with no prompt (approved for the session in the
 app), the signature is unlearned. So the first prompt of each kind in a session is always answered in the
 app, and a watch approval is for that one call only: no standing rule is offered. A session with a terminal
-or no watch linked is never held. End to end: `daemon/tools/copilot_desktop_e2e.py`.
+or no watch linked is never held. An `ask_user` question is held on `preToolUse` instead (LAST-MESSAGE.md
+§3.4). End to end: `daemon/tools/copilot_desktop_e2e.py`.
 
 ## 8. Protocol 0.13
 

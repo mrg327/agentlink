@@ -19,10 +19,11 @@ const COPILOT_EVENTS: &[&str] = &[
     "notification",
     "permissionRequest",
 ];
-/// Copilot's hook that may block while the watch answers: `permissionRequest`, held only for a session
-/// with no terminal (the Copilot desktop app) and a tool that prompts there (STANDING-RULES.md §7).
+/// Copilot's hooks that may block while the watch answers, held only for a session with no terminal
+/// (the Copilot desktop app): `permissionRequest` for a tool that prompts there (STANDING-RULES.md §7)
+/// and `preToolUse` for an `ask_user` question (LAST-MESSAGE.md §3.4).
 /// Copilot kills a hook at `timeoutSec` (30 s by default), so it gets the same margin as Claude Code's.
-const COPILOT_BLOCKING: &[&str] = &["permissionRequest"];
+const COPILOT_BLOCKING: &[&str] = &["permissionRequest", "preToolUse"];
 const CLAUDE_EVENTS: &[&str] = &[
     "SessionStart",
     "SessionEnd",
@@ -566,7 +567,17 @@ mod tests {
             c["hooks"]["permissionRequest"][0]["timeoutSec"],
             BLOCKING_TIMEOUT_S
         );
-        assert_eq!(c["hooks"]["preToolUse"][0]["timeoutSec"], 5);
+        assert_eq!(
+            c["hooks"]["preToolUse"][0]["timeoutSec"], BLOCKING_TIMEOUT_S,
+            "an ask_user question waits for the watch"
+        );
+        assert_eq!(c["hooks"]["postToolUse"][0]["timeoutSec"], 5);
+        let mut short = c.clone();
+        short["hooks"]["preToolUse"][0]["timeoutSec"] = json!(5);
+        assert_eq!(
+            state_of(Agent::Copilot, Some(&short.to_string())),
+            State::Outdated
+        );
         let mut old = c.clone();
         old["hooks"]
             .as_object_mut()

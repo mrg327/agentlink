@@ -7,13 +7,15 @@ through at once, that a permission_prompt notification right after it teaches th
 that tool next time, that a held request answered on the watch prints Copilot's
 {"behavior": "allow"|"deny"}, that an unanswered one is no decision and, when the tool then runs
 with no prompt, is not held again, and that a session with a terminal or no watch is never held.
+Copilot's ask_user (LAST-MESSAGE.md §3.4) waits on its preToolUse the same way: an answer picked on
+the watch comes back as a deny whose reason carries it; a terminal session or no watch is not held.
 It starts its own daemon on another port with a scratch AGENTLINK_HOME and COPILOT_HOME; the user's
 daemon and settings are not touched. Scratch directories are left in /tmp (printed at the end).
 
   cd daemon && cargo build --workspace
   uv run --with cbor2 --with websockets python daemon/tools/copilot_desktop_e2e.py "$PWD/.."
 
-The argument is the repo root. Takes about 15 s. Needs a Unix.
+The argument is the repo root. Takes about 25 s. Needs a Unix.
 """
 
 import asyncio
@@ -62,7 +64,7 @@ subprocess.run(
 )
 
 MT_SNAPSHOT, MT_SESSION, MT_ATT, MT_CLEAR, MT_CMD = 3, 4, 6, 7, 8
-OP_APPROVE, OP_DENY = 3, 4
+OP_APPROVE, OP_DENY, OP_REPLY = 3, 4, 5
 ACT_APPROVE, ACT_DENY = 0, 1
 CLEAR_EXPIRED = 2
 SESSION = "desk-1"
@@ -192,11 +194,13 @@ class Dev:
                 return m
         return None
 
-    async def cmd(self, op, sid, rid):
-        """Answer request `rid` of session `sid` with `op`."""
+    async def cmd(self, op, sid, rid, arg=None):
+        """Answer request `rid` of session `sid` with `op` (and `arg`: a Reply's option index)."""
         self.next_id += 1
         b = {0: op, 1: sid, 2: rid}
-        if op == OP_APPROVE:
+        if arg is not None:
+            b[3] = arg
+        if op in (OP_APPROVE, OP_REPLY):
             b[4] = 1250
         await self.ws.send(cbor2.dumps({0: MT_CMD, 1: self.next_id, 3: b}))
 
@@ -204,6 +208,24 @@ class Dev:
 def shell_card(m):
     """An attention for a shell command."""
     return m.get(0) == MT_ATT and m[3].get(3) == "Run shell command"
+
+
+def ask_card(m):
+    """An attention for the ask_user question below."""
+    return m.get(0) == MT_ATT and m[3].get(3) == "Color"
+
+
+def ask_user():
+    """Copilot's preToolUse for an ask_user question with three choices."""
+    schema = {"properties": {"color": {"type": "string", "title": "Color", "enum": COLORS}}}
+    return payload(
+        "preToolUse",
+        toolName="ask_user",
+        toolArgs={"message": "Which color?", "requestedSchema": schema},
+    )
+
+
+COLORS = ["Red", "Green", "Blue"]
 
 
 def clear_of(rid):
@@ -315,17 +337,51 @@ async def with_watch():
         await h.done(5)
         check(f"so the next ls is let through at once ({h.took:.1f} s)", h.out == "" and h.took < 3)
 
+        # 7. ask_user: held on the watch; the picked answer rides the preToolUse deny reason
+        h = Hook("preToolUse", ask_user())
+        a = await dev.rx(ask_card, 5)
+        opts = a[3].get(5) if a else None
+        check(f"ask_user held: a card with its choices ({opts})", opts == COLORS)
+        await dev.cmd(OP_REPLY, sid, a[3][0] if a else 0, 2)
+        await h.done(5)
+        out = json.loads(h.out) if h.out else {}
+        reason = out.get("permissionDecisionReason", "")
+        check(
+            f"the hook prints a deny carrying the answer ({reason[:60]!r}...)",
+            out.get("permissionDecision") == "deny" and '"Which color?":"Blue"' in reason,
+        )
+
+        # 8. unanswered: no output, the app asks
+        h = Hook("preToolUse", ask_user())
+        a = await dev.rx(ask_card, 5)
+        check("a second ask_user is held too", a is not None)
+        await h.done(12)
+        check(f"unanswered: no output, the app asks ({h.out!r})", h.out == "")
+
+        # 9. a terminal session: released at once (the answer is typed into the terminal)
+        h = Hook("preToolUse", ask_user(), terminal=True)
+        await h.done(5)
+        check(
+            f"ask_user with a terminal: no decision at once ({h.out!r})",
+            h.out == '{"decision":"none"}\n' and h.took < 3,
+        )
+
 
 async def main():
     """Install check, the watch cases, then one with no watch linked."""
     hooks = json.loads(Path(f"{USER}/.copilot/hooks/agentlink.json").read_text())
     timeout = hooks["hooks"]["permissionRequest"][0]["timeoutSec"]
     check(f"hooks install copilot adds permissionRequest (timeoutSec {timeout})", timeout == 330)
+    timeout = hooks["hooks"]["preToolUse"][0]["timeoutSec"]
+    check(f"preToolUse waits as long, for ask_user (timeoutSec {timeout})", timeout == 330)
     await with_watch()
     await asyncio.sleep(0.5)
     h = Hook("permissionRequest", perm("rm -rf build"))
     await h.done(5)
     check("no watch: let through at once", h.out == "" and h.took < 3)
+    h = Hook("preToolUse", ask_user())
+    await h.done(5)
+    check("no watch: ask_user let through at once", h.out == "" and h.took < 3)
 
 
 with Path(f"{HOME}/daemon.log").open("w") as log:

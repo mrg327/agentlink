@@ -174,6 +174,29 @@ confirm it.
   under the finger; taps are ignored for 300 ms after the screen opens; an expired or replaced request clears
   the answers in progress.
 
+### 3.4 Copilot's `ask_user` with no terminal (checked 2026-12-03, Copilot CLI 1.0.120)
+
+A Copilot session with a terminal gets its `ask_user` answer typed in (`prompt.rs`). The Copilot desktop app
+runs `copilot --server` with no terminal, and its hooks have no field for a tool's result: `preToolUse` takes
+`permissionDecision`, `permissionDecisionReason` and `modifiedArgs`; `permissionRequest` takes `behavior`,
+`message` and `interrupt` ([hooks reference](https://docs.github.com/en/copilot/reference/hooks-reference)).
+`ask_user` is not offered under `copilot -p`.
+
+- **The answer rides a deny.** `agentlink-hook copilot preToolUse` waits for the daemon when the tool is
+  `ask_user`. With a watch answer it prints `{"permissionDecision": "deny", "permissionDecisionReason": …}`; the
+  reason says the user answered on the watch and gives the answers as JSON, keyed by question
+  (`{"Which color?":"Blue"}`, or `{"answer": …}` for dictated text). The tool never runs, so the app shows no
+  question. Checked live: the agent read the reason as the answer and went on.
+- **Held only with no terminal and a watch linked.** Otherwise the daemon answers "no decision" at once and the
+  terminal path runs as before. The answer window applies (ANSWER-WINDOW.md); silence prints nothing and the
+  app asks as usual. `agentlink hooks install copilot` gives `preToolUse` `timeoutSec` 330, as for
+  `permissionRequest`; Copilot lets a timed-out hook through, so an older install only shortens the wait.
+- **What the watch can answer.** One to four fields, each with one to four choices (`enum`, `oneOf` titles,
+  boolean as Yes / No), become §3.2's questions: one field is keyed by the message, several by each field's title
+  (else its key). A lone free-text field is dictated. Anything else (a free-text field in a form, an array, more
+  than four of anything) is not held: the app asks.
+- End to end: `daemon/tools/copilot_desktop_e2e.py` (cases 7-9 and "no watch").
+
 ## 4. Tests
 
 - daemon: `lastmsg.rs` (cleaning, caps, preview), `hook_source.rs` (Stop and Copilot's agentStop set, prompt clears,
