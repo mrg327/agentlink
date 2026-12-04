@@ -1,5 +1,5 @@
 {
-  "desc": "Watch hello declaring every flag it supports, one flag no codec knows yet (40, ignored) and caps.ext minors (issue 20261204-ff51)",
+  "desc": "Watch hello declaring every flag it supports: 0-8 in feats, which a daemon before 0.25 decodes, 9 and up in feats_more with one flag no codec knows yet (40, ignored), and caps.ext minors (issue 20261204-ff51)",
   "symbolic": {
     "t": "hello",
     "id": 1,
@@ -40,20 +40,22 @@
           "debug",
           "scroll",
           "voice",
-          "keys",
+          "keys"
+        ],
+        "ext": {
+          "fw": 25,
+          "voice": 25
+        },
+        "feats_more": [
           "ota",
           "power",
           "pointer",
           "graph",
           "usage",
           40
-        ],
-        "ext": {
-          "fw": 25,
-          "voice": 25
-        }
+        ]
       }
     }
   },
-  "cbor_hex": "a30001010103a3008200181901a40000016b6d3573746f7077617463680265302e392e300348010203040506070802aa00a40000011901d2021901d203f50183000103020203f504f505f506f507191000088e0001020306070408090a0b0c0d182809a2626677181965766f6963651819"
+  "cbor_hex": "a30001010103a3008200181901a40000016b6d3573746f7077617463680265302e392e300348010203040506070802ab00a40000011901d2021901d203f50183000103020203f504f505f506f5071910000888000102030607040809a2626677181965766f69636518190a86090a0b0c0d1828"
 }

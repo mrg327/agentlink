@@ -88,7 +88,7 @@ Avoid also: **Glance** (DESIGN.md's first screen, now HOME), **Deck** for HOME o
 | Done summary | What a turn did: files, lines, tests, time | wire `session` keys 30-34; C `done_sum_t`, `done.c`; Rust `turn::DoneSummary` | DONE-SUMMARY.md |
 | Dots | Elapsed time, one dot a minute, every tenth larger | C `ui_dots_*`, `ui_tally_*` | GLYPHS.md §3.3 |
 | Envelope | Every message: `{t, id, re, body}` | wire `envelope`; C `struct envelope_r`; Rust `Envelope`, `Message` | PROTOCOL.md §2 |
-| Feature | One capability flag in `caps.feats` | wire `feature_*`; Rust `Feature` | PROTOCOL.md §3 |
+| Feature | One capability flag in `caps.feats` (0-8) or `caps.feats_more` (9 and up) | wire `feature_*`; Rust `Feature` | PROTOCOL.md §3 |
 | Firmware update (OTA) | The daemon writes a signed image to the spare app slot | wire `fw_begin`, `fw_chunk`, `fw_ack`; C `ota.c`; Rust `ota.rs`; `agentlink ota` | FIRMWARE.md §9 |
 | Focus (Open on PC) | Bring the session's terminal to the front | wire `cmd_op_focus`, `action_focus`; C `LINK_OP_FOCUS`, `AG_FOCUS` | DESIGN.md §10 |
 | Focus driver | Daemon code per terminal or OS that focuses, scrolls and types | Rust `agentlinkd/src/focus/` (kitty, tmux, macOS Terminal, Windows Terminal) | DESIGN.md §10 |

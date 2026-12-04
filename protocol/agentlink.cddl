@@ -9,7 +9,7 @@
 ;   caps keys      0-31 base, 32-63 extensions
 ; Today's extension types (16-28) and ops (12-16, 20, 21) predate the ranges and keep their numbers.
 ; An extension owns its message types and bodies; base maps carry its hook points (a welcome bool, a
-; cmd op, a $socket for a cmd argument). Its flag in caps.feats says a device supports it.
+; cmd op, a $socket for a cmd argument). Its flag (caps.feats or feats_more) says a device has it.
 ; Compatibility rests on the sender (docs/conventions/protocol.md §6): the device's decoder drops a message
 ; with a key, enum value or type it does not know, so a sender never sends what the peer's minor does not
 ; know. Other decoders (the daemon's, Atlas) skip unknown keys and types.
@@ -96,10 +96,12 @@ caps = {
   5 => bool,             ; mic
   6 => bool,             ; batt
   7 => uint,             ; max_msg (bytes)
-  8 => [0*16 uint],      ; feats  the `feature` flags the device supports. An open list: a receiver ignores a
-                         ;        value it does not know, so a new flag needs no new decoder (issue 20261204-ff51)
-  ? 9 => ext_minors      ; ext    per extension, the minor of its own CDDL the device speaks; absent = each
+  8 => [0*12 0..8],      ; feats  the `feature` flags 0-8 the device supports, and only those, forever:
+                         ;        a daemon before 0.25 decodes this list as a closed enum of 0-8
+  ? 9 => ext_minors,     ; ext    per extension, the minor of its own CDDL the device speaks; absent = each
                          ;        extension at the protocol minor (issue 20261204-ff51)
+  ? 10 => [0*16 uint]    ; feats_more  the flags 9 and up. An open list: a receiver ignores a value it does
+                         ;        not know. A receiver takes feats and feats_more as one set (PROTO-13b)
 }
 ; caps.ext: extension namespace (an ext/*.cddl file name, e.g. "voice") to its own minor.
 ext_minors = { 0*8 tstr => uint }
@@ -115,8 +117,8 @@ input_kind_btn = 1
 input_kind_rotary = 2
 input_kind_imu = 3
 
-; Feature flags, the values of caps.feats. Base flags 0-31 and extension flags 32-63 for new ones; a
-; flag names the extension (ext/*.cddl) or base group it claims.
+; Feature flags, the values of caps.feats (0-8) and caps.feats_more (9 and up). Base flags 0-31 and
+; extension flags 32-63 for new ones; a flag names the extension (ext/*.cddl) or base group it claims.
 feature = feature_focus / feature_ack / feature_approve / feature_reply /
   feature_voice / feature_badge / feature_debug / feature_scroll / feature_keys /
   feature_ota / feature_power / feature_pointer / feature_graph / feature_usage

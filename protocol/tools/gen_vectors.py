@@ -181,8 +181,9 @@ def env(t: str, id_: int, body: dict, re_: int | None = None) -> dict:
 
 VECTORS = {
     "hello_feats_open": (
-        "Watch hello declaring every flag it supports, one flag no codec knows yet "
-        "(40, ignored) and caps.ext minors (issue 20261204-ff51)",
+        "Watch hello declaring every flag it supports: 0-8 in feats, which a daemon before 0.25 "
+        "decodes, 9 and up in feats_more with one flag no codec knows yet (40, ignored), and "
+        "caps.ext minors (issue 20261204-ff51)",
         {
             "t": "hello",
             "id": 1,
@@ -212,14 +213,9 @@ VECTORS = {
                         "scroll",
                         "voice",
                         "keys",
-                        "ota",
-                        "power",
-                        "pointer",
-                        "graph",
-                        "usage",
-                        40,
                     ],
                     "ext": {"fw": 25, "voice": 25},
+                    "feats_more": ["ota", "power", "pointer", "graph", "usage", 40],
                 },
             },
         },
@@ -238,8 +234,9 @@ VECTORS = {
                     5: True,
                     6: True,
                     7: 4096,
-                    8: [0, 1, 2, 3, 6, 7, 4, 8, 9, 10, 11, 12, 13, 40],
+                    8: [0, 1, 2, 3, 6, 7, 4, 8],
                     9: {"fw": 25, "voice": 25},
+                    10: [9, 10, 11, 12, 13, 40],
                 },
             },
         ),

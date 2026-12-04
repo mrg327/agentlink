@@ -36,7 +36,7 @@ summary: 'The wire protocol: envelope, messages, versions, AEAD'
     `127.0.0.1:7878`.
 - **Base and extensions** (split stage 2, [SPLIT.md](SPLIT.md) §3.3): `protocol/agentlink.cddl` is the base
   every device speaks; `protocol/ext/*.cddl` hold the optional groups (`voice`, `keys`, `usage`, `fw`,
-  `power`, `graph`, `pointer`, `debug`). A device claims an extension with its flag in `caps.feats` and
+  `power`, `graph`, `pointer`, `debug`). A device claims an extension with its flag in `caps.feats` or `caps.feats_more` and
   builds its codec from the base plus what it claims ([protocol/README.md](../../protocol/README.md)).
 
 ## 2. Envelope
@@ -103,8 +103,9 @@ hello = {
     nbtn?: uint,
     haptic: bool, spk: bool, mic: bool, batt: bool,
     max_msg: uint,
-    feats: [* uint],               ; feature flags: base groups and claimed extensions (open list)
-    ? ext: { * tstr => uint }      ; key 9: an extension's own minor, by namespace
+    feats: [* 0..8],               ; feature flags 0-8 only: a daemon before 0.25 reads them as a closed enum
+    ? ext: { * tstr => uint },     ; key 9: an extension's own minor, by namespace
+    ? feats_more: [* uint]         ; key 10: flags 9 and up (open list); a receiver unions it with feats
   },
   ? batt: uint                     ; percent
 }

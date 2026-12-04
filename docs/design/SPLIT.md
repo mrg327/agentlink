@@ -164,7 +164,8 @@ The protocol stays one schema owned by core (D2), with room for devices to diffe
   keys. Today's types keep their numbers; the ranges apply to new ones.
 - **Capabilities gate every optional group**: `hello.caps.feats` becomes an open list of unsigned
   integers (so adding a flag no longer needs a regenerated decoder on older devices), with new flags
-  `feature_ota`, `feature_power`, `feature_pointer`, `feature_graph`, `feature_usage`. The daemon sends
+  `feature_ota`, `feature_power`, `feature_pointer`, `feature_graph`, `feature_usage` (as built they
+  travel in `caps.feats_more`, §3.9). The daemon sends
   a group only when `minor >= X && feats.contains(F)`, for every group, not only voice, keys, debug and
   scroll as today. An optional `caps.ext: {namespace: minor}` lets an extension version on its own.
 - **Files**: `protocol/agentlink.cddl` (base), `protocol/ext/*.cddl` (extensions), `protocol/transport/`
@@ -301,10 +302,16 @@ Done, and where it differs from the plan above:
   turn into `minor >= X && feats.contains(F)` are listed in issue 20261204-ff51's log.
 - **Not done here**: board constants and the OTA fixtures stay where they are; the transport pages
   in `protocol/transport/` mark the StopWatch's constants as its own instead. They move in stage 3.
-- **Compatibility note.** An old daemon (before this change) decodes `feats` as a closed enum and
-  refuses a `hello` with flags 9-13, so a watch with this firmware needs this daemon or newer (the
-  daemon pushes firmware, so it is normally the newer of the two). Old firmware with the new daemon
-  works unchanged.
+- **Compatibility note.** A daemon before this change decodes `caps.feats` (key 8) as a closed enum
+  of 0-8 and refuses a `hello` with any other value in it, but skips map keys it does not know. One
+  watch links to several machines, which can run different daemon versions, so a watch updated by one
+  machine must still link to the others. So `feats` keeps flags 0-8 forever, and flags 9 and up
+  (`feature_ota` … `feature_usage`, and every later one) travel in the new optional open list
+  `caps.feats_more` (key 10); `caps.ext` (key 9) is new too and is skipped the same way. A new
+  daemon takes the two keys as one set (PROTO-13b). Proved by `agentlink-proto`
+  `tests/old_daemon.rs`, which decodes the new `hello` vector with a copy of the 0.24 `Caps`, and by
+  the validator (`feats` is `[0*12 0..8]`). Old firmware with the new daemon works unchanged. The
+  device never decodes a `hello`, so the firmware's zcbor decoder is not involved in this direction.
 
 ## 4. Checks
 

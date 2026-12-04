@@ -51,10 +51,17 @@ checkout of core, and needs nothing else. Semantics live in
 
 `hello.caps` tells the daemon what to send:
 
-- `feats` (key 8) is an **open list of feature flags** (`feature` in `agentlink.cddl`): the base
-  groups a device supports (`focus`, `ack`, `approve`, `reply`, `scroll`, `badge`) and one flag per
-  extension it claims: `voice`, `keys`, `ota` (extension `fw`), `power`, `pointer`, `graph`, `usage`,
-  `debug`. A receiver ignores a flag it does not know, so a new flag needs no new decoder anywhere.
+- The **feature flags** (`feature` in `agentlink.cddl`) are the base groups a device supports
+  (`focus`, `ack`, `approve`, `reply`, `scroll`, `badge`) and one flag per extension it claims:
+  `voice`, `keys`, `ota` (extension `fw`), `power`, `pointer`, `graph`, `usage`, `debug`. They travel
+  in two keys (PROTO-13b):
+  - `feats` (key 8) holds flags 0-8 and nothing else. A daemon before 0.25 decodes it as a closed
+    enum, and a device may link to several machines running different daemons.
+  - `feats_more` (key 10, optional) holds flags 9 and up (`ota`, `power`, `pointer`, `graph`,
+    `usage` and every later one). It is an open list: a receiver ignores a flag it does not know, so
+    a new flag needs no new decoder anywhere.
+
+  A receiver takes the two keys as one set.
 - `ext` (key 9, optional) maps an extension's namespace to the minor of that extension the device
   speaks, for an extension that versions on its own; absent means each one at the protocol minor.
 - `proto` is `[major, minor]`; the majors must match. The daemon sends an extension's messages only to

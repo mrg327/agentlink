@@ -128,16 +128,24 @@ follow mechanically from it.
   | Message types | 1-31 | 32-63 | 64-95 |
   | `cmd` ops | 0-31 | 32-63 | 64-95 |
   | `caps` keys | 0-31 | 32-63 | |
-  | Feature flags (`caps.feats`) | 0-31 | 32-63 | |
+  | Feature flags (`caps.feats`, `caps.feats_more`) | 0-31 | 32-63 | |
 
   Numbers in use before the ranges keep them (PROTO-12): extension types 16-28, extension ops 12-16,
   20 and 21, flags 0-13. Take the next free number in the right range. `review`
 - **PROTO-13a. Every optional group is an extension with a flag.** An extension owns its message
   types and bodies in `ext/<ns>.cddl` (added with `envelope /= msg_…`); the base carries only its hook
   points (a `welcome` bool, a `cmd` op, a `$socket` for a `cmd` argument), so `agentlink.cddl` validates
-  alone. A device claims it with a `feature_<ns>` flag in `caps.feats`, an open list of uints that every
-  decoder reads without rejecting an unknown value; `caps.ext` may give the extension its own minor.
-  `checked: validate_vectors.py` (base vectors against the base alone), `review` for the rest
+  alone. A device claims it with a `feature_<ns>` flag (PROTO-13b); `caps.ext` may give the
+  extension its own minor. `checked: validate_vectors.py` (base vectors against the base alone),
+  `review` for the rest
+- **PROTO-13b. Flags 0-8 go in `caps.feats` (key 8), flags 9 and up in `caps.feats_more` (key 10).**
+  A daemon before 0.25 decodes `feats` as a closed enum of 0-8 and skips map keys it does not know,
+  so it still reads a new device's `hello`; one watch links to several machines, which can run
+  different daemon versions. `feats` never takes a flag above 8. `feats_more` is an open list of
+  uints: a decoder keeps or ignores a value it does not know and never rejects it. A receiver takes
+  the two keys as one set (Rust `Caps::feats`). `checked: validate_vectors.py` (`feats` is
+  `[0*12 0..8]`), `agentlink-proto` `tests/old_daemon.rs` (a 0.24 decoder reads the new `hello`),
+  `conformance.py` (`hello` step)
 - **PROTO-14. An open-ended enum keeps a catch-all value**: `agent_other = 15`,
   `device_class_other = 15`. New values go below it. A new enum puts its "none" or "unknown" value at
   0 when it has one (`pr_state_none = 0`). Protobuf's `_UNSPECIFIED = 0` is not adopted for existing

@@ -43,41 +43,180 @@ body!(DeviceInfo {
     #[serde(serialize_with = "hex_ser")]
     uid: [u8; 8],
 });
-body!(Caps {
-    #[n(0)] #[serde(skip_serializing_if = "Option::is_none")] disp: Option<DisplayCaps>,
-    #[n(1)] input: Vec<InputKind>,
-    #[n(2)] #[serde(skip_serializing_if = "Option::is_none")] nbtn: Option<u64>,
-    #[n(3)] haptic: bool,
-    #[n(4)] spk: bool,
-    #[n(5)] mic: bool,
-    #[n(6)] batt: bool,
-    #[n(7)] max_msg: u64,
-    #[n(8)] feats: Feats,
+/// `hello.caps`.
+///
+/// Its flags are one set, [`Caps::feats`], carried in two keys (PROTO-13b): 0-8 in `feats` (key 8),
+/// which a daemon before 0.25 decodes as a closed enum of 0-8, and 9 and up in `feats_more` (key
+/// 10), which that daemon skips. So a new device still links to an old daemon.
+#[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the wire's caps map: four device bools"
+)]
+pub struct Caps {
+    /// The display, if any.
+    pub disp: Option<DisplayCaps>,
+    /// The input kinds.
+    pub input: Vec<InputKind>,
+    /// Number of buttons.
+    pub nbtn: Option<u64>,
+    /// Has a haptic motor.
+    pub haptic: bool,
+    /// Has a speaker.
+    pub spk: bool,
+    /// Has a microphone.
+    pub mic: bool,
+    /// Has a battery.
+    pub batt: bool,
+    /// Largest message the device takes, in bytes.
+    pub max_msg: u64,
+    /// `feats` and `feats_more` together.
+    pub feats: Feats,
     /// Per extension namespace (`protocol/ext/<ns>.cddl`), the minor the device speaks.
-    #[n(9)] #[serde(skip_serializing_if = "Option::is_none")] ext: Option<std::collections::BTreeMap<String, u64>>,
-});
+    pub ext: Option<std::collections::BTreeMap<String, u64>>,
+}
 
-/// `caps.feats`, an open list of feature flags (issue 20261204-ff51).
+/// `caps` as it is on the wire, with the flags in their two keys.
+#[derive(Debug, Clone, PartialEq, Serialize, Encode, Decode)]
+#[cbor(map)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the wire's caps map: four device bools"
+)]
+struct CapsWire {
+    #[n(0)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disp: Option<DisplayCaps>,
+    #[n(1)]
+    input: Vec<InputKind>,
+    #[n(2)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nbtn: Option<u64>,
+    #[n(3)]
+    haptic: bool,
+    #[n(4)]
+    spk: bool,
+    #[n(5)]
+    mic: bool,
+    #[n(6)]
+    batt: bool,
+    #[n(7)]
+    max_msg: u64,
+    #[n(8)]
+    feats: FeatList,
+    #[n(9)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ext: Option<std::collections::BTreeMap<String, u64>>,
+    #[n(10)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    feats_more: Option<FeatList>,
+}
+
+impl From<&Caps> for CapsWire {
+    fn from(c: &Caps) -> Self {
+        CapsWire {
+            disp: c.disp.clone(),
+            input: c.input.clone(),
+            nbtn: c.nbtn,
+            haptic: c.haptic,
+            spk: c.spk,
+            mic: c.mic,
+            batt: c.batt,
+            max_msg: c.max_msg,
+            feats: FeatList(c.feats.wire.clone()),
+            ext: c.ext.clone(),
+            feats_more: c.feats.more.clone().map(FeatList),
+        }
+    }
+}
+
+impl From<CapsWire> for Caps {
+    fn from(w: CapsWire) -> Self {
+        Caps {
+            disp: w.disp,
+            input: w.input,
+            nbtn: w.nbtn,
+            haptic: w.haptic,
+            spk: w.spk,
+            mic: w.mic,
+            batt: w.batt,
+            max_msg: w.max_msg,
+            feats: Feats::from_wire(w.feats.0, w.feats_more.map(|l| l.0)),
+            ext: w.ext,
+        }
+    }
+}
+
+impl Serialize for Caps {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        CapsWire::from(self).serialize(serializer)
+    }
+}
+
+impl<C> Encode<C> for Caps {
+    fn encode<W: minicbor::encode::Write>(
+        &self,
+        e: &mut minicbor::Encoder<W>,
+        ctx: &mut C,
+    ) -> Result<(), minicbor::encode::Error<W::Error>> {
+        CapsWire::from(self).encode(e, ctx)
+    }
+}
+
+impl<'b, C> Decode<'b, C> for Caps {
+    fn decode(d: &mut minicbor::Decoder<'b>, ctx: &mut C) -> Result<Self, minicbor::decode::Error> {
+        CapsWire::decode(d, ctx).map(Caps::from)
+    }
+}
+
+/// The last flag `caps.feats` (key 8) carries; later flags go in `caps.feats_more` (key 10).
+pub const FEATS_LAST: u64 = 8;
+
+/// The device's feature flags, `caps.feats` and `caps.feats_more` as one set (issue
+/// 20261204-ff51).
 ///
 /// It reads as the [`Feature`]s this crate knows (`feats.contains(&Feature::Voice)`); a flag it
-/// does not know is kept, in order, so the hello re-encodes unchanged, and is otherwise ignored.
+/// does not know is kept, in order and in its key, so the hello re-encodes unchanged, and is
+/// otherwise ignored.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Feats {
     known: Vec<Feature>,
     wire: Vec<u64>,
+    more: Option<Vec<u64>>,
 }
 
 impl Feats {
-    /// The flags as they are on the wire, known or not.
+    fn from_wire(wire: Vec<u64>, more: Option<Vec<u64>>) -> Self {
+        let mut known = Vec::new();
+        for &n in wire.iter().chain(more.iter().flatten()) {
+            if let Ok(f) = Feature::try_from(n) {
+                if !known.contains(&f) {
+                    known.push(f);
+                }
+            }
+        }
+        Feats { known, wire, more }
+    }
+
+    /// The flags as they are on the wire in `feats` (key 8).
     pub fn wire(&self) -> &[u64] {
         &self.wire
+    }
+
+    /// The flags as they are on the wire in `feats_more` (key 10), when it is sent.
+    pub fn wire_more(&self) -> Option<&[u64]> {
+        self.more.as_deref()
     }
 }
 
 impl From<Vec<Feature>> for Feats {
+    /// Flags 0-8 go in `feats`, later ones in `feats_more` (sent only when there are any).
     fn from(known: Vec<Feature>) -> Self {
-        let wire = known.iter().map(|f| u64::from(*f)).collect();
-        Feats { known, wire }
+        let (wire, more): (Vec<u64>, Vec<u64>) = known
+            .iter()
+            .map(|f| u64::from(*f))
+            .partition(|&n| n <= FEATS_LAST);
+        Feats::from_wire(wire, (!more.is_empty()).then_some(more))
     }
 }
 
@@ -88,11 +227,15 @@ impl std::ops::Deref for Feats {
     }
 }
 
-impl Serialize for Feats {
+/// One key's flags: an open list of uints, named in JSON where the flag is known.
+#[derive(Debug, Clone, PartialEq)]
+struct FeatList(Vec<u64>);
+
+impl Serialize for FeatList {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
-        let mut seq = serializer.serialize_seq(Some(self.wire.len()))?;
-        for &n in &self.wire {
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for &n in &self.0 {
             match Feature::try_from(n) {
                 Ok(f) => seq.serialize_element(&f)?,
                 Err(n) => seq.serialize_element(&n)?,
@@ -102,31 +245,25 @@ impl Serialize for Feats {
     }
 }
 
-impl<C> Encode<C> for Feats {
+impl<C> Encode<C> for FeatList {
     fn encode<W: minicbor::encode::Write>(
         &self,
         e: &mut minicbor::Encoder<W>,
         _: &mut C,
     ) -> Result<(), minicbor::encode::Error<W::Error>> {
-        e.array(self.wire.len() as u64)?;
-        for &n in &self.wire {
+        e.array(self.0.len() as u64)?;
+        for &n in &self.0 {
             e.u64(n)?;
         }
         Ok(())
     }
 }
 
-impl<'b, C> Decode<'b, C> for Feats {
+impl<'b, C> Decode<'b, C> for FeatList {
     fn decode(d: &mut minicbor::Decoder<'b>, _: &mut C) -> Result<Self, minicbor::decode::Error> {
-        let mut out = Feats::default();
-        for n in d.array_iter::<u64>()? {
-            let n = n?;
-            out.wire.push(n);
-            if let Ok(f) = Feature::try_from(n) {
-                out.known.push(f);
-            }
-        }
-        Ok(out)
+        d.array_iter::<u64>()?
+            .collect::<Result<_, _>>()
+            .map(FeatList)
     }
 }
 body!(DisplayCaps {

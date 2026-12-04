@@ -97,6 +97,11 @@ struct caps_ext_minors_m {
 	struct ext_minors caps_ext_minors_m;
 };
 
+struct caps_uint_l_r {
+	uint32_t caps_uint_l_uint[16];
+	size_t caps_uint_l_uint_count;
+};
+
 struct caps {
 	struct display_caps_m display_caps_m;
 	bool display_caps_m_present;
@@ -109,10 +114,12 @@ struct caps {
 	bool caps_uint5bool;
 	bool caps_uint6bool;
 	uint32_t caps_uint7uint;
-	uint32_t caps_uint_l_uint[16];
-	size_t caps_uint_l_uint_count;
+	uint32_t caps_uint0_l_uint0[12];
+	size_t caps_uint0_l_uint0_count;
 	struct caps_ext_minors_m caps_ext_minors_m;
 	bool caps_ext_minors_m_present;
+	struct caps_uint_l_r caps_uint_l;
+	bool caps_uint_l_present;
 };
 
 struct hello_uint3uint {
