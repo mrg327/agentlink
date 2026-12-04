@@ -25,6 +25,12 @@
 //! terminal, Open on PC, daemon down) prints nothing and exits 0, which Claude Code documents as "no
 //! decision": its normal prompt appears. Silence never approves. Format: https://code.claude.com/docs/en/hooks (PermissionRequest
 //! `hookSpecificOutput.decision.behavior`, and `updatedInput` with the answers to a question).
+//!
+//! Copilot's `permissionRequest` blocks the same way. It fires before every tool call, allowed or not,
+//! so the daemon holds only what it expects to prompt in a session with no terminal (the Copilot
+//! desktop app) and answers `none` at once otherwise. A device answer is printed as Copilot's
+//! `{"behavior": "allow"|"deny"}`; no answer prints nothing, and Copilot goes on with its own rules
+//! and prompt. Format: <https://docs.github.com/en/copilot/reference/hooks-configuration>.
 
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Read};
@@ -86,10 +92,45 @@ fn branch_of(cwd: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Which Claude Code hooks wait for a decision: the permission prompt (a question's included). The
-/// question's `PreToolUse` no longer waits: one wait per question.
-fn blocks_for_watch(agent: &str, event: &str) -> bool {
-    agent == "claude" && event.eq_ignore_ascii_case("permissionrequest")
+/// Which hooks wait for a decision: Claude Code's permission prompt (a question's included; the
+/// question's `PreToolUse` no longer waits: one wait per question), Copilot's `permissionRequest`
+/// and Copilot's `preToolUse` for `ask_user` (the daemon holds it only with no terminal to type into).
+fn blocks_for_watch(agent: &str, event: &str, payload: &Value) -> bool {
+    match agent {
+        "claude" => event.eq_ignore_ascii_case("permissionrequest"),
+        "copilot" => {
+            event.eq_ignore_ascii_case("permissionrequest")
+                || (event == "preToolUse" && payload["toolName"].as_str() == Some("ask_user"))
+        }
+        _ => false,
+    }
+}
+
+/// Copilot's output for the daemon's reply. `permissionRequest`: `{"behavior": "allow"}` or a deny
+/// with a message. `preToolUse` (`ask_user`): the watch's answers as a deny whose reason carries
+/// them, Copilot's hook has no field for a tool result (LAST-MESSAGE.md §3.4). `None` (print nothing:
+/// Copilot's own rules and prompt decide) for anything else; a standing rule is never passed on.
+fn copilot_output(event: &str, reply: &Value) -> Option<Value> {
+    if event == "preToolUse" {
+        let answers = match (&reply["answers"], reply["answer"].as_str()) {
+            (Value::Object(a), _) if !a.is_empty() => Value::Object(a.clone()),
+            (_, Some(t)) if !t.trim().is_empty() => json!({"answer": t.trim()}),
+            _ => return None,
+        };
+        let reason = format!(
+            "The user answered this question on their watch, so it was not shown. \
+             Their answers, keyed by question: {answers}. Treat them as the ask_user \
+             result and continue; do not ask again."
+        );
+        return Some(json!({"permissionDecision": "deny", "permissionDecisionReason": reason}));
+    }
+    match reply["decision"].as_str()? {
+        "allow" if reply.get("permissions").is_none() && reply.get("answers").is_none() => {
+            Some(json!({"behavior": "allow"}))
+        }
+        "deny" => Some(json!({"behavior": "deny", "message": "Denied from the watch"})),
+        _ => None,
+    }
 }
 
 /// The wait for an older daemon, and whether the user pinned it with `AGENTLINK_WAIT_MS`.
@@ -499,7 +540,7 @@ fn build_line(agent: &str, event: &str, stdin: &str, remote: bool) -> (String, S
             payload["last_assistant_message"] = json!(text);
         }
     }
-    let (wait, pinned) = if blocks_for_watch(agent, event) {
+    let (wait, pinned) = if blocks_for_watch(agent, event, &payload) {
         wait_ms()
     } else {
         (0, false)
@@ -917,6 +958,7 @@ fn main() {
 
     // The worker reads stdin and talks to the socket, so neither can hold the agent past the
     // deadline. It first reports what kind of hook this is, then the daemon's reply.
+    let copilot = agent == "copilot";
     let (kind_tx, kind_rx) = mpsc::channel();
     let (reply_tx, reply_rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -937,10 +979,13 @@ fn main() {
         DEADLINE
     };
     if let Ok(Some(reply)) = reply_rx.recv_timeout(budget) {
-        if let Some(out) = serde_json::from_str::<Value>(&reply)
-            .ok()
-            .and_then(|r| hook_output(&event, &payload, &r))
-        {
+        if let Some(out) = serde_json::from_str::<Value>(&reply).ok().and_then(|r| {
+            if copilot {
+                copilot_output(&event, &r)
+            } else {
+                hook_output(&event, &payload, &r)
+            }
+        }) {
             println!("{out}");
         }
     }
@@ -1276,16 +1321,79 @@ mod tests {
     }
 
     #[test]
-    fn only_claude_permission_hooks_block() {
+    fn copilot_output_is_behavior_only() {
+        assert_eq!(
+            copilot_output("permissionRequest", &json!({"decision": "allow"})),
+            Some(json!({"behavior": "allow"}))
+        );
+        assert_eq!(
+            copilot_output("permissionRequest", &json!({"decision": "deny"})).unwrap()["behavior"],
+            "deny"
+        );
+        for r in [
+            json!({"decision": "none"}),
+            json!({}),
+            json!({"decision": "maybe"}),
+            // a standing rule or answers have nowhere to go: no decision, never a bare allow
+            json!({"decision": "allow", "permissions": [{"type": "addRules"}]}),
+            json!({"decision": "allow", "answers": {"q": "a"}}),
+        ] {
+            assert!(copilot_output("permissionRequest", &r).is_none(), "{r}");
+        }
+    }
+
+    #[test]
+    fn copilot_ask_user_answers_ride_a_deny_reason() {
+        let out = copilot_output(
+            "preToolUse",
+            &json!({"decision": "allow", "answers": {"Which color?": "Blue"}}),
+        )
+        .unwrap();
+        assert_eq!(out["permissionDecision"], "deny");
+        let reason = out["permissionDecisionReason"].as_str().unwrap();
+        assert!(reason.contains(r#"{"Which color?":"Blue"}"#), "{reason}");
+        assert!(reason.contains("ask_user"), "{reason}");
+        let out = copilot_output(
+            "preToolUse",
+            &json!({"decision": "allow", "answer": " the blue one "}),
+        )
+        .unwrap();
+        assert!(out["permissionDecisionReason"]
+            .as_str()
+            .unwrap()
+            .contains(r#"{"answer":"the blue one"}"#));
+        // no answer: print nothing, the app asks
+        for r in [
+            json!({"decision": "none"}),
+            json!({"decision": "allow"}),
+            json!({"decision": "deny"}),
+            json!({"decision": "allow", "answers": {}}),
+            json!({"decision": "allow", "answer": "  "}),
+        ] {
+            assert!(copilot_output("preToolUse", &r).is_none(), "{r}");
+        }
+    }
+
+    #[test]
+    fn permission_hooks_block() {
         let ask = json!({"tool_name": "AskUserQuestion"});
         let bash = json!({"tool_name": "Bash"});
-        assert!(blocks_for_watch("claude", "PermissionRequest"));
+        assert!(blocks_for_watch("claude", "PermissionRequest", &ask));
         assert!(
-            !blocks_for_watch("claude", "PreToolUse"),
+            !blocks_for_watch("claude", "PreToolUse", &ask),
             "a question waits on its PermissionRequest only"
         );
-        assert!(!blocks_for_watch("claude", "Notification"));
-        assert!(!blocks_for_watch("copilot", "permissionRequest"));
+        assert!(!blocks_for_watch("claude", "Notification", &ask));
+        let c_ask = json!({"toolName": "ask_user"});
+        let c_bash = json!({"toolName": "bash"});
+        assert!(blocks_for_watch("copilot", "permissionRequest", &c_bash));
+        assert!(
+            blocks_for_watch("copilot", "preToolUse", &c_ask),
+            "the daemon decides whether to hold a question"
+        );
+        assert!(!blocks_for_watch("copilot", "preToolUse", &c_bash));
+        assert!(!blocks_for_watch("copilot", "postToolUse", &c_ask));
+        assert!(!blocks_for_watch("copilot", "notification", &c_ask));
         let (_, _, _, wait) = build_line("claude", "PreToolUse", &ask.to_string(), false);
         assert_eq!(wait, 0);
         let (line, event, _, wait) =

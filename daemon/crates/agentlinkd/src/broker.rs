@@ -16,7 +16,7 @@ use agentlink_proto::{
     ResultErr, RuleScope,
 };
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -651,6 +651,37 @@ pub fn request_of(
     payload: &Value,
     ttl: Duration,
 ) -> Option<Request> {
+    if agent == "copilot" {
+        // held only for a session with no terminal (copilot_desktop.rs); Approve / Deny, no standing
+        // rule: Copilot's hook has no field for one
+        if event == crate::window::COPILOT_PRE_TOOL {
+            return match payload["toolName"].as_str() {
+                Some("ask_user") => copilot_question_request(sid, key, &payload["toolArgs"], ttl),
+                _ => None,
+            };
+        }
+        if event != crate::window::COPILOT_PERMISSION {
+            return None;
+        }
+        let tool = payload["toolName"].as_str().map(str::to_owned);
+        let input = crate::copilot_desktop::tool_input(payload);
+        let (title, text) = describe_copilot_tool(tool.as_deref().unwrap_or("tool"), &input);
+        return Some(Request {
+            sid,
+            key,
+            tool,
+            kind: AttKind::Approval,
+            title: Some(title),
+            text,
+            opts: Vec::new(),
+            ttl,
+            focus_only: false,
+            dictate: false,
+            notice: false,
+            standing: None,
+            questions: Vec::new(),
+        });
+    }
     if agent != "claude" {
         return None;
     }
@@ -795,6 +826,88 @@ fn question_request(
     })
 }
 
+/// Copilot's `ask_user` (`toolArgs`: `message` + `requestedSchema`) held for a session with no
+/// terminal: its answers go back in the `preToolUse` deny reason (agentlink-hook). Answered on the
+/// watch: one to four fields with one to four choices each (keyed by field title, else key; a lone
+/// field by the message), or a lone free-text field (dictated). Anything else is `None`: the app asks.
+fn copilot_question_request(
+    sid: u64,
+    key: String,
+    tool_args: &Value,
+    ttl: Duration,
+) -> Option<Request> {
+    let parsed;
+    let args = match tool_args.as_str() {
+        Some(s) => {
+            parsed = serde_json::from_str::<Value>(s).ok()?;
+            &parsed
+        }
+        None => tool_args,
+    };
+    let message = args["message"].as_str().map_or("", str::trim);
+    let props = args["requestedSchema"]["properties"]
+        .as_object()
+        .filter(|p| (1..=4).contains(&p.len()))?;
+    let name = |k: &str, f: &Value| {
+        f["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .unwrap_or(k)
+            .to_owned()
+    };
+    if props.len() == 1 {
+        let (k, f) = props.iter().next()?;
+        if crate::prompt::field_labels(f).is_empty() && crate::prompt::is_text_field(f) {
+            return Some(Request {
+                sid,
+                key,
+                tool: Some("ask_user".into()),
+                kind: AttKind::Question,
+                title: Some(name(k, f)),
+                text: (!message.is_empty()).then(|| message.to_owned()),
+                opts: Vec::new(),
+                ttl,
+                focus_only: false,
+                dictate: true,
+                notice: false,
+                standing: None,
+                questions: Vec::new(),
+            });
+        }
+    }
+    let questions: Vec<Value> = props
+        .iter()
+        .map(|(k, f)| {
+            let n = name(k, f);
+            let question = if props.len() == 1 && !message.is_empty() {
+                message.to_owned()
+            } else {
+                n.clone()
+            };
+            let options: Vec<Value> = crate::prompt::field_labels(f)
+                .into_iter()
+                .map(|l| json!({"label": l}))
+                .collect();
+            json!({"header": n, "question": question, "options": options})
+        })
+        .collect();
+    let mut req = question_request(
+        sid,
+        key,
+        Some("ask_user".into()),
+        &json!({"questions": questions}),
+        ttl,
+    )?;
+    if req.notice {
+        return None;
+    }
+    if req.questions.len() > 1 && !message.is_empty() {
+        req.text = Some(message.to_owned());
+    }
+    Some(req)
+}
+
 /// `{question: answer}` for a request's one question.
 fn answer_of(q: &Question, answer: String) -> Map<String, Value> {
     Map::from_iter([(q.question.clone(), Value::String(answer))])
@@ -855,6 +968,20 @@ fn describe_tool(tool: &str, input: &Value) -> (String, Option<String>) {
                 .filter(|m| !m.is_empty())
                 .map(|_| input.to_string()),
         ),
+    }
+}
+
+/// Card title and text for a Copilot tool (its tool names are lower-case: `bash`, `edit`, `view`, ..).
+fn describe_copilot_tool(tool: &str, input: &Value) -> (String, Option<String>) {
+    let s = |k: &str| input[k].as_str().map(str::to_owned);
+    match tool {
+        "bash" | "powershell" | "shell" => ("Run shell command".into(), s("command")),
+        "edit" | "create" | "write" | "str_replace_editor" | "apply_patch" => {
+            ("Edit file".into(), s("path").or_else(|| s("file_path")))
+        }
+        "view" | "read" => ("Read file".into(), s("path").or_else(|| s("file_path"))),
+        "web_fetch" | "fetch" => ("Fetch URL".into(), s("url")),
+        t => describe_tool(t, input),
     }
 }
 
@@ -1508,6 +1635,79 @@ mod tests {
             ttl,
         )
         .unwrap()
+    }
+
+    fn copilot_ask(args: &Value) -> Option<Request> {
+        request_of(
+            4,
+            "copilot:s".into(),
+            "copilot",
+            "preToolUse",
+            &json!({"toolName": "ask_user", "toolArgs": args}),
+            Duration::from_secs(5),
+        )
+    }
+
+    #[tokio::test]
+    async fn copilot_ask_user_is_answered_on_the_watch() {
+        let (b, _rx) = broker();
+        // one field with choices: picked, keyed by the message
+        let color = json!({"message": "Which color?", "requestedSchema": {"properties": {
+            "color": {"type": "string", "title": "Color", "enum": ["Red", "Green", "Blue"]}}}});
+        let req = copilot_ask(&color).unwrap();
+        assert_eq!(req.title.as_deref(), Some("Color"));
+        assert_eq!(req.opts.len(), 3);
+        assert!(!req.focus_only);
+        let (rid, wait) = b.open(req);
+        b.answer(rid, Decision::Reply(2)).unwrap();
+        let out = wait.await.unwrap();
+        assert_eq!(out.decision, "allow");
+        assert_eq!(out.answers.unwrap()["Which color?"], "Blue");
+        // the arguments may arrive as a JSON string
+        assert!(copilot_ask(&Value::String(color.to_string())).is_some());
+        // several fields: each keyed by its title (else its key), the message as the card's text
+        let form = json!({"message": "Setup", "requestedSchema": {"properties": {
+            "lang": {"type": "string", "title": "Language", "enum": ["Rust", "Go"]},
+            "ok": {"type": "boolean"}}}});
+        let req = copilot_ask(&form).unwrap();
+        assert_eq!(req.questions.len(), 2);
+        assert_eq!(req.text.as_deref(), Some("Setup"));
+        let (rid, wait) = b.open(req);
+        let none = [None, None];
+        b.answer_questions(rid, &[0b10, 0b01], &none).unwrap();
+        let answers = wait.await.unwrap().answers.unwrap();
+        assert_eq!(answers["Language"], "Go");
+        assert_eq!(answers["ok"], "Yes");
+        // a lone free-text field: dictated
+        let name = json!({"message": "Project name?", "requestedSchema": {"properties": {
+            "name": {"type": "string"}}}});
+        let req = copilot_ask(&name).unwrap();
+        assert!(req.dictate && req.questions.is_empty());
+        let (rid, wait) = b.open(req);
+        b.answer_text(rid, "atlas".into()).unwrap();
+        assert_eq!(wait.await.unwrap().answer.as_deref(), Some("atlas"));
+        // what the watch cannot answer is left to the app
+        for args in [
+            json!({"message": "x"}),
+            json!({"message": "x", "requestedSchema": {"properties": {
+                "a": {"type": "string", "enum": ["1", "2"]}, "b": {"type": "string"}}}}),
+            json!({"message": "x", "requestedSchema": {"properties": {
+                "a": {"type": "array", "items": {"enum": ["1", "2"]}}}}}),
+            json!({"message": "x", "requestedSchema": {"properties": {
+                "a": {"type": "string", "enum": ["1", "2", "3", "4", "5"]}}}}),
+        ] {
+            assert!(copilot_ask(&args).is_none(), "{args}");
+        }
+        let other = json!({"toolName": "bash", "toolArgs": {"command": "ls"}});
+        assert!(request_of(
+            4,
+            "copilot:s".into(),
+            "copilot",
+            "preToolUse",
+            &other,
+            Duration::from_secs(5)
+        )
+        .is_none());
     }
 
     #[test]

@@ -103,8 +103,8 @@ case $- in
       # a prompt hook added after ours (kitty adds its own once the rc files ran) would run after
       # the arm and take it: move ours back to the end for the next prompt, and leave this one to
       # PS0
-      if [ ${#PROMPT_COMMAND[@]} -gt 1 ]; then
-        if [ "${PROMPT_COMMAND[-1]}" != _agentlink_arm ]; then
+      if [ "$_agentlink_pc_array" = 1 ] && [ ${#PROMPT_COMMAND[@]} -gt 1 ]; then
+        if [ "${PROMPT_COMMAND[${#PROMPT_COMMAND[@]}-1]}" != _agentlink_arm ]; then
           local _agentlink_e
           local -a _agentlink_pc=()
           # `+=(…)` on our string makes it element 0, `…;_agentlink_arm` included
@@ -134,8 +134,14 @@ case $- in
     unset _agentlink_t
     trap '_agentlink_debug' DEBUG
     trap '_agentlink_exit' EXIT
+    # bash 5.1+ runs every element of an array PROMPT_COMMAND; older bash (macOS ships 3.2) runs
+    # element 0 only, so there ours stay in that one string
+    _agentlink_pc_array=0
+    if ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1))); then
+      _agentlink_pc_array=1
+    fi
     # ours bracket the user's: first sees the command's status, last arms the next DEBUG
-    if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then
+    if [ "$_agentlink_pc_array" = 1 ] && [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then
       PROMPT_COMMAND=(_agentlink_prompt "${PROMPT_COMMAND[@]}" _agentlink_arm)
     else
       PROMPT_COMMAND="_agentlink_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND};_agentlink_arm"
@@ -409,12 +415,30 @@ mod tests {
             !log.contains("-- builtin declare"),
             "{name}: late hook reported: {l:?}"
         );
+        // without PS0 (bash before 4.4, macOS's 3.2) the line right after the hook may go unreported
+        let ps0 = bash_has_ps0();
         for w in ["start -- echo one", "start -- echo two", "start -- true"] {
+            if w == "start -- echo one" && !ps0 {
+                continue;
+            }
             assert!(l.iter().any(|x| x == w), "{name}: missing '{w}' in {l:?}");
         }
         let count = |p: &str| l.iter().filter(|x| x.starts_with(p)).count();
         // the hook line, three lines and the final `exit` start; all but `exit` end
-        assert_eq!((count("start"), count("end")), (5, 4), "{name}: {l:?}");
+        if ps0 {
+            assert_eq!((count("start"), count("end")), (5, 4), "{name}: {l:?}");
+        }
+    }
+
+    /// Whether `bash` is 4.4 or later, so it expands PS0.
+    fn bash_has_ps0() -> bool {
+        Command::new("bash")
+            .args([
+                "-c",
+                "((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4)))",
+            ])
+            .status()
+            .is_ok_and(|s| s.success())
     }
 
     #[test]

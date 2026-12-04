@@ -14,8 +14,9 @@
 //! Any other event from the same session, except a notification, settles what was pending
 //! there ("first answer wins": the terminal got there first).
 //!
-//! Copilot's hooks cannot answer, so its prompts are opened as cards by `prompt`, which
-//! types a device answer into the terminal.
+//! In a terminal, Copilot's prompts are opened as cards by `prompt`, which types a device answer into
+//! the terminal. A Copilot session with no terminal (the desktop app) is answered through its blocking
+//! `permissionRequest` hook instead, held only for the calls `copilot_desktop` expects to prompt.
 //!
 //! The same line protocol is spoken on the remote sockets (see `remote`), after an auth line.
 
@@ -205,13 +206,85 @@ where
         }
         let key = session_key(&v, &via);
         registry.graph_line(&v, &via);
-        if let Some(ev) = to_session_event(&v, &via) {
+        let copilot = v["agent"].as_str() == Some("copilot");
+        let lower = event.to_ascii_lowercase();
+        // Copilot's permissionRequest fires for every tool call: held or let through at once
+        let verdict = match &key {
+            Some(key) if copilot && lower == "permissionrequest" => {
+                let verdict = crate::copilot_desktop::global().request(
+                    key,
+                    &v["payload"],
+                    !v["tty"].is_null(),
+                    broker.devices(),
+                );
+                trace.record(
+                    src,
+                    Dir::Internal,
+                    "copilot_permission",
+                    None,
+                    None,
+                    json!({"verdict": format!("{verdict:?}")}),
+                    None,
+                );
+                Some(verdict)
+            }
+            Some(key) if copilot => {
+                if let Some(lesson) =
+                    crate::copilot_desktop::global().on_line(key, &lower, &v["payload"])
+                {
+                    trace.record(
+                        src,
+                        Dir::Internal,
+                        "copilot_lesson",
+                        None,
+                        None,
+                        json!({"lesson": format!("{lesson:?}")}),
+                        None,
+                    );
+                }
+                None
+            }
+            _ => None,
+        };
+        let held = verdict == Some(crate::copilot_desktop::Verdict::Hold);
+        let ev = if held {
+            let mut v = v.clone();
+            v["held"] = json!(true);
+            to_session_event(&v, &via)
+        } else {
+            to_session_event(&v, &via)
+        };
+        if let Some(ev) = ev {
             registry.apply(ev);
+        }
+        if let Some(crate::copilot_desktop::Verdict::Pass(_)) = verdict {
+            if v["await"]["wait_ms"].as_u64().is_some() {
+                let reply = format!(
+                    "{}\n",
+                    serde_json::to_string(&Outcome::NONE).unwrap_or_default()
+                );
+                let _ = w.write_all(reply.as_bytes()).await;
+            }
+            continue;
         }
         if event.eq_ignore_ascii_case("subagentstop") {
             continue; // a sub-agent ended: only the graph cares, the parent's cards stay
         }
-        let Some(wait) = v["await"]["wait_ms"].as_u64() else {
+        // Copilot's ask_user waits on its preToolUse: held for the watch only with no terminal to
+        // type the answer into (LAST-MESSAGE.md §3.4); otherwise released at once and typed as before
+        let ask_user = copilot
+            && lower == "pretooluse"
+            && v["payload"]["toolName"].as_str() == Some("ask_user");
+        let mut wait = v["await"]["wait_ms"].as_u64();
+        if ask_user && wait.is_some() && !(v["tty"].is_null() && broker.devices() > 0) {
+            let reply = format!(
+                "{}\n",
+                serde_json::to_string(&Outcome::NONE).unwrap_or_default()
+            );
+            let _ = w.write_all(reply.as_bytes()).await;
+            wait = None;
+        }
+        let Some(wait) = wait else {
             // The terminal moved on: whatever this session had pending was answered there.
             // A notification is not a move: it may be the very prompt the card is about.
             if let Some(key) = &key {
@@ -248,12 +321,17 @@ where
                 trace,
             },
             &v,
-            key,
+            key.clone(),
             Duration::from_millis(wait),
             &via,
             &mut w,
         )
         .await;
+        if held && outcome.decision == "none" {
+            if let Some(key) = &key {
+                crate::copilot_desktop::global().released(key, &v["payload"]);
+            }
+        }
         let reply = format!("{}\n", serde_json::to_string(&outcome).unwrap_or_default());
         let _ = w.write_all(reply.as_bytes()).await;
     }
@@ -679,6 +757,10 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
             }
         }
         "erroroccurred" | "stopfailure" => p.state = Some(SessState::Error),
+        // Copilot's fires before every tool call: it needs the user only when the watch holds it
+        "permissionrequest" if agent_name == "copilot" && v["held"].as_bool() != Some(true) => {
+            return None
+        }
         "permissionrequest" => {
             p.state = Some(SessState::Input);
             // the permission to show a question (AskUserQuestion) means the question is on screen
@@ -931,6 +1013,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_held_copilot_permission_is_answered_from_the_watch() {
+        let rig = rig();
+        let _dev = rig.broker.link();
+        let v = json!({"agent": "copilot", "event": "permissionRequest", "cwd": "/nonexistent/p",
+            "tty": null, "held": true,
+            "payload": {"sessionId": "c1", "cwd": "/nonexistent/p", "toolName": "bash",
+                        "toolInput": {"command": "ls /tmp"}, "permissionSuggestions": []},
+            "await": {"wait_ms": 30_000, "window": true, "pinned": true}});
+        rig.registry
+            .apply(to_session_event(&v, &Via::Local).expect("held: Input"));
+        let key = session_key(&v, &Via::Local);
+        let (mut w, _r) = tokio::io::duplex(4096);
+        let broker = Arc::clone(&rig.broker);
+        let answer = tokio::spawn(async move {
+            loop {
+                if let Some(a) = broker.pending().pop() {
+                    assert_eq!(a.title.as_deref(), Some("Run shell command"));
+                    assert_eq!(a.text.as_deref(), Some("ls /tmp"));
+                    return broker.answer(a.rid, Decision::Approve).map(|o| o.decision);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        let out = run(&rig, &v, key, &mut w).await;
+        assert_eq!(out.decision, "allow");
+        assert!(out.permissions.is_none(), "Copilot gets no standing rule");
+        assert_eq!(answer.await.unwrap(), Ok("allow"));
+    }
+
+    #[tokio::test]
     async fn an_answer_inside_the_window_is_the_decision() {
         let rig = rig();
         let _dev = rig.broker.link();
@@ -1135,7 +1247,10 @@ mod tests {
         }
         let idle = sub("notification", json!({"notification_type":"agent_idle"}));
         assert!(to_session_event(&idle, &Via::Local).is_none());
-        let perm = sub("permissionRequest", json!({"toolName":"bash"}));
+        // Copilot's permissionRequest fires for every call: it is Input only when the watch holds it
+        let mut perm = sub("permissionRequest", json!({"toolName":"bash"}));
+        assert!(to_session_event(&perm, &Via::Local).is_none());
+        perm["held"] = json!(true);
         assert_eq!(patch_of(perm).state, Some(SessState::Input));
         // a parent (no parentAgentId, or one naming itself) keeps its own key
         let own = json!({"agent":"copilot","event":"agentStop",

@@ -30,11 +30,18 @@ pub const NO_DEVICE: Duration = Duration::from_secs(10);
 pub const HOOK_MARGIN: Duration = Duration::from_secs(3);
 /// Claude Code's default timeout for a command hook without its own `timeout` (hooks reference).
 pub const CLAUDE_HOOK_DEFAULT: Duration = Duration::from_secs(600);
+/// Copilot's default `timeoutSec` for a command hook without one (hooks reference).
+pub const COPILOT_HOOK_DEFAULT: Duration = Duration::from_secs(30);
+/// Copilot's hook event that may block (camelCase; Claude Code's is `PermissionRequest`).
+pub const COPILOT_PERMISSION: &str = "permissionRequest";
+/// Copilot's hook event that holds an `ask_user` question for the watch (a session with no terminal).
+pub const COPILOT_PRE_TOOL: &str = "preToolUse";
 
 /// What the daemon knows about a request when it decides the window.
 #[derive(Debug, Clone, Default)]
 pub struct Ask<'a> {
-    /// Claude Code hook event (`PermissionRequest`, `PreToolUse`).
+    /// Hook event: Claude Code's (`PermissionRequest`, `PreToolUse`) or Copilot's (`permissionRequest`,
+    /// `preToolUse`).
     pub event: &'a str,
     /// The agent's working directory (`payload.cwd`), for its project settings.
     pub cwd: Option<&'a str>,
@@ -53,6 +60,8 @@ pub fn answer_window(ask: &Ask) -> Duration {
     let configured = ask.pinned.or_else(configured);
     let hook_timeout = if ask.remote {
         None
+    } else if ask.event == COPILOT_PERMISSION || ask.event == COPILOT_PRE_TOOL {
+        copilot_hook_timeout(&copilot_files(ask.cwd), ask.event)
     } else {
         hook_timeout(&settings_files(ask.cwd), ask.event)
     };
@@ -121,6 +130,56 @@ fn settings_files(cwd: Option<&str>) -> Vec<PathBuf> {
         v.push(d.join("settings.local.json"));
     }
     v
+}
+
+/// Copilot's hook files that can hold hooks for a session in `cwd`: the user's
+/// (`$COPILOT_HOME/hooks`, else `~/.copilot/hooks`) and the repository's (`.github/hooks`).
+fn copilot_files(cwd: Option<&str>) -> Vec<PathBuf> {
+    let user_dir = std::env::var_os("COPILOT_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".copilot")))
+        .map(|d| d.join("hooks"));
+    let repo_dir = cwd
+        .filter(|c| !c.is_empty())
+        .map(|c| Path::new(c).join(".github/hooks"));
+    user_dir
+        .into_iter()
+        .chain(repo_dir)
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect()
+}
+
+/// The shortest Copilot `timeoutSec` of an `agentlink-hook` entry for `event` in `files` (Copilot's
+/// default 30 s for an entry without one); `None` when none names it.
+pub fn copilot_hook_timeout(files: &[PathBuf], event: &str) -> Option<Duration> {
+    files
+        .iter()
+        .filter_map(|f| std::fs::read(f).ok())
+        .filter_map(|b| serde_json::from_slice::<Value>(&b).ok())
+        .filter_map(|v| {
+            v["hooks"][event]
+                .as_array()?
+                .iter()
+                .filter(|h| {
+                    ["exec", "bash", "command"]
+                        .iter()
+                        .any(|k| h[k].as_str().is_some_and(|c| c.contains("agentlink-hook")))
+                })
+                .map(|h| {
+                    h["timeoutSec"]
+                        .as_f64()
+                        .filter(|t| t.is_finite() && *t > 0.0)
+                        .map_or(COPILOT_HOOK_DEFAULT, |t| {
+                            Duration::from_millis((t * 1000.0) as u64)
+                        })
+                })
+                .min()
+        })
+        .min()
 }
 
 /// The shortest Claude Code `timeout` of an `agentlink-hook` entry for `event` in `files`
@@ -226,6 +285,36 @@ mod tests {
         assert_eq!(parse_secs(Some("-1")), None);
         assert_eq!(parse_secs(Some("soon")), None);
         assert_eq!(parse_secs(None), None);
+    }
+
+    #[test]
+    fn the_copilot_hook_timeout_is_its_timeout_sec() {
+        let dir = std::env::temp_dir().join(format!("agentlink-cwindow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let user = dir.join("agentlink.json");
+        std::fs::write(
+            &user,
+            json!({"version": 1, "hooks": {
+                "permissionRequest": [
+                    {"type": "command", "exec": "other-tool", "timeoutSec": 1},
+                    {"type": "command", "exec": "/Users/me/.cargo/bin/agentlink-hook",
+                     "args": ["copilot", "permissionRequest"], "timeoutSec": 330}],
+                "notification": [{"type": "command", "bash": "agentlink-hook copilot notification"}]}})
+            .to_string(),
+        )
+        .unwrap();
+        let files = [user.clone()];
+        assert_eq!(
+            copilot_hook_timeout(&files, COPILOT_PERMISSION),
+            Some(S(330))
+        );
+        assert_eq!(
+            copilot_hook_timeout(&files, "notification"),
+            Some(COPILOT_HOOK_DEFAULT),
+            "no timeoutSec: Copilot's default"
+        );
+        assert_eq!(copilot_hook_timeout(&files, "preToolUse"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
