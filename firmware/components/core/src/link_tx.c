@@ -68,19 +68,27 @@ static void fill_caps(struct caps *c, const hal_board_info_t *bi)
     c->caps_uint5bool = bi->has_mic;
     c->caps_uint6bool = bi->has_battery;
     c->caps_uint7uint = LINK_MAX_MSG;
-    /* Only features this firmware implements: voice when there is a mic, keys when there is a touch
-     * screen, no badge yet. */
-    static const int feats[] = {feature_focus_m_c, feature_ack_m_c,   feature_approve_m_c,
-                                feature_reply_m_c, feature_debug_m_c, feature_scroll_m_c};
+    /* Only features this firmware implements (caps.feats is an open list of flags, issue
+     * 20261204-ff51): voice when there is a mic, keys and the trackpad with a touch screen, graph
+     * and usage with a display, no badge yet. Every board takes updates (ota.c) and sends power
+     * reports (power_report.c). The extensions behind the flags are compiled in (regen.sh
+     * EXTENSIONS). */
+    static const uint32_t feats[] = {AL_FEATURE_FOCUS, AL_FEATURE_ACK,   AL_FEATURE_APPROVE,
+                                     AL_FEATURE_REPLY, AL_FEATURE_DEBUG, AL_FEATURE_SCROLL,
+                                     AL_FEATURE_OTA,   AL_FEATURE_POWER};
+    uint32_t *f = c->caps_uint_l_uint;
     n = 0;
-    for (size_t i = 0; i < sizeof feats / sizeof *feats; i++)
-        c->caps_feature_m_l_feature_m[n++].feature_choice = feats[i];
-    /* dictation */
-    if (bi->has_mic) c->caps_feature_m_l_feature_m[n++].feature_choice = feature_voice_m_c;
-    if (bi->has_touch && bi->has_display)
-        c->caps_feature_m_l_feature_m[n++].feature_choice =
-            feature_keys_m_c; /* KEYS swipe keyboard */
-    c->caps_feature_m_l_feature_m_count = n;
+    for (size_t i = 0; i < sizeof feats / sizeof *feats; i++) f[n++] = feats[i];
+    if (bi->has_mic) f[n++] = AL_FEATURE_VOICE; /* dictation */
+    if (bi->has_touch && bi->has_display) {
+        f[n++] = AL_FEATURE_KEYS;    /* KEYS swipe keyboard */
+        f[n++] = AL_FEATURE_POINTER; /* the trackpad toy */
+    }
+    if (bi->has_display) {
+        f[n++] = AL_FEATURE_GRAPH;
+        f[n++] = AL_FEATURE_USAGE;
+    }
+    c->caps_uint_l_uint_count = n;
 }
 
 bool link_tx_hello(hal_link_kind_t to)

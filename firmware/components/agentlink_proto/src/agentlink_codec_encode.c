@@ -34,7 +34,9 @@ static bool encode_display_caps(zcbor_state_t *state, const struct display_caps 
 static bool encode_repeated_display_caps_m(zcbor_state_t *state, const struct display_caps_m *input);
 static bool encode_input_kind(zcbor_state_t *state, const struct input_kind_r *input);
 static bool encode_repeated_caps_uint2uint(zcbor_state_t *state, const struct caps_uint2uint *input);
-static bool encode_feature(zcbor_state_t *state, const struct feature_r *input);
+static bool encode_repeated_ext_minors_tstruint(zcbor_state_t *state, const struct ext_minors_tstruint *input);
+static bool encode_ext_minors(zcbor_state_t *state, const struct ext_minors *input);
+static bool encode_repeated_caps_ext_minors_m(zcbor_state_t *state, const struct caps_ext_minors_m *input);
 static bool encode_caps(zcbor_state_t *state, const struct caps *input);
 static bool encode_repeated_hello_uint3uint(zcbor_state_t *state, const struct hello_uint3uint *input);
 static bool encode_hello(zcbor_state_t *state, const struct hello *input);
@@ -380,21 +382,36 @@ static bool encode_repeated_caps_uint2uint(
 	return res;
 }
 
-static bool encode_feature(
-		zcbor_state_t *state, const struct feature_r *input)
+static bool encode_repeated_ext_minors_tstruint(
+		zcbor_state_t *state, const struct ext_minors_tstruint *input)
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((((*input).feature_choice == feature_focus_m_c) ? ((zcbor_uint32_put(state, (0))))
-	: (((*input).feature_choice == feature_ack_m_c) ? ((zcbor_uint32_put(state, (1))))
-	: (((*input).feature_choice == feature_approve_m_c) ? ((zcbor_uint32_put(state, (2))))
-	: (((*input).feature_choice == feature_reply_m_c) ? ((zcbor_uint32_put(state, (3))))
-	: (((*input).feature_choice == feature_voice_m_c) ? ((zcbor_uint32_put(state, (4))))
-	: (((*input).feature_choice == feature_badge_m_c) ? ((zcbor_uint32_put(state, (5))))
-	: (((*input).feature_choice == feature_debug_m_c) ? ((zcbor_uint32_put(state, (6))))
-	: (((*input).feature_choice == feature_scroll_m_c) ? ((zcbor_uint32_put(state, (7))))
-	: (((*input).feature_choice == feature_keys_m_c) ? ((zcbor_uint32_put(state, (8))))
-	: false)))))))))));
+	bool res = ((((zcbor_tstr_encode(state, (&(*input).ext_minors_tstruint_key))))
+	&& (zcbor_uint32_encode(state, (&(*input).ext_minors_tstruint)))));
+
+	log_result(state, res, __func__);
+	return res;
+}
+
+static bool encode_ext_minors(
+		zcbor_state_t *state, const struct ext_minors *input)
+{
+	zcbor_log("%s\r\n", __func__);
+
+	bool res = (((zcbor_map_start_encode(state, 8) && ((zcbor_multi_encode_minmax(0, 8, &(*input).ext_minors_tstruint_count, (zcbor_encoder_t *)encode_repeated_ext_minors_tstruint, state, (*&(*input).ext_minors_tstruint), sizeof(struct ext_minors_tstruint))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_map_end_encode(state, 8))));
+
+	log_result(state, res, __func__);
+	return res;
+}
+
+static bool encode_repeated_caps_ext_minors_m(
+		zcbor_state_t *state, const struct caps_ext_minors_m *input)
+{
+	zcbor_log("%s\r\n", __func__);
+
+	bool res = ((((zcbor_uint32_put(state, (9))))
+	&& (encode_ext_minors(state, (&(*input).caps_ext_minors_m)))));
 
 	log_result(state, res, __func__);
 	return res;
@@ -405,7 +422,7 @@ static bool encode_caps(
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((zcbor_map_start_encode(state, 9) && (((!(*input).display_caps_m_present || encode_repeated_display_caps_m(state, (&(*input).display_caps_m)))
+	bool res = (((zcbor_map_start_encode(state, 10) && (((!(*input).display_caps_m_present || encode_repeated_display_caps_m(state, (&(*input).display_caps_m)))
 	&& (((zcbor_uint32_put(state, (1))))
 	&& (zcbor_list_start_encode(state, 4) && ((zcbor_multi_encode_minmax(0, 4, &(*input).caps_input_kind_m_l_input_kind_m_count, (zcbor_encoder_t *)encode_input_kind, state, (*&(*input).caps_input_kind_m_l_input_kind_m), sizeof(struct input_kind_r))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 4)))
 	&& (!(*input).caps_uint2uint_present || encode_repeated_caps_uint2uint(state, (&(*input).caps_uint2uint)))
@@ -420,7 +437,8 @@ static bool encode_caps(
 	&& (((zcbor_uint32_put(state, (7))))
 	&& (zcbor_uint32_encode(state, (&(*input).caps_uint7uint))))
 	&& (((zcbor_uint32_put(state, (8))))
-	&& (zcbor_list_start_encode(state, 12) && ((zcbor_multi_encode_minmax(0, 12, &(*input).caps_feature_m_l_feature_m_count, (zcbor_encoder_t *)encode_feature, state, (*&(*input).caps_feature_m_l_feature_m), sizeof(struct feature_r))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 12)))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_map_end_encode(state, 9))));
+	&& (zcbor_list_start_encode(state, 16) && ((zcbor_multi_encode_minmax(0, 16, &(*input).caps_uint_l_uint_count, (zcbor_encoder_t *)zcbor_uint32_encode, state, (*&(*input).caps_uint_l_uint), sizeof(uint32_t))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 16)))
+	&& (!(*input).caps_ext_minors_m_present || encode_repeated_caps_ext_minors_m(state, (&(*input).caps_ext_minors_m)))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_map_end_encode(state, 10))));
 
 	log_result(state, res, __func__);
 	return res;

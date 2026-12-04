@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Regenerate the zcbor codec from protocol/agentlink.cddl and refresh the vendored zcbor runtime.
+# Regenerate the zcbor codec from protocol/agentlink.cddl plus the extensions this device claims
+# (protocol/ext/*.cddl, EXTENSIONS below) and refresh the vendored zcbor runtime.
 # Generated files are committed so firmware builds need neither Python nor zcbor.
 #   regen.sh           regenerate in place
 #   regen.sh --check   regenerate into a temporary copy; fail if it differs from the committed files
+# The protocol is core's (docs/design/SPLIT.md §3.3): the CDDL is read from $AGENTLINK_CORE_ROOT,
+# default the top of this git checkout, so the script works wherever the device directory sits.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-root="$(cd "$here/../../.." && pwd)"
+root="${AGENTLINK_CORE_ROOT:-$(git -C "$here" rev-parse --show-toplevel)}"
 out="$here"
 if [ "${1-}" = --check ]; then
     out="$(mktemp -d)"
@@ -14,8 +17,14 @@ if [ "${1-}" = --check ]; then
     cp -r "$here/src" "$here/include" "$out/"
 fi
 zcbor_spec=(--with 'cbor2<5.7' --from zcbor==0.9.1)
+# The extensions the StopWatch claims; it declares each one's flag in caps.feats (link_tx.c).
+EXTENSIONS="voice keys usage fw power graph pointer debug"
+cddl=(-c "$root/protocol/agentlink.cddl")
+for ns in $EXTENSIONS; do
+    cddl+=(-c "$root/protocol/ext/$ns.cddl")
+done
 
-uvx "${zcbor_spec[@]}" zcbor code -c "$root/protocol/agentlink.cddl" -t envelope -d -e \
+uvx "${zcbor_spec[@]}" zcbor code "${cddl[@]}" -t envelope -d -e \
     --output-c "$out/src/agentlink_codec.c" --output-h "$out/include/agentlink_codec.h"
 
 pkg="$(uvx "${zcbor_spec[@]}" python -c 'import zcbor,os;print(os.path.dirname(zcbor.__file__))')"

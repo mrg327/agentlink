@@ -40,8 +40,13 @@ target_compile_options(agentlink_sim PRIVATE -Wall -Wextra)
 enable_testing()
 add_executable(test_vectors ${FW}/agentlink_proto/test/test_vectors.c)
 target_link_libraries(test_vectors PRIVATE agentlink_proto)
-add_test(NAME protocol_vectors
-         COMMAND test_vectors ${CMAKE_CURRENT_SOURCE_DIR}/../protocol/vectors)
+# The base vectors plus those of every extension the codec claims (agentlink_proto/regen.sh EXTENSIONS).
+set(VECTORS ${CMAKE_CURRENT_SOURCE_DIR}/../protocol/vectors)
+set(VECTOR_DIRS ${VECTORS}/base)
+foreach(ns voice keys usage fw power graph pointer debug)
+    list(APPEND VECTOR_DIRS ${VECTORS}/ext/${ns})
+endforeach()
+add_test(NAME protocol_vectors COMMAND test_vectors ${VECTOR_DIRS})
 
 add_executable(test_gesture tests/test_gesture.c ${FW}/core/src/gesture.c)
 target_include_directories(test_gesture PRIVATE ${FW}/core/src)

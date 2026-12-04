@@ -1,0 +1,18 @@
+; agentlink extension `pointer`. Trackpad (PROTOCOL.md §6g, EXPERIMENTS.md): the device moves the daemon's pointer.
+; Claimed by feature_pointer; the daemon offers it with welcome.pointer. Hooks in the base:
+; welcome key 7, cmd_op_pointer (20) with its argument in cmd key 9 ($pointer_arg, below).
+; No message types of its own.
+; A codec for a device that claims it is generated from agentlink.cddl plus this file
+; (protocol/README.md); the vectors are in vectors/ext/pointer/.
+
+; cmd_op_pointer argument. Fields apply in order: move by (dx, dy), then click, then scroll. Absent = 0.
+$pointer_arg /= {
+  ? 0 => int,          ; dx      pointer pixels, positive = right
+  ? 1 => int,          ; dy      pointer pixels, positive = down
+  ? 2 => pointer_btn,  ; btn     press and release this button once at the pointer
+  ? 3 => uint,         ; n       its click count: 1 = a click, 2 = the second click of a double click; default 1
+  ? 4 => int          ; wheel   scroll notches, positive = down (towards newer content)
+}
+pointer_btn = pointer_left / pointer_right
+pointer_left = 0
+pointer_right = 1

@@ -20,7 +20,7 @@
 <script type="module">
 import { createWatch } from '../js/watch-runtime.js';
 const hex = (h) => Uint8Array.from(h.match(/../g), (b) => parseInt(b, 16));
-const vec = async (n) => hex((await (await fetch(`../../protocol/vectors/${n}.json`)).json()).cbor_hex);
+const vec = async (n) => hex((await (await fetch(`../../protocol/vectors/base/${n}.json`)).json()).cbor_hex);
 const log = (s) => { const el = document.getElementById('log'); el.textContent = (s + '\n' + el.textContent).slice(0, 4000); };
 const events = [];
 const bus = { emit: (t, d) => { events.push([t, d]); if (t !== 'watch:tx') log(`${t} ${JSON.stringify(d)}`); } };

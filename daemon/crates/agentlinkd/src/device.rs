@@ -1929,7 +1929,7 @@ mod tests {
 
     fn hello_with_minor(fw: &str, minor: u64) -> Vec<u8> {
         let p = format!(
-            "{}/../../../protocol/vectors/hello_sim.json",
+            "{}/../../../protocol/vectors/base/hello_sim.json",
             env!("CARGO_MANIFEST_DIR")
         );
         let v: Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();

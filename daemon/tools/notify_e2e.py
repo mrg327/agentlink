@@ -50,7 +50,7 @@ env = dict(
 for k in list(env):
     if k.startswith("KITTY") or k in ("TMUX", "TMUX_PANE", "AGENTLINK_REMOTE", "AGENTLINK_NOTIFY"):
         del env[k]
-with open(f"{REPO}/protocol/vectors/hello_sim.json") as f:
+with open(f"{REPO}/protocol/vectors/base/hello_sim.json") as f:
     hello_vec = bytes.fromhex(json.load(f)["cbor_hex"])
 Msg = dict[int, Any]
 

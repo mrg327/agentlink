@@ -6,6 +6,7 @@
 atlas/vendor/
 atlas/data/facts.json
 atlas/css/tokens.generated.css
+atlas/js/proto/names.generated.js
 protocol/vectors/
 firmware/components/core/src/fonts/
 firmware/managed_components/

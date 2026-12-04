@@ -9,6 +9,7 @@ Repo-wide entry points, run from the repository root.
 | `hooks/` | Git hooks: `commit-msg` checks the message ([changes.md](../docs/conventions/changes.md) §5); install once with `git config core.hooksPath scripts/hooks` |
 | `issue` | The shared work log: `new`, `list`, `show`, `claim`, `log`, `close`, `reopen`, `env` ([issues/README.md](../issues/README.md)) |
 | `atlas` | Serve The Atlas: `scripts/atlas [port] [--open]` (default port 8700) |
+| `device-root` | The device root, where the device's `firmware/`, `simulator/` and `bench/` live (`.` today, `devices/stopwatch` after split stage 3, [SPLIT.md](../docs/design/SPLIT.md) §3.4); `AGENTLINK_DEVICE_ROOT` overrides it. Read by `check`, `atlas/tools/extract.py`, `design/mote/gen.py` and `protocol/tools/gen_names.py` |
 | `fetch_docs.py` | Re-download the vendor docs under `docs/`: `uv run scripts/fetch_docs.py` |
 
 ## Test

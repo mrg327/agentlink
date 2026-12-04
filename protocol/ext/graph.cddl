@@ -1,0 +1,27 @@
+; agentlink extension `graph`. Agent graph (PROTOCOL.md §6h, GRAPH.md): a session's tool calls as nodes.
+; Claimed by feature_graph. Hook in the base: cmd_op_graph (21), whose answer is `graph`.
+; A codec for a device that claims it is generated from agentlink.cddl plus this file
+; (protocol/README.md); the vectors are in vectors/ext/graph/.
+
+envelope /= msg_graph
+
+msg_graph                = { 0 => mt_graph, hdr, 3 => graph }
+
+mt_graph = 28
+
+; The agent graph of session `sid` (proto 0.22, GRAPH.md), the answer to cmd_op_graph: the current turn's tool
+; calls, oldest first, at most the newest 64. Each node is one uint (bits, low first):
+;   0-3 kind   0 other, 1 read, 2 edit, 3 shell, 4 search, 5 web, 6 agent, 7 ask, 8 plan, 9 git, 10 test, 11 mcp
+;   4-5 state  0 running, 1 ok, 2 failed (failed, denied or rejected)
+;   6-8 lane   0 = the session's own agent; 1-7 = a sub-agent's lane
+;   9   fork   the first node of its lane's sub-agent (drawn branching off lane 0)
+;   10  merge  the last node of its lane's sub-agent: it stopped after this call (drawn joining lane 0)
+; No agent content: sent under every privacy level.
+graph = {
+  0 => uint,              ; sid
+  1 => [0*64 node: uint], ; nodes
+  ? 2 => [0*8 la: uint],   ; la     per lane, the sub-agent's kind: 0 unknown / own, 1 explore, 2 task,
+                          ;        3 general-purpose, 4 code-review, 5 research, 6 plan, 7 other
+  ? 3 => uint,            ; drop   older calls of this turn not in `nodes`
+  ? 4 => uint             ; gen    changes whenever the graph does (a device may skip an unchanged one)
+}

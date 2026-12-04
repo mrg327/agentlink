@@ -28,7 +28,7 @@ The tree is split by component, not by language.
 | `firmware/` | ESP-IDF project: `components/{core,agentlink_hal,agentlink_proto}`, `main/`, `boards/<name>/`, `tools/` | C, C++ (boards) |
 | `simulator/` | The same `core` on SDL2: host HAL, script runner, `tests/`, `scripts/` | C |
 | `daemon/` | Rust workspace (`crates/*`), `integrations/` (agent extensions), `tools/` (end-to-end tests) | Rust, TS, Python |
-| `protocol/` | `agentlink.cddl` (normative), `vectors/`, `fixtures/`, `tools/`, `conformance/` | CDDL, Python |
+| `protocol/` | The public contract: `agentlink.cddl` (the base), `ext/*.cddl` (extensions), `transport/`, `vectors/{base,ext/<ns>}/`, `fixtures/`, `tools/`, `conformance/` | CDDL, Python |
 | `examples/` | Starting points for a third-party device: `device-ws/` (reference device over WebSocket) | Python |
 | `index.html`, `atlas/` | The Atlas: page, JS, extracted facts, `wasm/` (core built for the browser) | JS, Python, C |
 | `bench/` | Task scripts the bench plays on the real watch | text |
@@ -217,9 +217,10 @@ code follows today; the include script makes them visible.
 
 | Files | Generator (input) | Check today |
 |---|---|---|
-| `firmware/components/agentlink_proto/src/agentlink_codec_{encode,decode}.c`, `include/agentlink_codec_{encode,decode,types}.h` | `agentlink_proto/regen.sh` (zcbor 0.9.1, `protocol/agentlink.cddl`) | none; `planned: phase 2` |
+| `firmware/components/agentlink_proto/src/agentlink_codec_{encode,decode}.c`, `include/agentlink_codec_{encode,decode,types}.h` | `agentlink_proto/regen.sh` (zcbor 0.9.1, `protocol/agentlink.cddl` plus the `ext/*.cddl` the device claims) | `checked: scripts/check protocol` (`regen.sh --check`) |
+| `firmware/components/agentlink_proto/include/agentlink_names.h`, `daemon/crates/agentlink-proto/src/{enums,messages}.rs`, `atlas/js/proto/names.generated.js`, the `MT` region of `protocol/tools/gen_vectors.py` | `python3 protocol/tools/gen_names.py` (the CDDL, PROTO-27) | `checked: scripts/check protocol` (`--check`) |
 | `agentlink_proto/{src,include}/zcbor_*` (vendored) | copied by `regen.sh`, then `patches/*.patch` | none |
-| `protocol/vectors/*.json` | `uv run protocol/tools/gen_vectors.py` | `checked: protocol.yml` (regen + `git diff --exit-code`) |
+| `protocol/vectors/**/*.json` | `uv run protocol/tools/gen_vectors.py` | `checked: protocol.yml` (regen + `git diff --exit-code`) |
 | `protocol/fixtures/ota/{base,new}.bin`, `python.patch` | `uv run protocol/fixtures/ota/gen.py` | none |
 | `protocol/fixtures/ota/rust.patch` | the `agentlink-delta` test | `checked: cargo test` (compares) |
 | `atlas/data/facts.json`, `atlas/css/tokens.generated.css` | `python3 atlas/tools/extract.py` (firmware, protocol, daemon sources) | `checked: atlas.yml` (`--check`) |
@@ -230,7 +231,7 @@ code follows today; the include script makes them visible.
 | `daemon/Cargo.lock`, `firmware/tools/fonts/package-lock.json` | cargo, npm | tool-maintained |
 
 Hand-kept mirrors, not generated, that must move together: `ui_icons.h` with the code points in
-`gen.mjs`; the `agentlink-proto` crate with `agentlink.cddl` (held together by the vectors).
+`gen.mjs`; the `agentlink-proto` crate's bodies (`body.rs`) with the CDDL (held together by the vectors).
 
 ## Directory READMEs
 

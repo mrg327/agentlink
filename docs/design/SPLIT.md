@@ -276,6 +276,36 @@ The device API (`agentlink-core`'s public items) is versioned with the crate: br
 bump, and the protocol keeps its own minor (PROTO-20) so devices built against an older core keep
 working.
 
+### 3.9 As built: stage 0 tooling and stage 2's contract (issues 20261204-737a, 20261204-ff51)
+
+Done, and where it differs from the plan above:
+
+- **Device root.** `scripts/device-root` holds the setting (`.` today), `AGENTLINK_DEVICE_ROOT`
+  overrides it. `extract.py`, `gen.py`, `gen_names.py` and `scripts/check` (protocol, sim, firmware
+  steps) read it; stage 3 changes that one line. `regen.sh` lives in the device and needs the *core*
+  root instead: `AGENTLINK_CORE_ROOT`, default the git top level.
+- **PROTO-27 generator** (`protocol/tools/gen_names.py`): writes Rust `enums.rs` and `messages.rs`,
+  JS `names.generated.js`, the C `agentlink_names.h` (`AL_*`, under the device root) and the Python
+  `MT` region of `gen_vectors.py`. The owner's later requirement (devices outside this repository)
+  added an outside mode: `--cddl` (base, then claimed extensions), `--out-dir`, `--lang c py js
+  rust`. The core's short C enums (`SESS_*`, PROTO-8) are not yet replaced by the header.
+- **Extensions** are `voice`, `keys`, `usage`, `fw`, `power`, `graph`, `pointer` and `debug`. Hook
+  points stay in the base so it validates alone: the `welcome` bools, the existing ops (dictate,
+  `kb_*`, pointer, graph) and `cmd` key 9 as the socket `$pointer_arg`, which `ext/pointer.cddl`
+  fills. zcbor 0.9.1 handles `envelope /=` and sockets in both its validator and its generator, and the
+  generated C names did not change.
+- **Vectors** that use a base message to exercise an extension's hook (`welcome_voice`, `cmd_kb_*`,
+  `cmd_pointer_*`, …) live with that extension (`VECTOR_NS` in `gen_vectors.py`).
+- **Not done here** (deliberately, another agent is refactoring `agentlinkd`): the minor bump and the
+  per-group gates. The daemon still gates on the minor alone and ignores the new flags; the gates to
+  turn into `minor >= X && feats.contains(F)` are listed in issue 20261204-ff51's log.
+- **Not done here**: board constants and the OTA fixtures stay where they are; the transport pages
+  in `protocol/transport/` mark the StopWatch's constants as its own instead. They move in stage 3.
+- **Compatibility note.** An old daemon (before this change) decodes `feats` as a closed enum and
+  refuses a `hello` with flags 9-13, so a watch with this firmware needs this daemon or newer (the
+  daemon pushes firmware, so it is normally the newer of the two). Old firmware with the new daemon
+  works unchanged.
+
 ## 4. Checks
 
 | Size | Test | Command |
