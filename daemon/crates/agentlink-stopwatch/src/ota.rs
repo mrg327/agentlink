@@ -325,6 +325,12 @@ impl Ota {
         }
     }
 
+    /// Whether any device can be updated (tests).
+    #[cfg(test)]
+    pub(crate) fn has_devices(&self) -> bool {
+        !self.inner.lock().unwrap().devs.is_empty()
+    }
+
     fn link_of(&self, key: &str) -> Option<u64> {
         self.inner.lock().unwrap().devs.get(key).map(|d| d.link_id)
     }

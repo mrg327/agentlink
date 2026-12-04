@@ -47,7 +47,7 @@ PING, PONG = 13, 14
 # The protocol version this device speaks: [major, minor]. The daemon sends a key or a message
 # only to a device whose minor knows it. This device decodes leniently (unknown keys and types
 # are skipped), so it can claim the daemon's current minor and still declare no extensions.
-PROTO = [0, 25]
+PROTO = [0, 26]
 
 # Command ops (`cmd_op_*`) and the actions an attention may offer (`action_*`).
 OP_APPROVE, OP_DENY, OP_REPLY = 3, 4, 5

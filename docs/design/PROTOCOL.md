@@ -38,6 +38,9 @@ summary: 'The wire protocol: envelope, messages, versions, AEAD'
   every device speaks; `protocol/ext/*.cddl` hold the optional groups (`voice`, `keys`, `usage`, `fw`,
   `power`, `graph`, `pointer`, `debug`). A device claims an extension with its flag in `caps.feats` or `caps.feats_more` and
   builds its codec from the base plus what it claims ([protocol/README.md](../../protocol/README.md)).
+  From proto 0.26 the daemon serves an optional group only to a device that claims its flag (voice,
+  keys, usage, ota, power, graph, pointer, debug, and `scroll` for `cmd scroll`); a device below 0.26
+  gets every group its minor knows, as before (`CAPS_MINOR`).
 
 ## 2. Envelope
 
@@ -92,7 +95,7 @@ device                                 daemon
 
 ```cddl
 hello = {
-  proto: [uint, uint],             ; [major, minor] = [0, 25]
+  proto: [uint, uint],             ; [major, minor] = [0, 26]
   dev: { class: tstr,              ; "watch" | "desk" | "pad" | "sim" | ...
          board: tstr,              ; "m5stopwatch"
          fw: tstr,                 ; semver

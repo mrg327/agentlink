@@ -65,7 +65,7 @@ pub mod text;
 mod transport;
 
 pub use module::{
-    Admit, Ctl, Device, DeviceModule, Host, LinkInfo, LinkTx, PreHello, Stream, ToLink,
+    Admit, Ctl, Device, DeviceModule, Host, LinkInfo, LinkTx, PreHello, Stream, ToLink, CAPS_MINOR,
 };
 pub use transport::{Link, Transport};
 

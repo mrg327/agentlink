@@ -1,4 +1,4 @@
-; agentlink protocol 0.25, the base. Normative together with the extensions in ext/*.cddl
+; agentlink protocol 0.26, the base. Normative together with the extensions in ext/*.cddl
 ; (protocol/README.md): a codec is generated from this file plus the extensions its device claims.
 ; The version is [major, minor] in hello and welcome; its history is the comment above
 ; hello_major_l_minor in firmware/components/core/src/link_tx.c.
@@ -67,7 +67,7 @@ empty = {}
 
 ; ───────────────────────── handshake ─────────────────────────
 hello = {
-  0 => [major: uint, minor: uint],   ; proto  [0, 24] today; the daemon gates on the peer's minor
+  0 => [major: uint, minor: uint],   ; proto  [0, 26] today; the daemon gates on the peer's minor
   1 => device_info,                  ; dev
   2 => caps,                         ; caps
   ? 3 => uint                       ; batt_pct
@@ -102,6 +102,8 @@ caps = {
                          ;        extension at the protocol minor (issue 20261204-ff51)
   ? 10 => [0*16 uint]    ; feats_more  the flags 9 and up. An open list: a receiver ignores a value it does
                          ;        not know. A receiver takes feats and feats_more as one set (PROTO-13b)
+                         ; proto 0.26: the daemon serves an optional group only to a device that claims
+                         ;        its flag; below 0.26 the minor alone gates it (issue 20261204-ff51)
 }
 ; caps.ext: extension namespace (an ext/*.cddl file name, e.g. "voice") to its own minor.
 ext_minors = { 0*8 tstr => uint }

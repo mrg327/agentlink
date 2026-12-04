@@ -188,7 +188,7 @@ VECTORS = {
             "t": "hello",
             "id": 1,
             "b": {
-                "proto": [0, 25],
+                "proto": [0, 26],
                 "dev": {
                     "class": "watch",
                     "board": "m5stopwatch",
@@ -223,7 +223,7 @@ VECTORS = {
             "hello",
             1,
             {
-                0: [0, 25],
+                0: [0, 26],
                 1: {0: 0, 1: "m5stopwatch", 2: "0.9.0", 3: bytes.fromhex("0102030405060708")},
                 2: {
                     0: {0: 0, 1: 466, 2: 466, 3: True},
@@ -1547,7 +1547,7 @@ VECTORS = {
             "id": 1,
             "re": 1,
             "b": {
-                "proto": [0, 25],
+                "proto": [0, 26],
                 "host": {"id": "a1a2a3a4a5a6a7a8", "name": "dev-linux", "os": "linux"},
                 "time": {"unix": 1793995200, "tz_off": -480},
                 "cfg": {"privacy": "preview", "alert": "full", "done_buzz": "armed"},
@@ -1557,7 +1557,7 @@ VECTORS = {
             "welcome",
             1,
             {
-                0: [0, 25],
+                0: [0, 26],
                 1: {0: bytes.fromhex("a1a2a3a4a5a6a7a8"), 1: "dev-linux", 2: 2},
                 2: {0: 1793995200, 1: -480},
                 3: {0: 1, 1: 0, 5: 0},

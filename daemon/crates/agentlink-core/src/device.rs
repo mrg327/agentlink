@@ -5,7 +5,7 @@ use crate::broker::Decision;
 use crate::ctx::{CoreCtx, Modules};
 use crate::deltas::DeltaQueue;
 use crate::focus::{FocusError, FocusTarget};
-use crate::module::{Device, LinkInfo, PreHello, ToLink};
+use crate::module::{claims, Device, LinkInfo, PreHello, ToLink};
 use crate::registry::{now_unix, Route, Update};
 use crate::scroll::{Batch, Coalescer, RESULT_MIN_GAP};
 use crate::trace::{Dir, Trace};
@@ -53,6 +53,14 @@ struct Conn {
     /// The notify setting this link last gave the device (`device_cfg.done_buzz`); `None` before
     /// proto 0.25.
     done_buzz: Option<DoneBuzz>,
+}
+
+impl Conn {
+    /// An optional group: the device's minor knows it (`min`, its `<FEATURE>_MINOR`) and, from
+    /// proto 0.26 (`CAPS_MINOR`), its feature flags claim it (PROTO-20).
+    fn has(&self, min: u64, f: Feature) -> bool {
+        self.peer_minor >= min && self.hello.as_ref().is_none_or(|h| claims(h, f))
+    }
 }
 
 /// Terminal content leaves the daemon only when the device may show it (UI-V2 §4.4).
@@ -178,7 +186,9 @@ impl Conn {
     /// The plan's usage windows, to a device that can decode them (proto 0.10).
     async fn send_usage(&mut self, u: Option<Usage>) -> Result<()> {
         match u {
-            Some(u) if self.peer_minor >= GAUGES_MINOR => self.send(None, Message::Usage(u)).await,
+            Some(u) if self.has(GAUGES_MINOR, Feature::Usage) => {
+                self.send(None, Message::Usage(u)).await
+            }
             _ => Ok(()),
         }
     }
@@ -368,6 +378,15 @@ const NOTIFY_MINOR: u64 = 25;
 /// `agent_pi`; an older device's decoder rejects an agent value it does not know.
 const PI_MINOR: u64 = 23;
 
+/// The feature flag a command of an optional group needs (`Scroll` or `Pointer`).
+fn group_of(op: CmdOp) -> Feature {
+    if op == CmdOp::Pointer {
+        Feature::Pointer
+    } else {
+        Feature::Scroll
+    }
+}
+
 fn keys_offered(minor: u64, feats: &[Feature]) -> Option<bool> {
     (minor >= KEYS_MINOR && feats.contains(&Feature::Keys)).then_some(true)
 }
@@ -549,6 +568,7 @@ async fn handshake(
     }
     c.next_id = 1;
     c.peer_minor = hello.1.proto.1;
+    c.hello = Some(hello.1.clone()); // the gates below read its flags
     c.linked.get_or_insert_with(|| shared.broker.link());
     c.deltas.clear(); // the snapshot below carries them
     c.hidden.clear();
@@ -557,12 +577,13 @@ async fn handshake(
     // Subscribe before taking the snapshot so no update is lost in between.
     let (sessions, updates) = shared.registry.subscribe();
     let replies = (c.peer_minor >= REPLIES_MINOR).then(|| shared.replies.clone());
-    let voice = (c.peer_minor >= VOICE_MINOR && shared.stt.is_some()).then_some(true);
+    let voice = (c.has(VOICE_MINOR, Feature::Voice) && shared.stt.is_some()).then_some(true);
     let keys = keys_offered(c.peer_minor, &hello.1.caps.feats);
     c.dictate = voice.is_some()
         && c.peer_minor >= DICTATE_MINOR
         && hello.1.caps.feats.contains(&Feature::Voice);
-    let pointer = (c.peer_minor >= POINTER_MINOR && shared.pointer.available()).then_some(true);
+    let pointer =
+        (c.has(POINTER_MINOR, Feature::Pointer) && shared.pointer.available()).then_some(true);
     c.done_buzz = (c.peer_minor >= NOTIFY_MINOR).then(crate::notify::mode);
     let w = welcome(&shared.host, replies, voice, keys, pointer, c.done_buzz);
     c.privacy = w.cfg.privacy.unwrap_or(Privacy::Meta);
@@ -829,7 +850,8 @@ async fn handle(
     vs: &mut VoiceState,
 ) -> Result<()> {
     match env.msg {
-        Message::AudioStart(a) if shared.stt.is_some() => {
+        // a device that does not claim voice is not offered it, so its audio is dropped
+        Message::AudioStart(a) if shared.stt.is_some() && c.has(VOICE_MINOR, Feature::Voice) => {
             vs.recs.clear(); // one recording at a time per watch
             vs.recs.insert(a.aid, crate::voice::Recording::new(a.sid));
             if let Some(stt) = &shared.stt {
@@ -906,6 +928,15 @@ async fn handle(
             };
             c.send(Some(env.id), Message::Result(res)).await
         }
+        Message::Cmd(cmd)
+            if matches!(cmd.op, CmdOp::Scroll | CmdOp::Pointer) && !c.has(0, group_of(cmd.op)) =>
+        {
+            let res = fail(
+                ResultErr::Unsupported,
+                "the device does not claim this feature",
+            );
+            c.send(Some(env.id), Message::Result(res)).await
+        }
         Message::Cmd(cmd) if cmd.op == CmdOp::Scroll => {
             scroll_cmd(shared, c, sc, inflight, env.id, &cmd).await
         }
@@ -917,8 +948,11 @@ async fn handle(
         Message::Cmd(cmd) if cmd.op == CmdOp::Graph => {
             let graph = cmd.sid.and_then(|sid| shared.registry.graph(sid));
             match graph {
-                _ if c.peer_minor < GRAPH_MINOR => {
-                    let res = fail(ResultErr::Unsupported, "graph needs proto 0.22");
+                _ if !c.has(GRAPH_MINOR, Feature::Graph) => {
+                    let res = fail(
+                        ResultErr::Unsupported,
+                        "graph needs proto 0.22 and feature_graph",
+                    );
                     c.send(Some(env.id), Message::Result(res)).await
                 }
                 Some(g) => c.send(Some(env.id), Message::Graph(g)).await,
@@ -4248,5 +4282,107 @@ mod tests {
             s.sessions.iter().map(|s| s.sid).collect::<Vec<_>>(),
             vec![real]
         );
+    }
+
+    /// A hello at proto 0.`minor` that claims exactly `feats`.
+    fn hello_feats(minor: u64, feats: &[Feature]) -> Vec<u8> {
+        let mut env = Envelope::from_bytes(&hello_with_minor("1.0.0", minor)).unwrap();
+        if let Message::Hello(h) = &mut env.msg {
+            h.caps.feats = Feats::from(feats.to_vec());
+        }
+        env.to_bytes().unwrap()
+    }
+
+    /// PROTO-20 from proto 0.26 (`CAPS_MINOR`): an optional group reaches only a device that claims
+    /// its flag (the trackpad, usage, the graph, scroll); a device at 0.25 gets every group its minor
+    /// knows, whatever its flags say, as before.
+    #[tokio::test]
+    async fn from_0_26_a_group_reaches_only_a_device_that_claims_it() {
+        use crate::usage::{Rates, Window};
+        let fake = Arc::new(crate::pointer::fake::Fake::default());
+        let trace = Trace::null();
+        let registry = Arc::new(Registry::new(trace.clone()));
+        let mut ctx = CoreCtx::new(
+            Arc::clone(&registry),
+            Arc::new(Broker::new(registry)),
+            trace,
+            Arc::new(NoFocus),
+            Arc::new(FakeScroll::default()),
+        );
+        ctx.pointer = fake;
+        let shared = Arc::new(ctx);
+        let sid = add_session(&shared);
+        shared.registry.record_usage(Rates {
+            five_hour: Some(Window {
+                pct: 42.0,
+                resets_at: now_unix() + 3600,
+            }),
+            seven_day: None,
+        });
+        let unclaimed = "the device does not claim this feature";
+        let all = [
+            Feature::Pointer,
+            Feature::Usage,
+            Feature::Graph,
+            Feature::Scroll,
+        ];
+        for (minor, feats, served) in [
+            (25, &[][..], true),
+            (26, &[][..], false),
+            (26, &all[..], true),
+        ] {
+            let case = format!("minor {minor}, {} flags", feats.len());
+            let mut d = spawn_link(&shared);
+            d.to_daemon.send(hello_feats(minor, feats)).unwrap();
+            let Message::Welcome(welcome) = d.next().await.msg else {
+                panic!("welcome")
+            };
+            assert_eq!(welcome.pointer, served.then_some(true), "{case}: trackpad");
+            assert!(matches!(d.next().await.msg, Message::Snapshot(_)));
+            let graph = Cmd {
+                sid: Some(sid),
+                ..cmd(CmdOp::Graph, None, None, None)
+            };
+            d.to_daemon.send(cmd_bytes(2, graph)).unwrap();
+            let mut usage = false;
+            let answer = loop {
+                let env = d.next().await;
+                match env.msg {
+                    Message::Usage(_) => usage = true,
+                    m if env.re == Some(2) => break m,
+                    m => panic!("{case}: unexpected {m:?}"),
+                }
+            };
+            assert_eq!(usage, served, "{case}: usage");
+            assert_eq!(
+                matches!(
+                    answer,
+                    Message::Result(CmdResult {
+                        err: Some(ResultErr::Unsupported),
+                        ..
+                    })
+                ),
+                !served,
+                "{case}: graph {answer:?}"
+            );
+            for (id, op) in [(3, CmdOp::Scroll), (4, CmdOp::Pointer)] {
+                if op == CmdOp::Pointer && served {
+                    continue; // a served trackpad answers only failures
+                }
+                let command = Cmd {
+                    sid: Some(sid),
+                    ..cmd(op, None, None, None)
+                };
+                d.to_daemon.send(cmd_bytes(id, command)).unwrap();
+                let reply = loop {
+                    let env = d.next().await;
+                    if env.re == Some(id) {
+                        break env.msg;
+                    }
+                };
+                let refused = matches!(&reply, Message::Result(CmdResult { msg: Some(why), .. }) if why == unclaimed);
+                assert_eq!(refused, !served, "{case}: {op:?} {reply:?}");
+            }
+        }
     }
 }
