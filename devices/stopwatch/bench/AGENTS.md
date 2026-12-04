@@ -5,8 +5,8 @@ Task scripts the bench plays on the real watch, as a finger, to measure what the
 
 Scripts use the simulator script language ([simulator/README.md](../simulator/README.md)).
 Bench code lives in `firmware/components/core/src/bench.c`, `daemon/crates/agentlink-core/src/bench.rs`
-and `daemon/crates/agentlink/src/bench.rs`; follow [c.md](../docs/conventions/c.md) and
-[rust.md](../docs/conventions/rust.md) there.
+and `daemon/crates/agentlink-stopwatch-cli/src/bench.rs`; follow [c.md](../../../docs/conventions/c.md) and
+[rust.md](../../../docs/conventions/rust.md) there.
 
 ## Build and test
 

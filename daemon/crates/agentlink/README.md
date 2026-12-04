@@ -1,8 +1,13 @@
 # agentlink (CLI)
 
-The command-line client: `status`, `trace`, `decode`, `hooks`, `remote`, `ssh`, `ota`, `power`,
-`graph`, `bench` and more. It talks to `agentlinkd` over its IPC socket. Full command list:
-[daemon/README.md](../../README.md).
+The command-line client: `status`, `trace`, `decode`, `hooks`, `remote`, `ssh`, `graph` and more.
+It talks to `agentlinkd` over its IPC socket. Full command list: [daemon/README.md](../../README.md).
+
+A device's commands are separate binaries: `agentlink <name> ...` runs `agentlink-<name> ...` from
+next to this binary or from `PATH` when the CLI has no `<name>` of its own, as git runs `git-<name>`,
+and `agentlink --help` lists the ones it finds. The StopWatch's (`pair`, `devices`, `ota`, `power`,
+`bench`, `device`) are built by its `agentlink-stopwatch-cli` crate, so this crate carries no device
+code.
 
 ## Build and test
 
@@ -17,7 +22,8 @@ cargo run -p agentlink -- status         # from daemon/; every command accepts -
 | `status.rs`, `trace.rs` | Daemon state and the JSONL trace |
 | `hooks.rs`, `shell_init.rs` | Print and install agent hooks; embeds `daemon/integrations/pi/agentlink.ts` |
 | `remote.rs`, `remotes.rs`, `ssh.rs` | Remote sessions over SSH ([REMOTE.md](../../../docs/design/REMOTE.md)) |
-| `ota.rs`, `power.rs`, `graph.rs`, `bench.rs` | One feature each; see its design doc |
+| `external.rs` | Device commands: find and run `agentlink-<name>` |
+| `graph.rs`, `notify.rs` | One feature each; see its design doc |
 
 ## Rules that bind it
 

@@ -63,7 +63,7 @@ InsertBraces: false
 ## 2. clang-tidy on the simulator's compile database
 
 The simulator build (`-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`) covers 60 of the 61 first-party `.c`
-files; `firmware/main/main.c` needs the firmware database (§3). clang-tidy comes from the PyPI wheel
+files; `devices/stopwatch/firmware/main/main.c` needs the firmware database (§3). clang-tidy comes from the PyPI wheel
 (`uvx --from clang-tidy`, LLVM 23.1.4); pin the version.
 
 **Naming.** `readability-identifier-naming` expresses most of [c.md](c.md) §2 directly:
@@ -155,15 +155,15 @@ integer-division 2, branch-clone 2, five checks with 1 each, and 15 clang-analyz
   simulator does not build. Commands:
 
   ```sh
-  idf.py -C firmware -B firmware/build-clang -DIDF_TOOLCHAIN=clang \
-    -DSDKCONFIG=firmware/build-clang/sdkconfig reconfigure
-  run-clang-tidy -p firmware/build-clang -quiet 'firmware/(components|boards|main)/'
+  idf.py -C firmware -B devices/stopwatch/firmware/build-clang -DIDF_TOOLCHAIN=clang \
+    -DSDKCONFIG=devices/stopwatch/firmware/build-clang/sdkconfig reconfigure
+  run-clang-tidy -p devices/stopwatch/firmware/build-clang -quiet 'devices/stopwatch/firmware/(components|boards|main)/'
   ```
 
 - **Gotchas:**
   - Call esp-clang's `run-clang-tidy` directly, not `idf.py clang-check`. That tool forces its own
     `-checks`, rewrites `compile_commands.json` in place, writes an untracked `warnings.txt` into
-    `firmware/`, and exits 0 on warnings.
+    `devices/stopwatch/firmware/`, and exits 0 on warnings.
   - One m5gfx header throws with exceptions disabled. Pass `-extra-arg=-fexceptions` for
     `boards/stopwatch/display.cpp`.
 - **Plan:** the simulator route is the per-commit check. The firmware route is an opt-in
@@ -181,9 +181,9 @@ system package manager or a pinned release binary. None of the three first-party
 
 | Header | Functions | `/** */` | `/* */` | None |
 |---|---|---|---|---|
-| `firmware/components/agentlink_hal/include/hal.h` | 50 | 0 | 39 | 11 |
-| `firmware/components/core/include/core.h` | 9 | 0 | 8 | 1 |
-| `firmware/boards/stopwatch/sw_power/include/sw_power.h` | 7 | 0 | 6 | 1 |
+| `devices/stopwatch/firmware/components/agentlink_hal/include/hal.h` | 50 | 0 | 39 | 11 |
+| `devices/stopwatch/firmware/components/core/include/core.h` | 9 | 0 | 8 | 1 |
+| `devices/stopwatch/firmware/boards/stopwatch/sw_power/include/sw_power.h` | 7 | 0 | 6 | 1 |
 
 Turning the 53 plain comments into `/** @brief … */` is mechanical. The 13 functions with no comment
 need one written, and `sw_power.h` has two `//` comments. A run with `WARN_AS_ERROR` would fail until
@@ -191,8 +191,8 @@ that is done, so the coverage counts are the baseline: `/**` comments may only g
 functions only down. Candidate Doxyfile (paths from the repository root):
 
 ```text
-INPUT = firmware/components/core/include firmware/components/agentlink_hal/include \
-        firmware/boards/stopwatch/sw_power/include
+INPUT = devices/stopwatch/firmware/components/core/include devices/stopwatch/firmware/components/agentlink_hal/include \
+        devices/stopwatch/firmware/boards/stopwatch/sw_power/include
 FILE_PATTERNS = *.h
 EXCLUDE_PATTERNS = */zcbor_*.h */agentlink_codec_*.h
 OUTPUT_DIRECTORY = build/doxygen

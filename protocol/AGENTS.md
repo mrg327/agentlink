@@ -22,9 +22,9 @@ scripts/check daemon sim firmware atlas   # every consumer of the CDDL
 A new message or key follows S-NEW-03 in
 [structure.md](../docs/conventions/structure.md), in order: `agentlink.cddl` or the extension's
 `ext/<ns>.cddl`; `python3 tools/gen_names.py`; a vector in `tools/gen_vectors.py` (an extension hook
-on a base message goes in `VECTOR_NS`) and regenerated `vectors/`; `firmware/components/agentlink_proto/regen.sh`;
+on a base message goes in `VECTOR_NS`) and regenerated `vectors/`; `devices/stopwatch/firmware/components/agentlink_proto/regen.sh`;
 the `agentlink-proto` crate; `link_rx.c` / `link_tx.c` and `agentlinkd/src/device.rs`;
-`docs/design/PROTOCOL.md`; `python3 atlas/tools/extract.py`.
+`docs/design/PROTOCOL.md`; `python3 devices/stopwatch/atlas/tools/extract.py`.
 
 ## Gotchas
 

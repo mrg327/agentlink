@@ -19,15 +19,15 @@ This page lists only our deltas and choices, and how each one is checked.
 | Directory | Files | How it runs |
 |---|---|---|
 | `protocol/tools/` | `gen_vectors.py`, `validate_vectors.py` | `uv run` (PEP 723 block, `#!/usr/bin/env -S uv run --script`); CI `protocol.yml` |
-| `protocol/fixtures/ota/` | `gen.py` | `uv run` (PEP 723 block, no shebang) |
+| `devices/stopwatch/protocol/fixtures/ota/` | `gen.py` | `uv run` (PEP 723 block, no shebang) |
 | `scripts/` | `fetch_docs.py` | `uv run` (PEP 723 block) |
 | `daemon/tools/` | nine `*_e2e.py` | `uv run --with cbor2 --with websockets python …` (deps on the command line, no PEP 723 block) |
-| `atlas/tools/` | `extract.py` | `python3` (stdlib only); CI `atlas.yml` runs `--check` |
-| `firmware/tools/` | `check_dram.py`, `fonts/tabular.py` | `python` inside the ESP-IDF environment (CI `firmware.yml`) |
-| `simulator/tools/` | `ram_budget.py` | `python3` from ctest; exit 77 means skipped |
+| `devices/stopwatch/atlas/tools/` | `extract.py` | `python3` (stdlib only); CI `atlas.yml` runs `--check` |
+| `devices/stopwatch/firmware/tools/` | `check_dram.py`, `fonts/tabular.py` | `python` inside the ESP-IDF environment (CI `firmware.yml`) |
+| `devices/stopwatch/simulator/tools/` | `ram_budget.py` | `python3` from ctest; exit 77 means skipped |
 | `daemon/crates/agentlink-keys/data/` | `build_lexicon.py` | `python3`, by hand, to rebuild the lexicon |
 | `daemon/crates/agentlink-core/src/focus/` | `kitty_wheel.py` | kitty's own Python (`kitten @ kitten …`); the daemon writes it out |
-| `docs/design/glyphs/` | `mock.py` | `python3` with Pillow, by hand |
+| `devices/stopwatch/docs/design/glyphs/` | `mock.py` | `python3` with Pillow, by hand |
 
 None of them uses `argparse` yet; they read `sys.argv` directly. No Ruff or mypy config exists.
 
@@ -89,7 +89,7 @@ repository as a Python project. The `[lint]` part below is live since phase 3.
 required-version = "==0.17.6"
 line-length = 100
 target-version = "py311"
-extend-exclude = ["firmware/managed_components", "**/build", "**/node_modules", "atlas/vendor"]
+extend-exclude = ["devices/stopwatch/firmware/managed_components", "**/build", "**/node_modules", "devices/stopwatch/atlas/vendor"]
 
 [format]
 quote-style = "double"
@@ -156,10 +156,10 @@ lines in the `daemon/tools/*_e2e.py` headers when those files are next touched. 
 ```
 
 **PY-6. Bound every dependency.** Pin (`==`) or bound (`>=5.6,<5.7`) each entry so a release cannot
-change our output; `scripts/fetch_docs.py` has three unbounded ones today. checked: review.
+change our output; `devices/stopwatch/scripts/fetch_docs.py` has three unbounded ones today. checked: review.
 
 **PY-7. Host-interpreter scripts say so.** A script that must run under another program's Python
-(kitty for `kitty_wheel.py`, the ESP-IDF env for `firmware/tools/`, ctest for `ram_budget.py`) stays
+(kitty for `kitty_wheel.py`, the ESP-IDF env for `devices/stopwatch/firmware/tools/`, ctest for `ram_budget.py`) stays
 stdlib-only and names its interpreter in the module docstring. checked: review.
 
 **PY-8. `main()` and the `__main__` guard.** Top-level code only defines things. Work happens in

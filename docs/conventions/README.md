@@ -25,7 +25,7 @@ scripts/check --list       # what each area runs
 
 | Page | Covers |
 |---|---|
-| [c.md](c.md) | C in `firmware/` and `simulator/`: ESP-IDF style, naming, modules, errors, safety rules, Doxygen |
+| [c.md](c.md) | C in `devices/stopwatch/firmware/` and `devices/stopwatch/simulator/`: ESP-IDF style, naming, modules, errors, safety rules, Doxygen |
 | [rust.md](rust.md) | The `daemon/` workspace: API Guidelines, crate layering, errors, panics, lints, docs |
 | [python.md](python.md) | Python tools: Google style, Ruff, mypy, `uv run` scripts |
 | [js.md](js.md) | JavaScript: ESLint, JSDoc, `tsc --checkJs`, Prettier |
@@ -74,5 +74,5 @@ Baselines live in `scripts/check.d/baselines/`. When a change fixes findings, th
 "baseline can shrink": run the script with `--update-baseline` and commit the smaller file with the fix.
 
 Still open: Doxygen itself (not installed here; `doc_coverage.py` counts the same gap), clang-tidy for
-`firmware/main` and the C++ board files (they are not in the simulator's compile database), and a
+`devices/stopwatch/firmware/main` and the C++ board files (they are not in the simulator's compile database), and a
 scheduled job for `doc_meta.py --stale`.

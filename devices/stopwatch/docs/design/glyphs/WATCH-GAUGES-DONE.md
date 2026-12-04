@@ -18,7 +18,7 @@ Every word these screens used to draw is still in `ui_report()`, in the same lin
 
 ## 1. WATCH: a lane of glyph nodes
 
-The step timeline is drawn like GRAPH ([GRAPH.md](../GRAPH.md) §4), turned on its side and enlarged. Time runs
+The step timeline is drawn like GRAPH ([GRAPH.md](../../../../../docs/design/GRAPH.md) §4), turned on its side and enlarged. Time runs
 left to right.
 
 - **Who:** the project's sigil at the top (r 22, y 50) and the agent's mark under it, as on HOME.

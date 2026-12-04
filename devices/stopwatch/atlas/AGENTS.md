@@ -4,8 +4,8 @@ The Atlas: the static visual explainer served from the root `index.html`, with J
 extracted from source and the core built to WebAssembly. See [README.md](README.md) and
 [CONTRACT.md](CONTRACT.md) (module owners and the `facts.json` schema).
 
-Follow [docs/conventions/js.md](../docs/conventions/js.md) (`tools/extract.py`:
-[python.md](../docs/conventions/python.md)).
+Follow [docs/conventions/js.md](../../../docs/conventions/js.md) (`tools/extract.py`:
+[python.md](../../../docs/conventions/python.md)).
 
 ## Build and test
 

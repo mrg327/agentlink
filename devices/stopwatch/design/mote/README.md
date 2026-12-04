@@ -23,7 +23,7 @@ Generated files (S-GEN-01: never edit them; change `mote.toml` or `gen.py`, reru
 | `atlas/img/mote.svg` | The orb at size M (60 px), halo as a radial gradient |
 | `atlas/img/favicon-{16,32,96}.svg` | The favicon: a black disc, a grey rim, the orb at about 1:30 |
 | `atlas/img/favicon-{32,180}.png` | The same favicon as PNG, for browsers without SVG icons and the iOS home screen |
-| `daemon/crates/agentlink/src/mote.rs` | `MOTE_RGB` and `MOTE_ANSI256` (223) for the CLI's status mark |
+| `daemon/crates/agentlink-stopwatch-cli/src/mote.rs` | `MOTE_RGB` and `MOTE_ANSI256` (223) for the CLI's status mark |
 
 The Atlas page reads the CSS and the favicons (the brand mark, the caption light and the hero drift,
 issue 20261126-b92e) and the root `README.md` shows `favicon-96.svg`; the firmware reads `mote_look.h`

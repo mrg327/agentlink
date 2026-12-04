@@ -51,8 +51,8 @@ budgets that apply (internal RAM, BLE throughput, battery).*
 | Size | Test | Command |
 |---|---|---|
 | small | *unit test, one process, no I/O* | *`ctest -R …`, `cargo test -p …`* |
-| medium | *simulator script, mock daemon, protocol vectors* | *`simulator/scripts/…`* |
-| large | *bench task on the real watch; boot log read after the flash* | *`agentlink bench bench/tasks/….txt`* |
+| medium | *simulator script, mock daemon, protocol vectors* | *`devices/stopwatch/simulator/scripts/…`* |
+| large | *bench task on the real watch; boot log read after the flash* | *`agentlink bench devices/stopwatch/bench/tasks/….txt`* |
 
 ## 5. Later
 

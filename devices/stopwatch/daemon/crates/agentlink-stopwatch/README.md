@@ -1,16 +1,16 @@
 # agentlink-stopwatch
 
-The StopWatch's part of the daemon: a `DeviceModule` for [`agentlink-core`](../agentlink-core/README.md)
+The StopWatch's part of the daemon: a `DeviceModule` for [`agentlink-core`](../../../../../daemon/crates/agentlink-core/README.md)
 that adds the watch's transports, pairing and trust, firmware updates, the bench, the power log and
 the text the watch can draw. It uses only core's public API, so it can move to its own repository
-unchanged ([SPLIT.md](../../../docs/design/SPLIT.md) §3.3). `agentlinkd` registers it when its feature
+unchanged ([SPLIT.md](../../../../../docs/design/SPLIT.md) §3.3). `agentlinkd` registers it when its feature
 `stopwatch` is on (the default).
 
 ## Build and test
 
 ```sh
 cargo test -p agentlink-stopwatch         # from daemon/
-python3 scripts/check.d/watch_buffers.py  # from the repo root: tests/watch_buffers.json against the firmware
+python3 scripts/watch_buffers.py  # from the repo root: tests/watch_buffers.json against the firmware
 ```
 
 | File | Concern |

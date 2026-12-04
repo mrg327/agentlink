@@ -3,8 +3,8 @@
 The firmware `core` on SDL2: a host HAL, a script runner and the unit tests. See
 [README.md](README.md) and [docs/design/FIRMWARE.md](../docs/design/FIRMWARE.md).
 
-Follow [docs/conventions/c.md](../docs/conventions/c.md). The host HAL and the white-box harness
-have their own rules in [structure.md](../docs/conventions/structure.md) (S-DEP-07, S-DEP-08).
+Follow [docs/conventions/c.md](../../../docs/conventions/c.md). The host HAL and the white-box harness
+have their own rules in [structure.md](../../../docs/conventions/structure.md) (S-DEP-07, S-DEP-08).
 
 ## Build and test
 

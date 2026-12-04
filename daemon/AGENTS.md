@@ -16,19 +16,24 @@ scripts/check daemon
 uv run --with cbor2 --with websockets python daemon/tools/<feature>_e2e.py "$PWD"   # from the repo root
 ```
 
-A change in `crates/agentlink-core/src` or `crates/agentlink-stopwatch/src` also needs `scripts/check atlas`.
+A change in `crates/agentlink-core/src` or the watch's `agentlink-stopwatch/src` also needs
+`scripts/check atlas`. The StopWatch's crates live in `../devices/stopwatch/daemon/crates/` and are
+members of this workspace; `scripts/check daemon` covers them.
 
 ## Where new code goes
 
 - A feature: `crates/agentlink-core/src/<feature>.rs`, its CLI side in `crates/agentlink/src/<feature>.rs`,
   an end-to-end test in `tools/<feature>_e2e.py`, a section in `README.md` (S-NEW-04).
 - StopWatch-only code (its transports, pairing, OTA, bench, power, what it can draw):
-  `crates/agentlink-stopwatch/src/`, on `agentlink-core`'s public API only.
+  `devices/stopwatch/daemon/crates/agentlink-stopwatch/src/`, on `agentlink-core`'s public API only;
+  its CLI commands in `agentlink-stopwatch-cli` (one `agentlink-<name>` binary each), never in
+  `crates/agentlink` (S-DEV-01).
 - A new library crate only for logic with no daemon state, no async and no IO.
 
 ## Rules that break most often here
 
 - S-CRATE-01 / RS-5: `agentlink-proto`, `agentlink-keys`, `agentlink-delta` use no workspace crate.
+- S-DEV-01: no core crate depends on a device crate, except `agentlinkd`'s `stopwatch` feature.
 - S-CRATE-03: `agentlink-hook` stays tiny and fail-open, and depends on no workspace crate.
 - RS-19: no `unwrap()` or `expect()` outside tests.
 

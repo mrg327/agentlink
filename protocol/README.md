@@ -31,7 +31,7 @@ checkout of core, and needs nothing else. Semantics live in
    ```
 
    Any CBOR library works instead; the CDDL is the schema either way.
-   `firmware/components/agentlink_proto/regen.sh` is the StopWatch's version (its `EXTENSIONS` list).
+   `devices/stopwatch/firmware/components/agentlink_proto/regen.sh` is the StopWatch's version (its `EXTENSIONS` list).
 3. **Generate the names** (message type ids, enum values) for your languages:
 
    ```sh
@@ -92,7 +92,7 @@ A new message or key follows S-NEW-03 in
 python3 protocol/tools/gen_names.py         # names in every language (PROTO-27)
 uv run protocol/tools/gen_vectors.py        # vectors into vectors/base and vectors/ext/<ns>
 uv run protocol/tools/validate_vectors.py   # each vector against its CDDL
-firmware/components/agentlink_proto/regen.sh  # the StopWatch's C codec
+devices/stopwatch/firmware/components/agentlink_proto/regen.sh  # the StopWatch's C codec
 scripts/check protocol                      # all of the above, as CI runs it
 ```
 

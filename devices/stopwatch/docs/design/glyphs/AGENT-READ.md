@@ -13,7 +13,7 @@ Part of [GLYPHS.md](../GLYPHS.md) (§5, the rows AGENT and READ). Files: `firmwa
 `sigil_read_*.png`).
 
 Both screens are assembled from the primitives of `ui_kit.h`. The functions and gestures are the ones of
-[UI-V3.md](../UI-V3.md) §4.2 and [LAST-MESSAGE.md](../LAST-MESSAGE.md) §1; the report lines are the same words as
+[UI-V3.md](../UI-V3.md) §4.2 and [LAST-MESSAGE.md](../../../../../docs/design/LAST-MESSAGE.md) §1; the report lines are the same words as
 before (rule 9).
 
 ## 1. The arch

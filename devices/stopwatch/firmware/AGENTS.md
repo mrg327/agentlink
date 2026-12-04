@@ -4,8 +4,8 @@ The ESP-IDF project for the watch (M5Stack StopWatch): portable `components/core
 contract, the zcbor codec, the board and `main/`. See [README.md](README.md) and
 [docs/design/FIRMWARE.md](../docs/design/FIRMWARE.md).
 
-Follow [docs/conventions/c.md](../docs/conventions/c.md) and the layering rules in
-[structure.md](../docs/conventions/structure.md) (S-DEP-01 to 10, S-CORE-01 to 05).
+Follow [docs/conventions/c.md](../../../docs/conventions/c.md) and the layering rules in
+[structure.md](../../../docs/conventions/structure.md) (S-DEP-01 to 10, S-CORE-01 to 05).
 
 ## Build and test
 
@@ -37,7 +37,7 @@ The device build needs ESP-IDF 5.5 in the shell: `. "$IDF_PATH/export.sh"` (for 
 ## Gotchas
 
 - **Glyphs over words.** Every screen you add or change starts from glyphs, colours and shapes;
-  icons come from `ui_icons.h` (root [AGENTS.md](../AGENTS.md), UI-V3 §1.7).
+  icons come from `ui_icons.h` (root [AGENTS.md](../../../AGENTS.md), UI-V3 §1.7).
 - **After every flash, read the serial boot log for asserts.** The simulator cannot catch
   internal-RAM (DRAM) limits: a build that leaves too little boot-loops in `BLE_INIT`.
 - `firmware/tools/check_dram.py <build>/agentlink.map` keeps the floor of free internal RAM BLE

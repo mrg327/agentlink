@@ -2,7 +2,7 @@
 
 Delta firmware updates: a detools sequential patch (bsdiff, heatshrink-compressed) in the format the
 watch's vendored detools decoder applies. `agentlinkd` uses it for OTA
-([PROTOCOL.md](../../../docs/design/PROTOCOL.md) §6c, [FIRMWARE.md](../../../docs/design/FIRMWARE.md) §9).
+([PROTOCOL.md](../../../../../docs/design/PROTOCOL.md) §6c, [FIRMWARE.md](../../../docs/design/FIRMWARE.md) §9).
 
 ## Build and test
 

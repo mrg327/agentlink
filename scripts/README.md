@@ -1,6 +1,7 @@
 # scripts
 
-Repo-wide entry points, run from the repository root.
+Repo-wide entry points, run from the repository root. The StopWatch's own scripts (`atlas`,
+`fetch_docs.py`, `watch_buffers.py`) are in [its `scripts/`](../devices/stopwatch/README.md).
 
 | Path | What it does |
 |---|---|
@@ -8,9 +9,7 @@ Repo-wide entry points, run from the repository root.
 | `check.d/` | The scripts `check` runs beside the build tools (formatting, links, commit messages, structure) |
 | `hooks/` | Git hooks: `commit-msg` checks the message ([changes.md](../docs/conventions/changes.md) §5); install once with `git config core.hooksPath scripts/hooks` |
 | `issue` | The shared work log: `new`, `list`, `show`, `claim`, `log`, `close`, `reopen`, `env` ([issues/README.md](../issues/README.md)) |
-| `atlas` | Serve The Atlas: `scripts/atlas [port] [--open]` (default port 8700) |
-| `device-root` | The device root, where the device's `firmware/`, `simulator/` and `bench/` live (`.` today, `devices/stopwatch` after split stage 3, [SPLIT.md](../docs/design/SPLIT.md) §3.4); `AGENTLINK_DEVICE_ROOT` overrides it. Read by `check`, `atlas/tools/extract.py`, `design/mote/gen.py` and `protocol/tools/gen_names.py` |
-| `fetch_docs.py` | Re-download the vendor docs under `docs/`: `uv run scripts/fetch_docs.py` |
+| `device-root` | The device root the checks build: `devices/stopwatch`, where its `firmware/`, `simulator/`, `atlas/` and crates live ([SPLIT.md](../docs/design/SPLIT.md) §3.4); `AGENTLINK_DEVICE_ROOT` overrides it. Read by `check`, `check.d/*.py` and `protocol/tools/gen_names.py`; the only core file that names the device (S-DEV-01) |
 
 ## Test
 

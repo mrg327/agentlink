@@ -1,5 +1,5 @@
 <!-- markdownlint-disable-next-line MD033 -- the Mote mark: Markdown images cannot set a size -->
-# <img src="atlas/img/favicon-96.svg" width="44" height="44" alt=""> m5-agent-link
+# <img src="devices/stopwatch/atlas/img/favicon-96.svg" width="44" height="44" alt=""> m5-agent-link
 
 A wearable control surface for AI coding agents. A small device (initially the
 **M5Stack StopWatch**) shows the state of your GitHub Copilot CLI, Copilot cloud
@@ -18,29 +18,23 @@ what it shows, how data travels, how gestures are read and how haptics feel. The
 the page runs the real firmware, compiled to WebAssembly.
 
 ```sh
-scripts/atlas --open        # serves index.html at http://localhost:8700/
+devices/stopwatch/scripts/atlas --open   # serves devices/stopwatch/index.html at http://localhost:8700/
 ```
 
 ## Repository map
 
 | Path | What it is |
 |---|---|
-| `index.html`, `atlas/` | **The Atlas**, the living visual guide (facts generated from source; see `atlas/CONTRACT.md`) |
-| `docs/design/` | **Start here.** `DESIGN.md`, `PROTOCOL.md`, `FIRMWARE.md` |
+| `docs/design/` | **Start here.** `DESIGN.md`, `PROTOCOL.md` ([index](docs/design/README.md)); the watch's own are in `devices/stopwatch/docs/design/` |
 | `docs/conventions/` | How code, names, docs and commits are written, and how `scripts/check` verifies them |
-| `docs/research/` | Background research: similar products, use cases, host integration, UI |
-| `docs/guide/build-a-device.md` | How to build your own device for agentlink |
-| `docs/` (rest) | Vendor documentation for the StopWatch (`uv run scripts/fetch_docs.py`) |
+| `docs/` (rest) | `research/` (similar products, use cases, host integration) and `guide/build-a-device.md` (how to build your own device for agentlink) |
 | `protocol/` | Normative CDDL schema plus shared test vectors; `conformance/` checks a device against it |
 | `examples/` | Starting points for your own device: `device-ws/`, a reference device over WebSocket ([build a device](docs/guide/build-a-device.md)) |
-| `daemon/` | Rust workspace: `agentlinkd`, `agentlink-hook`, `agentlink` CLI |
-| `firmware/` | ESP-IDF project: portable `core` + `hal` contract + `boards/<name>` |
-| `simulator/` | The same firmware core on SDL2, linked to the daemon over WebSocket |
-| `bench/` | Task scripts the bench plays on the real watch as a finger (`agentlink bench`, `docs/design/BENCH.md`) |
+| `daemon/` | Rust workspace: `agentlinkd`, `agentlink-hook`, `agentlink` CLI, `agentlink-core` |
+| `devices/` | The devices, each laid out as a repository of its own: `stopwatch/` (firmware, simulator, Atlas, bench, its crates and docs; [its README](devices/stopwatch/README.md)) |
 | `issues/` | The shared work log: one Markdown file per issue (`scripts/issue`, `issues/README.md`) |
-| `scripts/` | `check` (every check, `docs/conventions/`), `issue`, `atlas`, `fetch_docs.py` |
-| `tools/` | Host helpers: `board/` (the design board), `linux/` (a Bluetooth driver fix for one Linux laptop chipset) |
-| `design/` | Design board sources (`design/board/`); the Mote's look profile and generator (`design/mote/`) |
+| `scripts/` | `check` (every check, `docs/conventions/`), `issue`, `device-root` |
+| `tools/` | Host helpers: `lint/` (the JS lint tools), `linux/` (a Bluetooth driver fix for one Linux laptop chipset) |
 
 ## Principles
 
@@ -52,7 +46,7 @@ scripts/atlas --open        # serves index.html at http://localhost:8700/
 4. **Glyphs over words.** We should use the least amount of text possible and represent
    information via an image or glyph whenever possible. A new screen starts as glyphs,
    colours and shapes. Text is added only when a glyph can't carry the meaning
-   ([UI-V3](docs/design/UI-V3.md) §1, principle 7).
+   ([UI-V3](devices/stopwatch/docs/design/UI-V3.md) §1, principle 7).
 
 ## Setup (user)
 

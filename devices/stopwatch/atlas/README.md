@@ -27,7 +27,7 @@ scripts/atlas --open       # serve on localhost:8700 (modules and WASM do not lo
 ## Rules that bind it
 
 - S-TOOL-02: modules follow the owner split in `CONTRACT.md`; cross-area calls go through `ctx` and
-  the bus. Follow [js.md](../docs/conventions/js.md).
+  the bus. Follow [js.md](../../../docs/conventions/js.md).
 - S-DEP-06 / S-DEP-07: `wasm/web_main.c` uses only `core.h`; `wasm/web_hal.c` implements `hal.h` and
   never includes `core`.
 - Generated files (S-GEN-01): `data/facts.json` and `css/tokens.generated.css` from

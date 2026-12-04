@@ -364,7 +364,7 @@ usage { at, h5?, h5r?, h5o?, wk?, wkr?, wko? }      daemon → device (type 23)
   after a lag. Only status lines from this machine feed it.
 - The device shows a window while the clock is set, the window has not reset and `at` is under an hour old.
 
-## 6c. Firmware update (proto 0.15, [FIRMWARE.md](FIRMWARE.md) §9, issue b769)
+## 6c. Firmware update (proto 0.15, [FIRMWARE.md](../../devices/stopwatch/docs/design/FIRMWARE.md) §9, issue b769)
 
 ```text
 fw_begin { size, sha: bstr(32), ver?, patch? }   daemon → device (type 24); size 0 stops
@@ -466,7 +466,7 @@ power { mv, mvf, vin, chg, usb, pct, on, dim, off, deep, lk, ble, itvl, seq, nd 
 - The daemon appends each report to `~/.agentlink/power-reports.csv` and keeps the last one per device for
   `agentlink status`; `agentlink power` reads the file. An older daemon ignores the message type.
 
-## 6g. Trackpad (proto 0.20, [EXPERIMENTS.md](EXPERIMENTS.md))
+## 6g. Trackpad (proto 0.20, [EXPERIMENTS.md](../../devices/stopwatch/docs/design/EXPERIMENTS.md))
 
 ```text
 cmd { op: "pointer", ptr: { dx?: int, dy?: int, btn?: "left"/"right", n?: uint, wheel?: int } }   device → daemon
@@ -505,7 +505,7 @@ graph { sid, nodes: [0*64 uint], ? la: [0*8 uint], ? drop: uint, ? gen: uint }  
 - No agent content: sent under every privacy level, traced. Only on request; a daemon below 0.22 has no `cmd graph`.
   `agentlink graph SID [--json]` prints the same graph.
 
-## 6i. Bench (proto 0.24, [BENCH.md](BENCH.md))
+## 6i. Bench (proto 0.24, [BENCH.md](../../devices/stopwatch/docs/design/BENCH.md))
 
 Debug messages for driving the watch as a finger and timing what it draws. The daemon sends them only to a
 device with proto ≥ 0.24 that offers `feature_debug`, and only while `agentlink bench` runs.

@@ -41,7 +41,7 @@ it claims. Both follow the protocol split into a base and extensions (SPLIT.md Â
 ## Against the StopWatch simulator
 
 The simulator dials `ws://127.0.0.1:7878/`, so run the runner on that port and let a script hold
-Approve on each request as it comes (coordinates from `simulator/scripts/approve_hold.txt`):
+Approve on each request as it comes (coordinates from `devices/stopwatch/simulator/scripts/approve_hold.txt`):
 
 ```sh
 cat > /tmp/approve.txt <<'EOF'

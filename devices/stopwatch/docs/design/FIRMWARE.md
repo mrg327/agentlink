@@ -107,7 +107,7 @@ Measured rails (from vendor docs): **L0** = M5PM1 only. **L1** = + IMU + RTC. **
   - The vendor measured 3.5 mA for Wi-Fi connected in light sleep with the display off
     (`docs/github/M5StopWatch-PowerDemo.md`); the 2026-11-22 run measured 105 mA linked before this.
 
-- **Measured (proto 0.19):** the watch reports its battery voltages and the time in each state (display on, dimmed, off, deep) every 5 minutes while linked; `agentlink power` fits a drain rate per state ([POWER.md](POWER.md)).
+- **Measured (proto 0.19):** the watch reports its battery voltages and the time in each state (display on, dimmed, off, deep) every 5 minutes while linked; `agentlink power` fits a drain rate per state ([POWER.md](../../../../docs/design/POWER.md)).
 
 **Budget estimate (to be measured in spike S4):**
 
@@ -139,7 +139,7 @@ With 450 mAh, STANDBY at 2.5 mA is about 7 days, and 40 lifts × 10 s/day at 100
 - Buttons: KEYA (yellow, G2) and KEYB (blue, G1) with debounce. A short = default action, A double (≤ 300 ms) = next attention, B short/long = next/previous session, A+B chord = detected and logged only. A single press is therefore delayed by ~300 ms to wait for a possible double (B is immediate).
 - Haptics (`feedback.c`): scrub detent = 15 ms kick (the board runs ≤ 15 ms pulses at kick duty), rate-limited to 45 ms; approve-hold ramp = 13 steps (~1 s); per-state entry patterns.
 - UI is a single Ring screen (`ui_home.c` + `ui_ring.c`, per-segment invalidation). `ui_glance/list/detail.c` were removed.
-- GRAPH (proto 0.22, [GRAPH.md](GRAPH.md) §4, UI-V3 §4.11): `graph.c` keeps the one watched session's graph (64 nodes, 8 lane kinds, about 160 B, no LVGL) and its fetch schedule; `ui_graph.c` draws it with one object and an `LV_EVENT_DRAW_MAIN` callback (lines, arcs, glyph labels; no per-node objects, no canvas), so it costs no frame buffer. Opened by a tap on the deck card's graph strip or from AGENT's `Graph` when the daemon speaks ≥ 0.22; it sends `cmd graph` on open, at most once a second when the session's `n`/`ok` change, and every 3 s while open. The deck strip (GRAPH.md §5) is the same draw callback turned on its side in the card's free slot; it asks every 10 s plus on changes, and never on the ambient face.
+- GRAPH (proto 0.22, [GRAPH.md](../../../../docs/design/GRAPH.md) §4, UI-V3 §4.11): `graph.c` keeps the one watched session's graph (64 nodes, 8 lane kinds, about 160 B, no LVGL) and its fetch schedule; `ui_graph.c` draws it with one object and an `LV_EVENT_DRAW_MAIN` callback (lines, arcs, glyph labels; no per-node objects, no canvas), so it costs no frame buffer. Opened by a tap on the deck card's graph strip or from AGENT's `Graph` when the daemon speaks ≥ 0.22; it sends `cmd graph` on open, at most once a second when the session's `n`/`ok` change, and every 3 s while open. The deck strip (GRAPH.md §5) is the same draw callback turned on its side in the card's free slot; it asks every 10 s plus on changes, and never on the ambient face.
 - Touch-panel wake is optional (off in STANDBY to save power; lift or a button wakes the device).
 
 ## 7. Link manager
@@ -159,7 +159,7 @@ With 450 mAh, STANDBY at 2.5 mA is about 7 days, and 40 lifts × 10 s/day at 100
   resets `otadata`; an update writes the slot that is not running and then boots it.
 - **Transfer.** `agentlink ota firmware/build/agentlink.bin` pushes the image over whatever link the watch
   is on (BLE or USB): `fw_begin`, 2 KB `fw_chunk`s with up to 4 in flight, `fw_ack` per chunk
-  ([PROTOCOL.md](PROTOCOL.md) §6c). Core (`core/ota.c`) runs the transfer from the main loop, checks the
+  ([PROTOCOL.md](../../../../docs/design/PROTOCOL.md) §6c). Core (`core/ota.c`) runs the transfer from the main loop, checks the
   SHA-256 and shows the Updating screen (B held cancels); the board (`boards/stopwatch/ota.cpp`) writes the
   slot with `esp_ota_*`, erasing sector by sector as the image arrives. A dropped link resumes from the last
   written byte if the daemon asks again within 30 s. Over BLE the watch asks for a 7.5 ms connection interval

@@ -96,7 +96,7 @@ The rules that matter most:
 3. Make it yours. `examples/device-ws/device.py` is about 300 lines of commented Python. Replace the
    `print` calls with your display and the keyboard with your buttons, or port its `Device` class
    to your language. On a microcontroller, generate a codec from the CDDL rather than writing one;
-   the StopWatch firmware does that with zcbor (`firmware/components/agentlink_proto/regen.sh`).
+   the StopWatch firmware does that with zcbor (`devices/stopwatch/firmware/components/agentlink_proto/regen.sh`).
 
 The WebSocket is bound to loopback only ([PROTOCOL.md](../design/PROTOCOL.md) §8), so a device that
 is not a program on the PC needs a small bridge there: a process that relays frames between, say, a
@@ -177,4 +177,4 @@ device claims.
 | `protocol/conformance/` | The conformance runner |
 | `examples/device-ws/` | The reference device |
 | `daemon/crates/agentlink-proto/` | The daemon's Rust types for every message |
-| `firmware/components/agentlink_proto/` | A generated C codec (zcbor), as a device firmware uses it |
+| `devices/stopwatch/firmware/components/agentlink_proto/` | A generated C codec (zcbor), as a device firmware uses it |

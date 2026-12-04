@@ -30,7 +30,7 @@ document wins. Finding numbers (H1, R1, X2 …) refer to the profile.
 7. **Glyphs over words (project tenet).** Use the least text possible. Show information as a glyph,
    colour, shape or position wherever one can carry it. Use a word only when no glyph can. Check
    every new screen against this first, and when a screen changes, look for text a glyph can
-   replace. The agent graph ([GRAPH.md](GRAPH.md)) is the reference: lanes and glyphs, no text.
+   replace. The agent graph ([GRAPH.md](../../../../docs/design/GRAPH.md)) is the reference: lanes and glyphs, no text.
 8. **Living marks, and stillness means "waiting for you"** (2026-11-26, issue 98a6). The sigil, the
    hero glyph and the ring move by one grammar ([GLYPHS.md](GLYPHS.md) §3.11): a working mark
    breathes by its own temperament on the dock, a finish dips and throws sparks, an error shivers,
@@ -118,7 +118,7 @@ squares, so step marks use the circle variants.) No built-in `LV_SYMBOL_*` remai
 | `ICON_HOLD` | circle | e18a | drawn as an outline ring, see §3.3 |
 | `ICON_GRAPH` | git-fork | e27e | AGENT `Graph` (§4.11) |
 
-GRAPH glyphs (`ICON_G_*`, 20 px only, [GRAPH.md](GRAPH.md) §3): node kinds dot ecde (other), eye e220 (read),
+GRAPH glyphs (`ICON_G_*`, 20 px only, [GRAPH.md](../../../../docs/design/GRAPH.md) §3): node kinds dot ecde (other), eye e220 (read),
 pencil-simple e3b4 (edit), terminal-window eae8 (shell), magnifying-glass e30c (search), globe e288 (web),
 robot e762 (agent), chat-circle-dots e16c (ask), list-checks eadc (plan), git-commit e27a (git), flask e79e (test),
 plug e946 (mcp); lane kinds binoculars ea64 (explore), lightning e2de (task), robot (general-purpose, other),
@@ -245,7 +245,7 @@ anywhere else in the centre behaves as in v2. A tap still never commits a hold i
 - No action pill, no link row (H2, H3). The exception slot shows, in this order of precedence:
   `Offline · 4m` (amber chip) › low battery ≤ 15 % (vermillion chip `12%`) › an **Answer** button
   (prominent, the state colour, 160 × 44, centred on y 320, `Review` for a permission and `Answer` for a question)
-  when the session needs you › the agent graph strip (proto 0.22, [GRAPH.md](GRAPH.md) §5) › a lone `ICON_QUIET`
+  when the session needs you › the agent graph strip (proto 0.22, [GRAPH.md](../../../../docs/design/GRAPH.md) §5) › a lone `ICON_QUIET`
   in `COL_TEXT3` while quiet runs › nothing.
 - Legends: A `Open`, B `Next` (hidden with one session). A tap on a shown hint presses its key (§5). A white
   badge on A counts the other sessions that need you, the pips on the ring (issue 20261126-34e5).
@@ -257,7 +257,7 @@ anywhere else in the centre behaves as in v2. A tap still never commits a hold i
   dimmed card. The whole face drifts 1 px each minute round a 2 × 2 square (burn-in guard; new in v3,
   the v2 card had its own shift).
 
-### 4.1b A job on the deck (2026-11-11, [JOBS.md](JOBS.md))
+### 4.1b A job on the deck (2026-11-11, [JOBS.md](../../../../docs/design/JOBS.md))
 
 A terminal command that runs longer than ten seconds is a session like an agent's: same ring, same card.
 
@@ -278,14 +278,14 @@ A terminal command that runs longer than ten seconds is a session like an agent'
   Opening the menu does not acknowledge a job: its ack is `Dismiss`, which removes the card. A one-item
   menu hides the B legend.
 
-### 4.1c Gauges on the deck (2026-11-12, [GAUGES.md](GAUGES.md))
+### 4.1c Gauges on the deck (2026-11-12, [GAUGES.md](../../../../docs/design/GAUGES.md))
 
 - A Claude session with a known context fill gets a 160 × 4 capsule in the job bar's row (y 219): grey, amber
   from 70 %, vermillion from 90 %. Hidden under a request, for a merged slot and for a job.
 - The empty deck and the ambient face show `5h 42%` (`FONT_BODY`, y 304) while the plan's 5-hour figure is
   known and fresh; amber from 80 %.
 
-### 4.1d The done summary (2026-11-12, [DONE-SUMMARY.md](DONE-SUMMARY.md))
+### 4.1d The done summary (2026-11-12, [DONE-SUMMARY.md](../../../../docs/design/DONE-SUMMARY.md))
 
 - A finished (done / error) Claude session with a summary draws one line at y 246 in place of the step text:
   `3 files · +120 –14 · ✓ passed · 4m 12s`, `FONT_BODY` `COL_TEXT2`, at most 372 px. Parts: files, lines, tests,
@@ -294,7 +294,7 @@ A terminal command that runs longer than ten seconds is a session like an agent'
 - Not for jobs, a request, a merged slot or "On your computer". The Activity footer (y 322, `FONT_CAPTION`)
   shows the same line for a finished session.
 
-### 4.1e The last message on the deck (2026-11-12, [LAST-MESSAGE.md](LAST-MESSAGE.md))
+### 4.1e The last message on the deck (2026-11-12, [LAST-MESSAGE.md](../../../../docs/design/LAST-MESSAGE.md))
 
 - A finished Claude session whose daemon sent its last message (proto 0.18, not under privacy meta) shows the
   message's start in place of the step text and the done summary line: `FONT_BODY` **white**, two lines from y 232,
@@ -357,7 +357,7 @@ A permission can only be approved when all of its text has been on screen.
 - A text the daemon cut is not the whole request. A 0.11 daemon says so with `len`; for an older one the
   watch goes by the text (it ends in `…`, or it fills the model's buffer). The platter then shows `Read all`
   even when the preview fits, and the reader fetches the **full text** by request id (the `detail` request,
-  [ANSWER-WINDOW.md](ANSWER-WINDOW.md) §4, up to 4096 bytes) and pages through it as it arrives: `3 of 12+`
+  [ANSWER-WINDOW.md](../../../../docs/design/ANSWER-WINDOW.md) §4, up to 4096 bytes) and pages through it as it arrives: `3 of 12+`
   while more is coming, `12 of 12 · loading` on the last page so far (B stays there), then `3 of 20`. The
   reader shows the text exactly: line breaks kept, control and undrawable characters spelled out (`^[`,
   `\u{a0}`), never a description in place of the command.
@@ -367,7 +367,7 @@ A permission can only be approved when all of its text has been on screen.
   (`ASK_BLOCK_CUT_TEXT` in `ui_ask.c`.) A chunk for another request, out of order, or disagreeing with the
   announced length never reaches the reader.
 
-#### 4.3b The answer window (2026-11-12, [ANSWER-WINDOW.md](ANSWER-WINDOW.md))
+#### 4.3b The answer window (2026-11-12, [ANSWER-WINDOW.md](../../../../docs/design/ANSWER-WINDOW.md))
 
 - A thin ring just inside the index ring (centre r 214.5, 3 px, round caps, `COL_TEXT2`, white in the last
   10 s) shortens toward 12 o'clock as the time to answer on the watch runs out, on ASK and on the request's
@@ -380,7 +380,7 @@ A permission can only be approved when all of its text has been on screen.
   `On your computer` · `Answer it there`). Once the window is over a hold cannot start, and a running one is
   cancelled.
 
-#### 4.3c Always allow (2026-11-12, [STANDING-RULES.md](STANDING-RULES.md))
+#### 4.3c Always allow (2026-11-12, [STANDING-RULES.md](../../../../docs/design/STANDING-RULES.md))
 
 A permission whose request carries a standing rule (proto 0.13) has a third option after Deny:
 `Approve` · `Deny` · `Always allow` · `Open on PC`. The default view is unchanged (`Open on PC` / Approve / `Deny`).
@@ -407,7 +407,7 @@ A permission whose request carries a standing rule (proto 0.13) has a third opti
 - Answered: `Always allowed` (`FONT_TITLE`), then the rule's first line and the scope in the caption, held at
   least 2.5 s (900 ms for the other answers).
 
-#### 4.3d Questions (2026-11-12, [LAST-MESSAGE.md](LAST-MESSAGE.md) §3)
+#### 4.3d Questions (2026-11-12, [LAST-MESSAGE.md](../../../../docs/design/LAST-MESSAGE.md) §3)
 
 An `AskUserQuestion` request (proto 0.18, `qs`) is shown one question at a time:
 
@@ -483,7 +483,7 @@ one line. No chevrons, no hint. Legends: A `Bottom`, B `Page`, both hidden while
 - Legends: A names the commit (`Quiet 30 min`, `Quiet 1 h`, `Quiet off`, `Mute`, `Unmute`, `Volume 4`; hidden
   on About), B `Next`.
 
-### 4.6b STATUS with usage (2026-11-12, [GAUGES.md](GAUGES.md))
+### 4.6b STATUS with usage (2026-11-12, [GAUGES.md](../../../../docs/design/GAUGES.md))
 
 ```text
             r 192 / 182   two 240° arcs through 12 o'clock, 4 px: outer 5 hours, inner the week
@@ -531,7 +531,7 @@ On done the title becomes `Restarting…` and the watch restarts after 1 s. On b
 timed-out transfers the overlay closes and a toast shows the reason. All gestures are swallowed while
 open except the B hold. The ring is drawn with `lv_draw_arc`; `LV_USE_ARC` and `LV_USE_BAR` stay off.
 
-### 4.10 READ: the last message (2026-11-12, [LAST-MESSAGE.md](LAST-MESSAGE.md))
+### 4.10 READ: the last message (2026-11-12, [LAST-MESSAGE.md](../../../../docs/design/LAST-MESSAGE.md))
 
 ```text
             y 58    Claude Code · webapp              caption
@@ -552,7 +552,7 @@ open except the B hold. The ring is drawn with `lv_draw_arc`; `LV_USE_ARC` and `
 - Back (swipe right, B held, a finger held still) closes the end picker first, then READ. A leaves to the PC.
   A new prompt (the message is cleared) or a new message closes READ.
 
-### 4.11 GRAPH: the agent graph (proto 0.22, [GRAPH.md](GRAPH.md) §4)
+### 4.11 GRAPH: the agent graph (proto 0.22, [GRAPH.md](../../../../docs/design/GRAPH.md) §4)
 
 No text at all (principle 7): the header at y 44 is the session's state glyph in its colour; below it, one
 object draws the graph in its `LV_EVENT_DRAW_MAIN` callback. Newest call at the top, one row per call (44 px,

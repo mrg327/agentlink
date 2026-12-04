@@ -4,8 +4,14 @@ This page is the map: what the system is, where each part lives and which rules 
 apart. It names files and types to search for rather than linking into source, so it stays true as
 the code moves. The rules themselves are in [docs/conventions/structure.md](docs/conventions/structure.md);
 the designs are in [docs/design/](docs/design/), starting with [DESIGN.md](docs/design/DESIGN.md),
-[PROTOCOL.md](docs/design/PROTOCOL.md) and [FIRMWARE.md](docs/design/FIRMWARE.md). For a visual
-guide, open the Atlas (`scripts/atlas --open`).
+[PROTOCOL.md](docs/design/PROTOCOL.md) and the watch's
+[FIRMWARE.md](devices/stopwatch/docs/design/FIRMWARE.md). For a visual guide, open the Atlas
+(`devices/stopwatch/scripts/atlas --open`).
+
+Core agentlink (`daemon/`, `protocol/`, the CLI) knows no device. Each device lives under
+`devices/<name>/`, laid out as the root of its own repository; the StopWatch is the first
+(`devices/stopwatch/`, [SPLIT.md](docs/design/SPLIT.md) §3). Paths in a device's sections below are
+relative to its directory.
 
 ## Bird's-eye view
 
@@ -29,16 +35,16 @@ Three runtimes share one C core:
 
 | Runtime | What runs | Talks to the daemon over |
 |---|---|---|
-| Watch firmware | `firmware/`: ESP-IDF app, `core` + `boards/stopwatch` | BLE GATT or USB serial |
+| Watch firmware | `devices/stopwatch/firmware/`: ESP-IDF app, `core` + `boards/stopwatch` | BLE GATT or USB serial |
 | Daemon | `daemon/`: `agentlinkd` (service), `agentlink` (CLI), `agentlink-hook` (hook shim) | - |
-| Simulator and Atlas | the same `core` on SDL2 (`simulator/`) and in WebAssembly (`atlas/wasm/`) | WebSocket (`127.0.0.1:7878`) or in-page frames |
+| Simulator and Atlas | the same `core` on SDL2 (`devices/stopwatch/simulator/`) and in WebAssembly (`devices/stopwatch/atlas/wasm/`) | WebSocket (`127.0.0.1:7878`) or in-page frames |
 
 `core` builds against three implementations of one header, `hal.h`. That the simulator and the
 browser run the real core is the proof that the port boundary is real.
 
 ## Code map
 
-### `firmware/` (C, C++)
+### `devices/stopwatch/`: `firmware/` (C, C++)
 
 - `components/core/` The portable watch logic, C11. Entry points `core_init()` and `core_step()`
   (`include/core.h`, implemented in `src/app.c`). Single-threaded: HAL callbacks only push into
@@ -60,7 +66,7 @@ browser run the real core is the proof that the port boundary is real.
 - `tools/` Firmware helpers: `fonts/gen.mjs` (icon and text fonts), `check_dram.py` (the internal RAM
   budget).
 
-### `simulator/` (C)
+### `devices/stopwatch/`: `simulator/` (C)
 
 The same `core` on SDL2, linked to the daemon over WebSocket. `src/sim_*.c` (except the two below)
 form the host `agentlink_hal`; `src/main.c`, `sim_script.c` (the script runner: `tap`, `shot`,
@@ -69,28 +75,39 @@ modules; `scripts/*.txt` are screen scripts run by `ctest`.
 
 ### `daemon/` (Rust, TypeScript, Python)
 
-- `crates/agentlinkd` The service. `hook_source.rs` (hook IPC to events), `registry.rs` (the session
-  list and its deltas), `broker.rs` (`Broker`: each pending request has a `rid`; the first answer
-  wins), `device.rs` (hello, welcome, snapshot, deltas, attentions, `cmd` handling), `transport.rs`
-  (`Transport` and `Link` traits) with `ble.rs`, `usb.rs`, `ws.rs`; `focus/` (`FocusDriver`: kitty,
-  Terminal.app, Windows Terminal, tmux), `trace.rs` (JSONL trace and audit log), `ota.rs`, `jobs.rs`.
-- `crates/agentlink` The CLI: `status`, `trace`, `decode`, `hooks`, `ota`, `bench`, `remote`, `ssh`.
-  It talks to the daemon over its socket.
+- `crates/agentlinkd` The service: a thin `main.rs` around `agentlink-core`, with the StopWatch's
+  module behind the default `stopwatch` feature.
+- `crates/agentlink-core` The daemon's logic as a library. `hook_source.rs` (hook IPC to events),
+  `registry.rs` (the session list and its deltas), `broker.rs` (`Broker`: each pending request has a
+  `rid`; the first answer wins), `device.rs` (hello, welcome, snapshot, deltas, attentions, `cmd`
+  handling), `transport.rs` (`Transport` and `Link` traits, the `DeviceModule` seam) with `ws.rs`;
+  `focus/` (`FocusDriver`: kitty, Terminal.app, Windows Terminal, tmux), `trace.rs` (JSONL trace and
+  audit log), `jobs.rs`.
+- `crates/agentlink` The CLI: `status`, `trace`, `decode`, `hooks`, `remote`, `ssh`. It talks to the
+  daemon over its socket. A device's commands are `agentlink-<name>` binaries it runs, as git runs
+  `git-<name>`.
 - `crates/agentlink-hook` The hook shim agents run: reads the hook JSON on stdin, forwards it to
   `hook.sock`, always exits 0, prints a decision only for a blocking `PermissionRequest`.
 - `crates/agentlink-proto` Hand-written wire types and CBOR codec (`Envelope`, `Message`), held to
   the CDDL by `protocol/vectors/`.
-- `crates/agentlink-keys`, `crates/agentlink-delta` Pure libraries: the watch keyboard's decoder and
-  lexicon; the bsdiff and heatshrink encoder for delta OTA.
+- `crates/agentlink-keys` Pure library: the watch keyboard's decoder and lexicon.
 - `integrations/` Agent extensions (`pi/`). `tools/` End-to-end tests (`*_e2e.py`) and `launchd.sh`.
 
 ### `protocol/` (CDDL, Python)
 
 `agentlink.cddl` is normative. `vectors/*.json` (symbolic JSON plus `cbor_hex`, generated by
 `tools/gen_vectors.py`) are round-tripped by the C codec, the Rust crate and the Atlas;
-`tools/validate_vectors.py` checks them against the schema. `fixtures/ota/` holds delta-OTA fixtures.
+`tools/validate_vectors.py` checks them against the schema.
 
-### `index.html`, `atlas/` (JS, Python, C)
+### `devices/stopwatch/`: `daemon/` (Rust, Python)
+
+The watch's crates, members of core's workspace: `agentlink-stopwatch` (the device module: `ble.rs`,
+`usb.rs`, pairing, trust, `ota.rs`, bench, power, what the watch can draw), `agentlink-delta` (the
+bsdiff and heatshrink encoder for delta OTA), `agentlinkd-stopwatch` (core's daemon with this module)
+and `agentlink-stopwatch-cli` (`agentlink-pair`, `-devices`, `-ota`, `-power`, `-bench`, `-device`).
+`tools/` holds their end-to-end tests; `protocol/fixtures/ota/` the delta-OTA fixtures.
+
+### `devices/stopwatch/`: `index.html`, `atlas/` (JS, Python, C)
 
 The Atlas, an interactive guide with no build step. `atlas/js/` (chapters: `flow/`, `gestures/`,
 `stage/`, `replay/`, `sound/`, the `bus.js` event bus), `atlas/data/facts.json` and
@@ -100,14 +117,14 @@ Ownership rules are in `atlas/CONTRACT.md`.
 
 ### The rest
 
-- `bench/` Task scripts the bench plays on the real watch as a finger (`agentlink bench`, BENCH.md).
-- `design/` Design-board state (`board/*.json`), written by `tools/board`.
-- `docs/` `design/` and `research/` are ours, `conventions/` holds the rules, the rest is a vendor
-  documentation mirror (`scripts/fetch_docs.py`).
+- The StopWatch's `bench/` (task scripts the bench plays on the real watch as a finger, `agentlink
+  bench`, BENCH.md), `design/` (design-board state, written by its `tools/board`; the Mote's look),
+  `docs/` (its design docs, research and a vendor documentation mirror, `scripts/fetch_docs.py`).
+- `docs/` `design/`, `research/` and `guide/` are ours, `conventions/` holds the rules.
 - `issues/` The shared work log, one Markdown file per issue, driven by `scripts/issue`.
 - `scripts/` Repo-wide entry points: `check` (every check; `check.d/` holds the scripts), `issue`,
-  `atlas`, `fetch_docs.py`.
-- `tools/` Standalone tools with their own README: `board/` (the design board), `linux/`.
+  `device-root` (the device the checks build).
+- `tools/` Standalone tools with their own README: `lint/`, `linux/`.
 
 ## One approval, end to end
 
@@ -154,6 +171,7 @@ which only shrinks.
 - **S-DEP-05** A board never includes `core` or codec headers. `checked: scripts/check structure`, build.
 - **S-DEP-06** `firmware/main` and `atlas/wasm/web_main.c` use only the public `core.h`. `checked: scripts/check structure`.
 - **S-DEP-07** A host HAL (`simulator/src/sim_*.c`, `atlas/wasm/web_hal.c`) never includes `core`. `checked: scripts/check structure`.
+- **S-DEV-01** Core never reads `devices/`: only `daemon/Cargo.toml` and `scripts/device-root` name it. `checked: scripts/check structure`.
 - **S-DEP-09** No `#include` path contains `..`. `checked: scripts/check structure`.
 - **S-DEP-10** Every function in `hal.h` is defined by every HAL. `checked: scripts/check structure`, link.
 - **S-CORE-01** Pure modules use no `hal.h`, no LVGL and no UI header. `checked: scripts/check structure`, ctest.

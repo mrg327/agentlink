@@ -10,8 +10,8 @@ summary: Sigil ASK screen as built
 
 Status: **built in the simulator** on branch `glyphs-ask` (issue `20261114-8c3d`); not on the device.
 The design system is [GLYPHS.md](../GLYPHS.md). The functions, gestures and safety rules are those of
-[UI-V3.md](../UI-V3.md) §4.3 and §1, [ANSWER-WINDOW.md](../ANSWER-WINDOW.md),
-[STANDING-RULES.md](../STANDING-RULES.md) and [LAST-MESSAGE.md](../LAST-MESSAGE.md) §3. Where one of those
+[UI-V3.md](../UI-V3.md) §4.3 and §1, [ANSWER-WINDOW.md](../../../../../docs/design/ANSWER-WINDOW.md),
+[STANDING-RULES.md](../../../../../docs/design/STANDING-RULES.md) and [LAST-MESSAGE.md](../../../../../docs/design/LAST-MESSAGE.md) §3. Where one of those
 documents says how ASK *looks*, this one wins; what ASK *does* is unchanged.
 
 Files: `firmware/components/core/src/ui_ask.c`, `ui_countdown.c`. Renders: `simulator/scripts/sigil_ask.txt`.

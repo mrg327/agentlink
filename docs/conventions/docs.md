@@ -22,13 +22,13 @@ Each rule ends with how it is checked: `checked: <tool>`, `review`, or `planned:
 | `README.md` | What the project is, the repository map, principles, setup | entry point |
 | `AGENTS.md` | What an agent must do and run here; a short map, not a manual | agent guide |
 | `docs/design/` | One design doc per feature or subsystem (`DESIGN.md`, `PROTOCOL.md`, `FIRMWARE.md`, …) | design |
-| `docs/design/glyphs/` | Glyph specs for each screen | design |
+| `devices/stopwatch/docs/design/glyphs/` | Glyph specs for each screen | design |
 | `docs/conventions/` | These pages: how code, docs and changes are written | reference |
 | `docs/research/` | Background research that informed a design | explanation |
 | `docs/guide/` | How to use the watch (vendored, below) and how to build a device for agentlink (`build-a-device.md`, ours) | how-to |
-| `docs/github/`, `docs/arduino/`, `docs/esp_idf/`, `docs/uiflow2/`, `docs/tools/` | Vendor docs mirrored by `uv run scripts/fetch_docs.py` | vendored |
+| `devices/stopwatch/docs/github/`, `devices/stopwatch/docs/arduino/`, `devices/stopwatch/docs/esp_idf/`, `devices/stopwatch/docs/uiflow2/`, `devices/stopwatch/docs/tools/` | Vendor docs mirrored by `uv run devices/stopwatch/scripts/fetch_docs.py` | vendored |
 | `<component>/README.md` | How to build, test and run that component | reference |
-| `atlas/CONTRACT.md` | The Atlas module contract and `facts.json` schema | reference |
+| `devices/stopwatch/atlas/CONTRACT.md` | The Atlas module contract and `facts.json` schema | reference |
 | `issues/` | The work log ([issues/README.md](../../issues/README.md)) | tracker |
 
 - **DOC-1. One canonical doc per topic.** Link to it; do not copy its content. If two docs disagree,
@@ -37,18 +37,18 @@ Each rule ends with how it is checked: `checked: <tool>`, `review`, or `planned:
   (`planned: phase 2`, the structure check)
 - **DOC-3. Every component has a `README.md`** saying what it is, how to build and test it, and
   where its design doc is. Keep it short; the design doc holds the reasoning. `planned: phase 2`
-- **DOC-4. Vendored docs are not edited by hand.** Re-run `scripts/fetch_docs.py`. They are exempt
+- **DOC-4. Vendored docs are not edited by hand.** Re-run `devices/stopwatch/scripts/fetch_docs.py`. They are exempt
   from the Markdown and link rules below. `review`
 
 ### Component READMEs today (2026-11-22)
 
-Have one: the root, `firmware/`, `firmware/components/core/`, `simulator/`, `daemon/`, `protocol/`,
-`docs/`, `issues/`, `tools/board/`, `tools/linux/bcm4350c0-le-fix/`, `atlas/wasm/` (`atlas/` has
+Have one: the root, `devices/stopwatch/firmware/`, `devices/stopwatch/firmware/components/core/`, `devices/stopwatch/simulator/`, `daemon/`, `protocol/`,
+`docs/`, `issues/`, `devices/stopwatch/tools/board/`, `tools/linux/bcm4350c0-le-fix/`, `devices/stopwatch/atlas/wasm/` (`devices/stopwatch/atlas/` has
 `CONTRACT.md` instead).
 
-Missing (the DOC-3 baseline): `firmware/components/agentlink_hal/`,
-`firmware/components/agentlink_proto/`, `firmware/main/`, `firmware/boards/`, each of the six crates
-under `daemon/crates/`, `daemon/integrations/pi/`, `atlas/`, `bench/`, `tools/`, `scripts/`,
+Missing (the DOC-3 baseline): `devices/stopwatch/firmware/components/agentlink_hal/`,
+`devices/stopwatch/firmware/components/agentlink_proto/`, `devices/stopwatch/firmware/main/`, `devices/stopwatch/firmware/boards/`, each of the six crates
+under `daemon/crates/`, `daemon/integrations/pi/`, `devices/stopwatch/atlas/`, `devices/stopwatch/bench/`, `tools/`, `scripts/`,
 `docs/design/`.
 
 ## 2. Design docs
@@ -114,11 +114,11 @@ is fixed.
 
 The project already records decisions inside design docs, dated and attributed:
 
-- `docs/design/BENCH.md`: "Decisions (2026-11-22): no camera; the first tasks are …"
+- `devices/stopwatch/docs/design/BENCH.md`: "Decisions (2026-11-22): no camera; the first tasks are …"
 - `docs/design/MULTI-LINK.md`: "**Decided (user, 2026-11-14): two is enough.**"
-- `docs/design/UI-V2.md` §9 "Decided (user answers, 2026-11-07)", numbered so later text can cite
+- `devices/stopwatch/docs/design/UI-V2.md` §9 "Decided (user answers, 2026-11-07)", numbered so later text can cite
   "decision 27".
-- `docs/design/UI-RING.md` §6 "Decisions", `docs/design/BOARD.md` "Decided (2026-11-09)".
+- `devices/stopwatch/docs/design/UI-RING.md` §6 "Decisions", `devices/stopwatch/docs/design/BOARD.md` "Decided (2026-11-09)".
 
 Keep doing that for decisions about one feature. A separate record is for the decisions that cut
 across features, or that today live only in chat or in one agent's private memory.
@@ -158,7 +158,7 @@ silent.
 - **DOC-21. Glyphs over words, for UI docs too.** A screen is described by a sketch, a mock render or
   a glyph table before prose, and a new screen spec starts from glyphs, colours and shapes (the
   project tenet: `README.md` Principles 4, [AGENTS.md](../../AGENTS.md),
-  [UI-V3.md](../design/UI-V3.md) §1.7). Any text a spec puts on the watch is listed and justified.
+  [UI-V3.md](../../devices/stopwatch/docs/design/UI-V3.md) §1.7). Any text a spec puts on the watch is listed and justified.
   `review` (`planned: phase 4`, an advisory check on long literal strings in screen files)
 - **DOC-22. No private data.** No hostnames, usernames, home paths (write `~/esp/esp-idf`, not a
   full path), IPs, emails or tokens. The repo is public. `review`
@@ -177,7 +177,7 @@ silent.
   `review`)
 - **DOC-26. Every relative link resolves,** including `#anchors` (GitHub's heading slugs).
   `checked: scripts/check docs` (`scripts/check.d/links.py`; a link to a gitignored file, such as a
-  PDF `scripts/fetch_docs.py` downloads, is skipped; external links are checked weekly, not per
+  PDF `devices/stopwatch/scripts/fetch_docs.py` downloads, is skipped; external links are checked weekly, not per
   change, `planned: phase 4`)
 - **DOC-27. Fenced code blocks name their language** (`sh`, `c`, `rust`, `text`; a diagram or a
   screen sketch is `text`). `checked: scripts/check docs` (markdownlint MD040)
@@ -208,10 +208,10 @@ laptop.
 | [typos](https://github.com/crate-ci/typos) via `uvx typos@1.52.0` | 1.52.0 | `_typos.toml` | every file except vendored, generated, binary and word lists |
 | [markdownlint-cli2](https://github.com/DavidAnson/markdownlint-cli2) via `npx --yes markdownlint-cli2@0.24.0` | 0.24.0 (markdownlint 0.42.0) | `.markdownlint-cli2.jsonc` | first-party `.md`, except issue files and `CLAUDE.md` imports |
 
-Vendored docs (DOC-4) are excluded from all three: `docs/StopWatch.md`, `docs/arduino/`,
-`docs/esp_idf/`, `docs/github/`, the three pages `scripts/fetch_docs.py` writes into `docs/guide/`
-(`build-a-device.md` there is ours and checked), `docs/tools/`, `docs/uiflow2/`, the list
-`scripts/fetch_docs.py` writes. Issue files (`issues/2*.md`) get the link and spelling checks but
+Vendored docs (DOC-4) are excluded from all three: `devices/stopwatch/docs/StopWatch.md`, `devices/stopwatch/docs/arduino/`,
+`devices/stopwatch/docs/esp_idf/`, `devices/stopwatch/docs/github/`, the three pages `devices/stopwatch/scripts/fetch_docs.py` writes into `docs/guide/`
+(`build-a-device.md` there is ours and checked), `devices/stopwatch/docs/tools/`, `devices/stopwatch/docs/uiflow2/`, the list
+`devices/stopwatch/scripts/fetch_docs.py` writes. Issue files (`issues/2*.md`) get the link and spelling checks but
 not markdownlint: their front matter and log are written by `scripts/issue` (the log nests its
 environment list four spaces deep) and their bodies are notes from many agents.
 
@@ -236,36 +236,36 @@ find `# ` headings, follow every relative `[text](path)` link.
 |---|---|
 | Tracked Markdown files | 186: 103 in `issues/`, 67 in `docs/`, 16 elsewhere |
 | Files with front matter | 102, all in `issues/` (none in `docs/`) |
-| Files without a `# ` title | 103: 101 issue files (exempt; they use `title:`), `CLAUDE.md` (a one-line `@AGENTS.md` import, exempt), `docs/github/M5PM1.md` (a byte-order mark before the `#`; vendored) |
-| Files with more than one H1 | 1 (`docs/github/M5Unified.md`, vendored) |
+| Files without a `# ` title | 103: 101 issue files (exempt; they use `title:`), `CLAUDE.md` (a one-line `@AGENTS.md` import, exempt), `devices/stopwatch/docs/github/M5PM1.md` (a byte-order mark before the `#`; vendored) |
+| Files with more than one H1 | 1 (`devices/stopwatch/docs/github/M5Unified.md`, vendored) |
 | Design docs (`docs/design/**.md`) | 29; 18 with a free-text `Status:` line, 0 with front matter |
 | Relative links | 161 |
-| Broken relative links | 57: 53 in vendored `docs/github/` mirrors, 3 in `docs/README.md`, 1 in `AGENTS.md` |
+| Broken relative links | 57: 53 in vendored `devices/stopwatch/docs/github/` mirrors, 3 in `docs/README.md`, 1 in `AGENTS.md` |
 
 The 53 vendored breaks are upstream READMEs whose links point into their own repositories; DOC-4
-exempts them, and the link check will exclude `docs/github/`. The baseline items outside it, and the
+exempts them, and the link check will exclude `devices/stopwatch/docs/github/`. The baseline items outside it, and the
 first of the vendored ones:
 
 1. `AGENTS.md` → `docs/conventions/changes.md` (resolved by this change, which adds the page)
-2. `docs/README.md` → `StopWatch_product_page.pdf` (fetched by `scripts/fetch_docs.py`, gitignored)
+2. `docs/README.md` → `StopWatch_product_page.pdf` (fetched by `devices/stopwatch/scripts/fetch_docs.py`, gitignored)
 3. `docs/README.md` → `hardware/` (fetched, gitignored)
 4. `docs/README.md` → `datasheets/` (fetched, gitignored)
-5. `docs/github/M5GFX.md` → `docs/UnitRCA.md`
-6. `docs/github/M5GFX.md` → `docs/README.md`
-7. `docs/github/M5GFX.md` → `LICENSE`
-8. `docs/github/M5GFX.md` → `src/lgfx/utility/lgfx_tjpgd.c`
-9. `docs/github/M5IOE1.md` → `LICENSE`
-10. `docs/github/M5PM1.md` → `README_FUNCTION_EN.md`
-11. `docs/github/M5StopWatch-PowerDemo.md` → `tests/l0_shutdown/README.md` (and 17 more `tests/…`)
-12. `docs/github/M5StopWatch-PowerDemo.md` → `THIRD_PARTY_NOTICES.md`
-13. `docs/github/M5Unified.md` → `examples/Basic/HowToUse/HowToUse.ino` (and 8 more `examples/…`)
-14. `docs/github/hermes-gadget-sdk_STOPWATCH.md` → `server/README.md`
-15. `docs/github/hermes-gadget-sdk_STOPWATCH.md` → `docs/hardware-validation.md`
+5. `devices/stopwatch/docs/github/M5GFX.md` → `docs/UnitRCA.md`
+6. `devices/stopwatch/docs/github/M5GFX.md` → `docs/README.md`
+7. `devices/stopwatch/docs/github/M5GFX.md` → `LICENSE`
+8. `devices/stopwatch/docs/github/M5GFX.md` → `src/lgfx/utility/lgfx_tjpgd.c`
+9. `devices/stopwatch/docs/github/M5IOE1.md` → `LICENSE`
+10. `devices/stopwatch/docs/github/M5PM1.md` → `README_FUNCTION_EN.md`
+11. `devices/stopwatch/docs/github/M5StopWatch-PowerDemo.md` → `tests/l0_shutdown/README.md` (and 17 more `tests/…`)
+12. `devices/stopwatch/docs/github/M5StopWatch-PowerDemo.md` → `THIRD_PARTY_NOTICES.md`
+13. `devices/stopwatch/docs/github/M5Unified.md` → `examples/Basic/HowToUse/HowToUse.ino` (and 8 more `examples/…`)
+14. `devices/stopwatch/docs/github/hermes-gadget-sdk_STOPWATCH.md` → `server/README.md`
+15. `devices/stopwatch/docs/github/hermes-gadget-sdk_STOPWATCH.md` → `docs/hardware-validation.md`
 
 Items 2–4, decided in phase 1: the link check skips a target that is gitignored (`git check-ignore`),
 which covers item 2; `hardware/` and `datasheets/` hold only gitignored PDFs, so the directories do
 not exist in a clone and `docs/README.md` now names them as "fetched, not committed" without a link.
-`docs/github/M5PM1.md`'s byte-order mark stays (vendored); the link check reads files as
+`devices/stopwatch/docs/github/M5PM1.md`'s byte-order mark stays (vendored); the link check reads files as
 `utf-8-sig`.
 
 ### Phase 1 (2026-11-22, issue 20261123-2436)
@@ -283,7 +283,7 @@ MD029 26, MD038 16, MD004 14, MD058 13, MD036 6, MD056 4, MD033 3, MD041 2, MD00
 Fixed in the `.md` files (39 files, +332 −89 lines, nearly all inserted blank lines): MD022, MD031,
 MD032, MD058 (blank lines), MD040 (59 fences marked `text`, 2 `sh`), MD004 (`ui-animation.md`),
 MD009, MD012, MD041 (`UI-V2.md`'s superseded note moved below its H1), MD056 (`|` escaped in
-table code spans in `atlas/CONTRACT.md` and `daemon/README.md`, which GitHub rendered as extra
+table code spans in `devices/stopwatch/atlas/CONTRACT.md` and `daemon/README.md`, which GitHub rendered as extra
 columns) and MD033 (`<fw>` and `Promise<number>`, which GitHub dropped as HTML). The rest are off
 or scoped, as listed in §5.
 

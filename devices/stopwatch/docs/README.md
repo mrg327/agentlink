@@ -1,6 +1,6 @@
 # M5Stack StopWatch (SKU C152) documentation
 
-This is a local mirror of the vendor documentation for the M5Stack StopWatch. To regenerate it, run `uv run scripts/fetch_docs.py`.
+This is a local mirror of the vendor documentation for the M5Stack StopWatch. To regenerate it, run `uv run scripts/fetch_docs.py` from this device's root (`devices/stopwatch/`).
 
 ## Quick facts
 

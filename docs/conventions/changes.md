@@ -66,13 +66,13 @@ commit, or the next agent's check fails on a change it did not make.
 
 | Source changed | Regenerate | Commit |
 |---|---|---|
-| firmware C read by the Atlas (`nav.c`, screens, gestures, palette) | `python3 atlas/tools/extract.py` | `atlas/data/facts.json` |
-| firmware UI that the Atlas watch runs | `atlas/wasm/build.sh` | `atlas/vendor/watch.*` |
-| `design/mote/mote.toml` or `gen.py` (the Mote's look) | `python3 design/mote/gen.py` | the files it lists (`design/mote/README.md`) |
+| firmware C read by the Atlas (`nav.c`, screens, gestures, palette) | `python3 devices/stopwatch/atlas/tools/extract.py` | `devices/stopwatch/atlas/data/facts.json` |
+| firmware UI that the Atlas watch runs | `devices/stopwatch/atlas/wasm/build.sh` | `devices/stopwatch/atlas/vendor/watch.*` |
+| `devices/stopwatch/design/mote/mote.toml` or `gen.py` (the Mote's look) | `python3 devices/stopwatch/design/mote/gen.py` | the files it lists (`devices/stopwatch/design/mote/README.md`) |
 | `protocol/agentlink.cddl` or the vector generator | `uv run protocol/tools/gen_vectors.py` | `protocol/vectors/*.json` |
 
-The verify side of each is `python3 atlas/tools/extract.py --check`,
-`python3 design/mote/gen.py --check` and `git diff --exit-code protocol/vectors` (see [issues/README.md](../../issues/README.md#checks-to-run-before-closing)).
+The verify side of each is `python3 devices/stopwatch/atlas/tools/extract.py --check`,
+`python3 devices/stopwatch/design/mote/gen.py --check` and `git diff --exit-code protocol/vectors` (see [issues/README.md](../../issues/README.md#checks-to-run-before-closing)).
 Marking generated files with a header and `linguist-generated` is in [structure.md](structure.md).
 `planned: phase 2`
 
@@ -147,13 +147,15 @@ history at 2026-11-22):
 | `daemon` | 25 | `jobs`, `keys`, `protocol` | 4 each |
 | `ui` | 23 | `sim` | 3 |
 | `docs` | 22 | `power`, `gauges`, `core` | 3 each |
-| `firmware` | 18 | `ota`, `nav`, `ble`, `trackpad`, `tools/board`, `agentlink` | 2 each |
+| `firmware` | 18 | `ota`, `nav`, `ble`, `trackpad`, `devices/stopwatch/tools/board`, `agentlink` | 2 each |
 | `atlas` | 13 | `ask`, `build`, `display`, `hook`, `hooks`, `perf`, `pointer`, `proto`, `queue`, `remote`, `sound`, `ui_ota`, `ui_voice` | 1 each |
-| `watch` | 9 | `firmware/sim/atlas`, `agentlink-hook/cli` | 1 each |
+| `watch` | 9 | `devices/stopwatch/firmware/sim/atlas`, `agentlink-hook/cli` | 1 each |
 | `voice`, `board` | 5 each | | |
 
 - **CHG-23. Pick from these areas.** Top-level components: `firmware`, `sim`, `daemon`, `protocol`,
-  `atlas`, `bench`, `board`, `tools`, `scripts`, `docs`, `ci`, `issue`. Inside a component, a module
+  `atlas`, `bench`, `board`, `tools`, `scripts`, `docs`, `ci`, `issue`; `stopwatch` for a change
+  across the StopWatch's directory (`devices/stopwatch/`) that no narrower area covers. The
+  device's components keep their names (`firmware`, `sim`, `atlas`, `bench`, `board`). Inside a component, a module
   or crate name is fine when the change stays in it: `ui`, `nav`, `power`, `ble`, `ota`, `voice`,
   `jobs`, `keys`, `core` (firmware); `agentlinkd`, `agentlink`, `hook` (daemon). Spell each one
   one way: `issue` not `issues`, `protocol` not `proto`, `sim` not `simulator`. `review`;

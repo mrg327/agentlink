@@ -85,7 +85,7 @@ The stretch goals are approve/deny, canned replies, and push-to-talk STT. There 
 4. **Firmware = portable core + board support package (BSP).**
 
    ```text
-   firmware/
+   devices/stopwatch/firmware/
      core/        protocol, session model, state, power policy hooks, UI logic (LVGL), haptic patterns
      boards/
        stopwatch/ CO5300+CST820B+M5PM1/M5IOE1+BMI270+ES8311 init, pin map, power mgmt
@@ -154,7 +154,7 @@ Priority for sorting: `needs_input > error > done(unseen) > working > idle > don
 
 **Physical:** The device hangs face-out. When the user lifts it, it faces the user. The IMU detects the lift and tilt, which drives wake and display rotation. **[D] Q3:** lanyard. At rest the screen faces outward, and the user lifts it to read. The device wakes on lift, and the IMU picks the orientation (0° or 180°).
 
-> **Update:** the glance/list/detail navigation below is superseded by the single Ring screen, implemented per [UI-RING.md](UI-RING.md). The gesture table at the end of this section is updated; items 1–3 are kept for history.
+> **Update:** the glance/list/detail navigation below is superseded by the single Ring screen, implemented per [UI-RING.md](../../devices/stopwatch/docs/design/UI-RING.md). The gesture table at the end of this section is updated; items 1–3 are kept for history.
 
 **Screen map [D] (superseded):**
 
@@ -318,8 +318,8 @@ Reasoning: Arduino locks the sdkconfig, and we need control of sleep, BLE, PSRAM
 ```text
 protocol/     schema (CDDL or .proto) + generated Rust/C bindings + test vectors
 daemon/       Rust workspace: agentlinkd, agentlink-hook, agentlink-cli (pair/status), crates for sources/focus/transport
-firmware/     ESP-IDF project: core/ + boards/stopwatch/ (+ future boards)
-simulator/    LVGL SDL build of firmware/core with a WS transport
+devices/stopwatch/firmware/     ESP-IDF project: core/ + boards/stopwatch/ (+ future boards)
+devices/stopwatch/simulator/    LVGL SDL build of devices/stopwatch/firmware/core with a WS transport
 docs/
 ```
 

@@ -19,8 +19,10 @@ in `README.md`.
 
 Read the `AGENTS.md` for the directory you work in. Each names the check to run, where new code goes
 and the gotchas found there (each directory's `CLAUDE.md` loads it):
-[firmware](firmware/AGENTS.md), [simulator](simulator/AGENTS.md), [daemon](daemon/AGENTS.md),
-[protocol](protocol/AGENTS.md), [atlas](atlas/AGENTS.md), [bench](bench/AGENTS.md).
+[daemon](daemon/AGENTS.md), [protocol](protocol/AGENTS.md), and the StopWatch's
+([devices/stopwatch](devices/stopwatch/AGENTS.md)): [firmware](devices/stopwatch/firmware/AGENTS.md),
+[simulator](devices/stopwatch/simulator/AGENTS.md), [atlas](devices/stopwatch/atlas/AGENTS.md),
+[bench](devices/stopwatch/bench/AGENTS.md). Core never reads `devices/` (structure.md S-DEV-01).
 
 ## Conventions and checks
 
@@ -44,5 +46,5 @@ Once per clone, `git config core.hooksPath scripts/hooks` makes git check each c
 Commit subjects are `area: summary (issue ID)`, as in `git log` ([changes.md](docs/conventions/changes.md)).
 
 **Project tenet: glyphs over words.** We should use the least amount of text possible and represent
-information via an image or glyph whenever possible (`README.md` Principles 4, `docs/design/UI-V3.md`
-§1.7). Apply it to every watch screen you add or change.
+information via an image or glyph whenever possible (`README.md` Principles 4,
+`devices/stopwatch/docs/design/UI-V3.md` §1.7). Apply it to every watch screen you add or change.
