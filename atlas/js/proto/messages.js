@@ -33,8 +33,9 @@ const SPECS = {
     mic: [5, 'bool'],
     batt: [6, 'bool'],
     max_msg: [7, 'uint'],
-    feats: [8, 'enums:feature'], // an open list: a flag not in ENUMS stays a number
+    feats: [8, 'enums:feature'], // flags 0-8 (PROTO-13b); a flag not in ENUMS stays a number
     ext: [9, 'any'],
+    feats_more: [10, 'enums:feature'], // flags 9 and up, an open list
   },
   hello: {
     proto: [0, 'ints'],

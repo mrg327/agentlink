@@ -21,14 +21,14 @@ step passed, 1 when any failed, 2 on bad usage.
 
 | Step | Passes when |
 |---|---|
-| `hello` | The first message is a well-formed `hello`: `proto` is `[0, minor]`, `dev` has class, board, fw and an 8-byte uid, `caps` has the required keys, and `feats` is a list of unsigned integers (unknown numbers are fine) |
+| `hello` | The first message is a well-formed `hello`: `proto` is `[0, minor]`, `dev` has class, board, fw and an 8-byte uid, `caps` has the required keys, `feats` (key 8) holds only flags 0-8, which a daemon before 0.25 can read, and `feats_more` (key 10), if sent, is a list of unsigned integers (unknown numbers are fine) |
 | `welcome` | After `welcome` the device still answers `ping` with `pong` |
 | `snapshot` | Same, after the `snapshot_two` vector |
 | `delta` | Same, after the `session_delta_done` vector |
 | `attention` | The device answers the `attention_approval` request (its expiry moved into the future) with `approve`, `deny` or `reply` |
 | `answer` | The answer is one `acts` offers, names the request's `rid` and `sid`, and an approve carries `hold_ms` of at least 1000 |
 | `unknown` | It survives a delta with unknown keys, an envelope with an unknown key and the unassigned types 31, 63 and 95 |
-| `unclaimed` | It survives one message of each extension it did not claim in `feats` (voice 4, debug 6, keys 8) |
+| `unclaimed` | It survives one message of each extension it did not claim in `feats` or `feats_more` (voice 4, debug 6, keys 8) |
 | `resync` | After a fresh `snapshot` with only session 3, it answers a request on session 3 |
 | `envelopes` | Everything it sent was a binary CBOR envelope `{0: type, 1: id, 3: body}`, with ids that only go up (a new `hello` restarts them) |
 

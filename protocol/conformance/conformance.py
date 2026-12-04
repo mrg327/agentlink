@@ -8,14 +8,15 @@
 The device under test connects to this runner over WebSocket as it would to agentlinkd, or the
 runner dials it with --connect. The runner then drives one scripted link and reports each step:
 
-  hello        the device sends a well-formed `hello` (proto, dev, caps with an open `feats` list)
+  hello        the device sends a well-formed `hello` (proto, dev, caps; flags 0-8 in `feats`,
+               later ones in `feats_more`)
   welcome      it takes a `welcome` and still answers `ping`
   snapshot     it takes a `snapshot` (protocol/vectors snapshot_two)
   delta        it takes a `session` delta
   attention    it shows a request and answers it (approve or deny, as `acts` allows)
   answer       the answer names the request, its session and, for approve, a hold of >= 1 s
   unknown      it survives unknown keys, an unknown key in the envelope and unknown message types
-  unclaimed    it survives messages of extensions it did not claim in `feats`
+  unclaimed    it survives messages of extensions it did not claim
   resync       after a fresh `snapshot` it answers a request on a session only that snapshot has
   envelopes    every message it sent was an envelope, with ids that only go up
 
@@ -58,9 +59,11 @@ ACT_APPROVE, ACT_DENY = 0, 1
 CLEAR_ANSWERED_DEV = 1
 SERVER_PROTO = [0, 25]  # what this runner answers in `welcome`, as agentlinkd does today
 MIN_HOLD_MS = 1000  # agentlinkd refuses an approval held for less (PROTOCOL.md §5)
+FEATS_LAST = 8  # caps.feats (key 8) holds flags 0-8 only; later ones go in feats_more (key 10)
 
-# Optional groups by their `feats` number, with one vector each. A device that does not claim a
-# group must still survive one of its messages arriving. Only numbers that exist today.
+# Optional groups by their flag number (`feats` / `feats_more`), with one vector each. A device
+# that does not claim a group must still survive one of its messages arriving. Only numbers that
+# exist today.
 EXTENSIONS = {4: ("voice", "transcript"), 6: ("debug", "dbg_ui_state_req"), 8: ("keys", "kb_cands")}
 # Unassigned types: the top of the base range, of the extension range and of the debug range.
 UNKNOWN_TYPES = (31, 63, 95)
@@ -216,9 +219,25 @@ def check_hello(body: Any) -> list[str]:
     if not isinstance(caps.get(1), list):
         bad.append("caps.input (key 1) is not a list")
     feats = caps.get(8)
-    if not (isinstance(feats, list) and all(isinstance(f, int) and f >= 0 for f in feats)):
-        bad.append("caps.feats (key 8) is not a list of unsigned integers")
+    if not (
+        isinstance(feats, list) and all(isinstance(f, int) and 0 <= f <= FEATS_LAST for f in feats)
+    ):
+        bad.append(
+            f"caps.feats (key 8) is not a list of flags 0-{FEATS_LAST}: a daemon before 0.25 "
+            "refuses the hello, so later flags go in feats_more (key 10)"
+        )
+    more = caps.get(10, [])
+    if not (isinstance(more, list) and all(isinstance(f, int) and f >= 0 for f in more)):
+        bad.append("caps.feats_more (key 10) is not a list of unsigned integers")
     return bad
+
+
+def claimed(caps: Any) -> set[int]:
+    """The device's flags: caps.feats and caps.feats_more as one set (PROTO-13b)."""
+    if not isinstance(caps, dict):
+        return set()
+    flags = [*caps.get(8, []), *caps.get(10, [])]
+    return {f for f in flags if isinstance(f, int)}
 
 
 def is_answer(rid: int) -> Any:
@@ -265,7 +284,7 @@ async def drive(link: Link, args: argparse.Namespace, report: Report) -> None:
         return
     bad = check_hello(hello[BODY])
     dev, caps = hello[BODY].get(1, {}), hello[BODY].get(2, {})
-    feats = caps.get(8, []) if isinstance(caps, dict) else []
+    feats = sorted(claimed(caps))
     report.add(
         "hello",
         not bad,

@@ -34,9 +34,11 @@ static bool decode_display_caps(zcbor_state_t *state, struct display_caps *resul
 static bool decode_repeated_display_caps_m(zcbor_state_t *state, struct display_caps_m *result);
 static bool decode_input_kind(zcbor_state_t *state, struct input_kind_r *result);
 static bool decode_repeated_caps_uint2uint(zcbor_state_t *state, struct caps_uint2uint *result);
+static bool decode_repeated_caps_uint0_l_uint0(zcbor_state_t *state, uint32_t *result);
 static bool decode_repeated_ext_minors_tstruint(zcbor_state_t *state, struct ext_minors_tstruint *result);
 static bool decode_ext_minors(zcbor_state_t *state, struct ext_minors *result);
 static bool decode_repeated_caps_ext_minors_m(zcbor_state_t *state, struct caps_ext_minors_m *result);
+static bool decode_repeated_caps_uint_l(zcbor_state_t *state, struct caps_uint_l_r *result);
 static bool decode_caps(zcbor_state_t *state, struct caps *result);
 static bool decode_repeated_hello_uint3uint(zcbor_state_t *state, struct hello_uint3uint *result);
 static bool decode_hello(zcbor_state_t *state, struct hello *result);
@@ -386,6 +388,18 @@ static bool decode_repeated_caps_uint2uint(
 	return res;
 }
 
+static bool decode_repeated_caps_uint0_l_uint0(
+		zcbor_state_t *state, uint32_t *result)
+{
+	zcbor_log("%s\r\n", __func__);
+
+	bool res = (((zcbor_uint32_decode(state, (&(*result))))
+	&& ((((*result) <= 8)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))));
+
+	log_result(state, res, __func__);
+	return res;
+}
+
 static bool decode_repeated_ext_minors_tstruint(
 		zcbor_state_t *state, struct ext_minors_tstruint *result)
 {
@@ -428,6 +442,25 @@ static bool decode_repeated_caps_ext_minors_m(
 	return res;
 }
 
+static bool decode_repeated_caps_uint_l(
+		zcbor_state_t *state, struct caps_uint_l_r *result)
+{
+	zcbor_log("%s\r\n", __func__);
+
+	bool res = ((((zcbor_uint32_expect(state, (10))))
+	&& (zcbor_list_start_decode(state) && ((zcbor_multi_decode(0, 16, &(*result).caps_uint_l_uint_count, (zcbor_decoder_t *)zcbor_uint32_decode, state, (*&(*result).caps_uint_l_uint), sizeof(uint32_t))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state))));
+
+	if (false) {
+		/* For testing that the types of the arguments are correct.
+		 * A compiler error here means a bug in zcbor.
+		 */
+		zcbor_uint32_decode(state, (*&(*result).caps_uint_l_uint));
+	}
+
+	log_result(state, res, __func__);
+	return res;
+}
+
 static bool decode_caps(
 		zcbor_state_t *state, struct caps *result)
 {
@@ -448,18 +481,20 @@ static bool decode_caps(
 	&& (((zcbor_uint32_expect(state, (7))))
 	&& (zcbor_uint32_decode(state, (&(*result).caps_uint7uint))))
 	&& (((zcbor_uint32_expect(state, (8))))
-	&& (zcbor_list_start_decode(state) && ((zcbor_multi_decode(0, 16, &(*result).caps_uint_l_uint_count, (zcbor_decoder_t *)zcbor_uint32_decode, state, (*&(*result).caps_uint_l_uint), sizeof(uint32_t))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state)))
-	&& zcbor_present_decode(&((*result).caps_ext_minors_m_present), (zcbor_decoder_t *)decode_repeated_caps_ext_minors_m, state, (&(*result).caps_ext_minors_m))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_map_end_decode(state))));
+	&& (zcbor_list_start_decode(state) && ((zcbor_multi_decode(0, 12, &(*result).caps_uint0_l_uint0_count, (zcbor_decoder_t *)decode_repeated_caps_uint0_l_uint0, state, (*&(*result).caps_uint0_l_uint0), sizeof(uint32_t))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state)))
+	&& zcbor_present_decode(&((*result).caps_ext_minors_m_present), (zcbor_decoder_t *)decode_repeated_caps_ext_minors_m, state, (&(*result).caps_ext_minors_m))
+	&& zcbor_present_decode(&((*result).caps_uint_l_present), (zcbor_decoder_t *)decode_repeated_caps_uint_l, state, (&(*result).caps_uint_l))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_map_end_decode(state))));
 
 	if (false) {
 		/* For testing that the types of the arguments are correct.
 		 * A compiler error here means a bug in zcbor.
 		 */
 		decode_input_kind(state, (*&(*result).caps_input_kind_m_l_input_kind_m));
-		zcbor_uint32_decode(state, (*&(*result).caps_uint_l_uint));
+		decode_repeated_caps_uint0_l_uint0(state, (*&(*result).caps_uint0_l_uint0));
 		decode_repeated_display_caps_m(state, (&(*result).display_caps_m));
 		decode_repeated_caps_uint2uint(state, (&(*result).caps_uint2uint));
 		decode_repeated_caps_ext_minors_m(state, (&(*result).caps_ext_minors_m));
+		decode_repeated_caps_uint_l(state, (&(*result).caps_uint_l));
 	}
 
 	log_result(state, res, __func__);

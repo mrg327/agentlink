@@ -67,10 +67,10 @@ The rules that matter most:
   deliberate act before it sends one.
 - **Ids go up.** Each side numbers its messages on a link, and a `hello` starts over.
 - **Extensions are claimed.** Voice, the swipe keyboard, scrolling, debugging and the rest are
-  optional groups. A device claims them in `hello.caps.feats`; with an empty list it gets the base
-  protocol. The protocol stage of the split makes `feats` an open list of numbers, gates every
-  optional group on it, and moves the extensions into their own schema files
-  ([SPLIT.md](../design/SPLIT.md) §3.3).
+  optional groups. A device claims them with flags in `hello.caps.feats` (flags 0-8 only) and
+  `caps.feats_more` (flags 9 and up, an open list of numbers); with no flags it gets the base
+  protocol. The protocol stage of the split adds `feats_more`, gates every optional group on the
+  flags, and moves the extensions into their own schema files ([SPLIT.md](../design/SPLIT.md) §3.3).
 
 ## Path 1: speak the protocol over WebSocket
 

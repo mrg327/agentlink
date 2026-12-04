@@ -61,7 +61,7 @@ fn unknown_feature_flags_are_ignored_but_kept() {
     assert!(h.caps.feats.contains(&Feature::Usage));
     assert_eq!(h.caps.feats.len(), 13, "flag 40 is not a Feature");
     assert_eq!(
-        h.caps.feats.wire().last(),
+        h.caps.feats.wire_more().and_then(|m| m.last()),
         Some(&40),
         "but it is kept for re-encoding"
     );
