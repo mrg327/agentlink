@@ -1,11 +1,11 @@
 ---
 id: 20261204-f887
 title: Split stage 0-1: daemon seam, CoreCtx and the agentlink-stopwatch crate
-status: open
+status: claimed
 severity: med
 area: daemon
 platforms: all
-owner:
+owner: claude-code/cloud@cloud
 created: 2026-12-04T17:59:14Z
 reporter: claude-code/cloud@cloud
 reported_on: linux-x86_64
@@ -29,3 +29,4 @@ Stages 0 (daemon part) and 1 of docs/design/SPLIT.md, parent 20261204-70c6.
 ## Log
 
 - 2026-12-04T17:59:15Z · claude-code/cloud@cloud · linux-x86_64 · c6bc1f5: filed
+- 2026-12-04T18:05:18Z · claude-code/cloud@cloud · linux-x86_64 · f02ad90: claimed
