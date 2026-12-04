@@ -30,3 +30,4 @@ Stage 3 of docs/design/SPLIT.md, parent 20261204-70c6: move firmware, simulator,
 
 - 2026-12-04T17:59:15Z · claude-code/cloud@cloud · linux-x86_64 · c6bc1f5: filed
 - 2026-12-04T19:15:15Z · claude-code/cloud@cloud · linux-x86_64 · 0e617b4: claimed
+- 2026-12-04T19:49:08Z · claude-code/cloud@cloud · linux-x86_64 · 3171b9a+dirty: Stage 3 built: devices/stopwatch holds firmware, simulator, bench, Atlas, design, tools/board, scripts, OTA fixtures, its four crates (agentlink-stopwatch, agentlink-delta, agentlinkd-stopwatch, agentlink-stopwatch-cli) and its docs. CLI runs agentlink-<name> (git-style); S-DEV-01 at zero. Checks: format structure docs lint protocol atlas daemon sim firmware pass, except the known lint_py mypy on copilot_desktop_e2e.py and commits on 12f4a36; e2e: all pass but presence_e2e (systemd-inhibit). As built in SPLIT.md 3.11.

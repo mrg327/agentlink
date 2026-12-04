@@ -8,8 +8,9 @@ summary: Core agentlink and per-device modules, split in stages that keep every 
 
 # Splitting core agentlink from the devices
 
-Code today: `daemon/` (core and StopWatch mixed), `firmware/`, `simulator/`, `bench/`, `protocol/`,
-`atlas/`, `design/`. Issue `20261204-70c6`. The owner accepted the decisions in §2 on 2026-12-04; stages 0-3 are tracked as
+Code before the split: `daemon/` (core and StopWatch mixed), `firmware/`, `simulator/`, `bench/`,
+`protocol/`, `atlas/`, `design/`. After stage 3 (§3.11) everything of the StopWatch's is under
+`devices/stopwatch/`. Issue `20261204-70c6`. The owner accepted the decisions in §2 on 2026-12-04; stages 0-3 are tracked as
 `20261204-f887` and `20261204-737a` (stage 0 and 1), `20261204-ff51` (stage 2) and `20261204-c847`
 (stage 3).
 
@@ -119,7 +120,7 @@ Accepted by the owner on 2026-12-04, each over its runner-up.
 | CLI | `status`, `hooks`, `trace`, `graph`, `remote`, `ssh`, `shell-init`, `decode`, `notify` | `pair`, `devices`, `ota`, `bench`, `power`, `device`, registered by the module |
 | Protocol | `protocol/` base and extensions, vectors, transport bindings (USB COBS and CRC, BLE fragmentation, WebSocket) as separate docs | its codec generation, its board constants (BLE UUIDs, USB VID/PID, MTU quirks), the OTA fixtures |
 | Firmware, simulator, bench, board | | `devices/stopwatch/{firmware,simulator,bench,board}` |
-| Atlas, `design/mote`, docs, issues, `scripts/check` | stay in core (D5, D6) | device design docs move with it (§3.4) |
+| Atlas, `design/`, docs, issues, `scripts/check` | docs about every device, issues (until stage 4, D6), `scripts/check` | the Atlas (D5), `design/` and the design board (D8), its design docs, research and vendor pages (§3.4, §3.11) |
 
 About 9 to 11 k lines of the daemon's Rust (a quarter of it) move to the module; core keeps about 25 k.
 
@@ -192,9 +193,11 @@ because the daemon infers its capabilities from its minor, and the next firmware
 Move the StopWatch into `devices/stopwatch/` inside this repository:
 
 ```text
-core:    daemon/  protocol/  atlas/  design/mote/  docs/  issues/  scripts/  tools/linux/
-device:  devices/stopwatch/{firmware, simulator, bench, board, daemon (agentlink-stopwatch crate),
-         docs (FIRMWARE, MOTION, BOARD, BENCH, GLYPHS, UI-*, UX-PROFILE, EXPERIMENTS, vendor pages)}
+core:    daemon/  protocol/  examples/  docs/  issues/  scripts/  tools/{lint,linux}/
+device:  devices/stopwatch/{firmware, simulator, bench, index.html, atlas, design, tools/board,
+         scripts, protocol/fixtures/ota, daemon (agentlink-stopwatch, agentlink-delta,
+         agentlinkd-stopwatch, agentlink-stopwatch-cli; tools/), docs (FIRMWARE, MOTION, BOARD,
+         BENCH, GLYPHS, UI-*, UX-PROFILE, EXPERIMENTS, research, vendor pages)}
 ```
 
 Shared docs stay in `docs/design/` (DESIGN, PROTOCOL, POWER, MULTI-LINK and the agent features:
@@ -375,6 +378,72 @@ What the daemon side of stages 0 and 1 built differently from §3.2 and §3.6:
   kept honest against the firmware by `scripts/check.d/watch_buffers.py` (`scripts/check structure`).
 - **Feature gates for modules**: `Device::claims(Feature)` and `CAPS_MINOR` are public, so a module
   gates its own groups the way core does (§3.9).
+
+### 3.11 As built: stage 3, the StopWatch under `devices/stopwatch/` (issue 20261204-c847)
+
+`devices/stopwatch/` is laid out as the root of `m5-stopwatch-agentlink`: `firmware/`, `simulator/`,
+`bench/`, `index.html` and `atlas/` (D5), `design/` and `tools/board/` (D8), `scripts/` (`atlas`,
+`fetch_docs.py`, `watch_buffers.py`), `protocol/fixtures/ota/`, `daemon/crates/` and `daemon/tools/`,
+and `docs/` (its design docs with their own generated index, research, guides and the vendor
+pages), with its own `README.md`, `AGENTS.md` and `CLAUDE.md`. The first commit only moves (`git
+mv`, so `git log --follow` works); the fixes follow in separate commits. What differs from §3.1 to
+§3.6:
+
+- **More moved than §3.1 listed.** `agentlink-delta` (only the watch's OTA uses it) and the OTA
+  fixtures went with the device; so did five research pages about the watch, three vendor guides
+  and the e2e tests of its own features (`ota_e2e.py`, `power_e2e.py`, `trust_e2e.py`).
+- **The CLI has no device code.** Its `stopwatch` feature is gone. `agentlink <name>` runs
+  `agentlink-<name>` from next to the binary or from `PATH`, as git does, and `--help` lists the
+  ones it finds (`--json` before the name is passed on first). The watch's commands are the crate
+  `agentlink-stopwatch-cli`, one binary per command: `agentlink-pair`, `-devices`, `-ota`,
+  `-power`, `-bench`, `-device`. This replaces §3.10's "`register_cli` is not there": a device
+  ships commands without core linking them.
+- **`agentlinkd-stopwatch`** is the daemon §3.8 path 2 describes, built from the device's side
+  (`Core::new()`, the `StopWatch` module, `run()`); the device's e2e tests run it. `agentlinkd`
+  keeps its `stopwatch` feature until stage 4, so `cargo run -p agentlinkd` still serves the watch.
+- **One workspace until stage 4.** The four device crates are members of `daemon/Cargo.toml` (by
+  `package.workspace = "../../../../../daemon"`), so `cargo` sees one lockfile and one target. The
+  device has its own copy of `clippy.toml` (clippy reads the nearest one up the tree); stage 4 also
+  needs its own `rustfmt.toml` and `Cargo.lock`.
+- **The device root and the core root.** `scripts/device-root` says `devices/stopwatch`, and core's
+  checks (`scripts/check`, `structure.py`, `doc_coverage.py`, `doc_meta.py`, `links.py`,
+  `lint_c.py`, `gen_names.py`) build the device's paths from it. The device's tools take their own
+  directory as the root and find core through `AGENTLINK_CORE_ROOT`, by default the git top level:
+  `regen.sh` and `extract.py` (the CDDL), the simulator's `CMakeLists.txt` and the crates' tests
+  (the vectors), the Atlas codec test and the e2e tests (`daemon/target`). In stage 4 that variable
+  points at the pinned core checkout.
+- **S-DEV-01 at zero** ("core never reads `devices/`", structure.md). It allows two files:
+  `daemon/Cargo.toml` (the members and `agentlinkd`'s optional dependency) and
+  `scripts/device-root`. Markdown, `issues/`, CI workflows, `CODEOWNERS`, the baselines and the
+  lint and format configs' path lists are exempt, because they describe or route the tree rather
+  than read it. No core crate may depend on a device crate except through that one feature.
+- **Commit areas.** The device's components keep their areas (`firmware`, `sim`, `atlas`, `bench`,
+  `board`); `stopwatch` is new, for a change across the device (changes.md CHG-23).
+
+**What core still carries that is the watch's look or limits** (D8), left for stage 4 or later
+because each is protocol or host behaviour every device gets today, not a file to move:
+`agentlink-core/src/text.rs` (the character set the watch's fonts draw, and the `HIDDEN` glyph
+stand-in), `agentlink-keys` (the watch keyboard's layout and lexicon; D4 keeps the decoder in core,
+the layout should come from the device), `agentlink-proto`'s field byte limits (sized to the watch's
+buffers, checked by the device's `watch_buffers.json`), and the minor gates in `device.rs`
+(`<FEATURE>_MINOR`, numbered by the watch's releases). Each wants a capability the device declares.
+
+**Cross references for stage 4.** Once `devices/stopwatch/` leaves, these must be cut or turned into
+URLs (`scripts/check structure` and `links.py` catch the code and Markdown ones):
+
+| From | To | What |
+|---|---|---|
+| `daemon/Cargo.toml` | the device crates | workspace members, `agentlinkd`'s `stopwatch` dependency: drop both |
+| `scripts/device-root` | `devices/stopwatch` | becomes `.` in the device repository, absent (or empty) in core |
+| `.github/workflows/*.yml`, `CODEOWNERS`, `.gitattributes`, `.gitignore`, `.clang-format-ignore`, `.clang-tidy`, `.editorconfig`, `.prettierignore`, `.markdownlint-cli2.jsonc`, `_typos.toml`, `ruff.toml`, `eslint.config.mjs`, `tsconfig.json` | device paths | each splits in two, one per repository |
+| `scripts/check.d/baselines/*.txt` | device findings | split by path |
+| `README.md`, `AGENTS.md`, `ARCHITECTURE.md`, `docs/design/README.md`, `daemon/README.md`, `daemon/AGENTS.md`, `daemon/tools/README.md`, `daemon/crates/agentlink-core/README.md`, `scripts/README.md`, `tools/README.md` | device README, AGENTS, design docs | links to become URLs |
+| `docs/conventions/*.md` (structure, c, js, python, docs, glossary, tooling, changes, protocol), `docs/design/{DESIGN,PROTOCOL,POWER,GAUGES,DONE-SUMMARY}.md`, `docs/guide/build-a-device.md`, `protocol/{AGENTS,README}.md`, `protocol/conformance/README.md`, `protocol/transport/{usb,ble,websocket}.md` | device paths named as examples | rewrite as "a device's `firmware/`" or URLs; the C and Atlas rules in `structure.md` and `c.md` move to the device |
+| `devices/stopwatch/**/AGENTS.md`, `README.md`, `docs/design/*.md` and `glyphs/*.md`, crate READMEs, `agentlink_proto/README.md` | core's `docs/conventions/`, `docs/design/` (PROTOCOL, POWER, GRAPH, ANSWER-WINDOW, LAST-MESSAGE, STANDING-RULES, GAUGES, JOBS, PRESENCE, DONE-SUMMARY, SPLIT), `AGENTS.md`, `daemon/AGENTS.md`, `issues/` | about 50 distinct relative link targets: URLs into core, or into the device's own `issues/` (D6) |
+| `devices/stopwatch/docs/design/README.md` | core's `issues/` | the generated issue links: `doc_meta.py` writes them relative to `issues/` |
+| `devices/stopwatch/index.html` | core's README and design docs | already URLs |
+| device tools (`regen.sh`, `extract.py`, `CMakeLists.txt`, `agentlink-stopwatch` tests, `proto_codecs.test.mjs`, `daemon/tools/*_e2e.py`) | core's `protocol/`, `daemon/target` | through `AGENTLINK_CORE_ROOT`: set it to the pinned core |
+| device crates' `Cargo.toml` | `agentlink-core`, `agentlink-proto` (workspace deps) | by git tag (§3.5) |
 
 ## 4. Checks
 
