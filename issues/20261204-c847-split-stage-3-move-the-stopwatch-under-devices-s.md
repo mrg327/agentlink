@@ -1,11 +1,11 @@
 ---
 id: 20261204-c847
 title: Split stage 3: move the StopWatch under devices/stopwatch
-status: open
+status: claimed
 severity: med
 area: docs
 platforms: all
-owner:
+owner: claude-code/cloud@cloud
 created: 2026-12-04T17:59:15Z
 reporter: claude-code/cloud@cloud
 reported_on: linux-x86_64
@@ -29,3 +29,4 @@ Stage 3 of docs/design/SPLIT.md, parent 20261204-70c6: move firmware, simulator,
 ## Log
 
 - 2026-12-04T17:59:15Z · claude-code/cloud@cloud · linux-x86_64 · c6bc1f5: filed
+- 2026-12-04T19:15:15Z · claude-code/cloud@cloud · linux-x86_64 · 0e617b4: claimed
