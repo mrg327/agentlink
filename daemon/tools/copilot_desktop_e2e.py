@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["cbor2", "websockets"]
+# ///
 """Copilot desktop end to end (STANDING-RULES.md §7, agentlink-core/src/copilot_desktop.rs).
 
 Copilot hook lines piped into the real `agentlink-hook copilot <event>` -> agentlinkd -> a fake
@@ -28,7 +32,9 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import cbor2
 import websockets
@@ -72,16 +78,16 @@ SESSION = "desk-1"
 ok = True
 
 
-def check(name, cond):
+def check(name: str, cond: object) -> None:
     """Print one PASS/FAIL line; any FAIL makes the run fail."""
     global ok
     print(("PASS " if cond else "FAIL ") + name)
     ok &= bool(cond)
 
 
-def payload(event, **extra):
+def payload(event: str, **extra: Any) -> str:
     """A Copilot hook payload for `event`, as the CLI writes it on stdin."""
-    p = {"sessionId": SESSION, "timestamp": int(time.time() * 1000), "cwd": PROJECT}
+    p: dict[str, Any] = {"sessionId": SESSION, "timestamp": int(time.time() * 1000), "cwd": PROJECT}
     if event == "permissionRequest":
         p["hookName"] = "permissionRequest"
         p["permissionSuggestions"] = []
@@ -89,12 +95,12 @@ def payload(event, **extra):
     return json.dumps(p)
 
 
-def perm(cmd):
+def perm(cmd: str) -> str:
     """A permissionRequest for a bash command."""
     return payload("permissionRequest", toolName="bash", toolInput={"command": cmd})
 
 
-def ran(cmd, result="success"):
+def ran(cmd: str, result: str = "success") -> str:
     """The postToolUse after a bash command ran (or was denied)."""
     return payload(
         "postToolUse",
@@ -112,7 +118,7 @@ class Hook:
     one under a terminal.
     """
 
-    def __init__(self, event, stdin, terminal=False):
+    def __init__(self, event: str, stdin: str, terminal: bool = False) -> None:
         self.t0 = time.time()
         self.took = 0.0
         d = Path(tempfile.mkdtemp(dir=HOME))
@@ -141,7 +147,7 @@ class Hook:
             check=True,
         )
 
-    def _raw(self, line):
+    def _raw(self, line: dict[str, Any]) -> None:
         got = b""
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(f"{HOME}/hook.sock")
@@ -156,7 +162,7 @@ class Hook:
         self.out_path.write_bytes(got)
         self.done_path.touch()
 
-    async def done(self, timeout):
+    async def done(self, timeout: float) -> bool:
         """Wait for the hook to exit; True if it did within `timeout` s."""
         end = time.time() + timeout
         while not self.done_path.exists() and time.time() < end:
@@ -165,7 +171,7 @@ class Hook:
         return self.done_path.exists()
 
     @property
-    def out(self):
+    def out(self) -> str | None:
         """What the hook printed for Copilot."""
         return self.out_path.read_text() if self.out_path.exists() else None
 
@@ -173,16 +179,16 @@ class Hook:
 class Dev:
     """A fake watch on the daemon's WebSocket, speaking proto 0.11."""
 
-    def __init__(self, ws):
+    def __init__(self, ws: Any) -> None:
         self.ws, self.next_id = ws, 10
 
-    async def hello(self):
+    async def hello(self) -> None:
         """Send hello as a proto 0.11 device, so attention carries the answer window."""
         h = cbor2.loads(hello_vec)
         h[3][0] = [0, 11]
         await self.ws.send(cbor2.dumps(h))
 
-    async def rx(self, want, timeout):
+    async def rx(self, want: Callable[[Any], bool], timeout: float) -> Any:
         """The first message `want` accepts within `timeout` s, else None."""
         end = time.time() + timeout
         while time.time() < end:
@@ -194,7 +200,7 @@ class Dev:
                 return m
         return None
 
-    async def cmd(self, op, sid, rid, arg=None):
+    async def cmd(self, op: int, sid: int, rid: int, arg: int | None = None) -> None:
         """Answer request `rid` of session `sid` with `op` (and `arg`: a Reply's option index)."""
         self.next_id += 1
         b = {0: op, 1: sid, 2: rid}
@@ -205,17 +211,17 @@ class Dev:
         await self.ws.send(cbor2.dumps({0: MT_CMD, 1: self.next_id, 3: b}))
 
 
-def shell_card(m):
+def shell_card(m: Any) -> bool:
     """An attention for a shell command."""
-    return m.get(0) == MT_ATT and m[3].get(3) == "Run shell command"
+    return bool(m.get(0) == MT_ATT and m[3].get(3) == "Run shell command")
 
 
-def ask_card(m):
+def ask_card(m: Any) -> bool:
     """An attention for the ask_user question below."""
-    return m.get(0) == MT_ATT and m[3].get(3) == "Color"
+    return bool(m.get(0) == MT_ATT and m[3].get(3) == "Color")
 
 
-def ask_user():
+def ask_user() -> str:
     """Copilot's preToolUse for an ask_user question with three choices."""
     schema = {"properties": {"color": {"type": "string", "title": "Color", "enum": COLORS}}}
     return payload(
@@ -228,33 +234,33 @@ def ask_user():
 COLORS = ["Red", "Green", "Blue"]
 
 
-def clear_of(rid):
+def clear_of(rid: int) -> Callable[[Any], bool]:
     """A clear of request `rid`."""
     return lambda m: m.get(0) == MT_CLEAR and m[3].get(0) == rid
 
 
-def lessons():
+def lessons() -> str:
     """The daemon's copilot_lesson trace lines, as text."""
-    out = []
+    out: list[str] = []
     for f in sorted(Path(f"{HOME}/trace").glob("*.jsonl")):
         out += [line for line in f.read_text().splitlines() if '"copilot_lesson"' in line]
     return "\n".join(out)
 
 
-async def step(event, stdin):
+async def step(event: str, stdin: str) -> Hook:
     """Run a hook that does not block (preToolUse, notification, postToolUse...) to its end."""
     h = Hook(event, stdin)
     await h.done(5)
     return h
 
 
-async def held(dev, cmd):
+async def held(dev: Dev, cmd: str) -> tuple[Hook, Any]:
     """Start a permissionRequest for `cmd` and wait for its card; (hook, card or None)."""
     h = Hook("permissionRequest", perm(cmd))
     return h, await dev.rx(shell_card, 5)
 
 
-async def with_watch():
+async def with_watch() -> None:
     """Every case with a watch linked."""
     async with websockets.connect(f"ws://127.0.0.1:{PORT}/") as ws:
         dev = Dev(ws)
@@ -367,7 +373,7 @@ async def with_watch():
         )
 
 
-async def main():
+async def main() -> None:
     """Install check, the watch cases, then one with no watch linked."""
     hooks = json.loads(Path(f"{USER}/.copilot/hooks/agentlink.json").read_text())
     timeout = hooks["hooks"]["permissionRequest"][0]["timeoutSec"]
