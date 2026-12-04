@@ -5,7 +5,7 @@ One doc per feature or subsystem, written before or with the code and kept true 
 [templates/design-doc.md](../conventions/templates/design-doc.md) and is named `<NAME>.md` in upper case
 with hyphens (structure.md S-NEW-07). Background research is in `docs/research/`. A device's own
 design docs live with it: the StopWatch's firmware, screens, glyphs, motion, bench and board are in
-[devices/stopwatch/docs/design/](../../devices/stopwatch/docs/design/README.md).
+[m5-stopwatch-agentlink's docs/design/](https://github.com/mrg327/m5-stopwatch-agentlink/blob/main/docs/design/README.md).
 
 The index below is generated from each doc's front matter (status, owner role, issue,
 `last_reviewed`, `summary`) by `python3 scripts/check.d/doc_meta.py --write`; `scripts/check docs`
@@ -22,7 +22,7 @@ the detail (what is not yet verified on the device, for example).
 | Doc | What it covers | Status | Issue | Reviewed |
 |---|---|---|---|---|
 | [DESIGN.md](DESIGN.md) | The overall design: requirements, architecture, decisions | accepted | – | 2026-11-22 |
-| [SPLIT.md](SPLIT.md) | Core agentlink and per-device modules, split in stages that keep every check green | accepted | [70c6](../../issues/20261204-70c6-split-core-agentlink-from-per-device-modules.md) | 2026-12-04 |
+| [SPLIT.md](SPLIT.md) | Core agentlink and per-device modules, split in stages that keep every check green | implemented | [70c6](../../issues/20261204-70c6-split-core-agentlink-from-per-device-modules.md) | 2026-12-04 |
 
 ### Protocol
 
@@ -44,7 +44,7 @@ the detail (what is not yet verified on the device, for example).
 | [GAUGES.md](GAUGES.md) | Plan usage and context on the watch (protocol 0.10) | implemented | [2777](../../issues/20261112-2777-usage-and-context-gauges-on-the-watch-plan-limit.md) | 2026-11-22 |
 | [JOBS.md](JOBS.md) | Terminal commands on the watch (protocol 0.9) | implemented | [2e5f](../../issues/20261111-2e5f-jobs-long-running-terminal-commands-on-the-watch.md) | 2026-11-22 |
 | [LAST-MESSAGE.md](LAST-MESSAGE.md) | Read what the agent said, answer what it asks (protocol 0.18) | implemented | [da11](../../issues/20261113-da11-read-the-agent-s-last-message-on-the-watch-then.md), [bcd9](../../issues/20261113-bcd9-answer-an-agent-s-multiple-choice-question-askus.md) | 2026-11-13 |
-| [MULTI-LINK.md](MULTI-LINK.md) | One watch, several machines | accepted | [101b](../../issues/20261114-101b-ble-links-to-several-machines-at-once-one-watch.md) | 2026-11-22 |
+| [MULTI-LINK.md](MULTI-LINK.md) | One watch, several machines | accepted | – | 2026-11-22 |
 | [PI.md](PI.md) | The pi coding agent extension | implemented | [f705](../../issues/20261116-f705-support-the-pi-coding-agent-sessions-steps-done.md) | 2026-11-16 |
 | [PRESENCE.md](PRESENCE.md) | Buzz when you are away, stay awake while work runs (protocol 0.12) | implemented | [fe75](../../issues/20261112-fe75-presence-aware-alerts-and-keep-awake-in-the-daem.md) | 2026-11-22 |
 | [REMOTE.md](REMOTE.md) | Remote sessions over SSH | implemented | [371b](../../issues/20261109-371b-remote-sessions-over-ssh-from-windows-machines-r.md), [e9b2](../../issues/20261109-e9b2-remote-sessions-live-test-from-windows-11-over-w.md) | 2026-11-22 |

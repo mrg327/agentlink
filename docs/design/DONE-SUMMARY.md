@@ -12,7 +12,7 @@ summary: What the turn did, at a glance (protocol 0.14)
 > device or against a live Claude Code session.
 >
 > On glass the summary is a row of marks since Sigil (issue 20261114-8c3d): see
-> [glyphs/WATCH-GAUGES-DONE.md](../../devices/stopwatch/docs/design/glyphs/WATCH-GAUGES-DONE.md) §3. The data, what gives way and the report's words
+> [glyphs/WATCH-GAUGES-DONE.md](https://github.com/mrg327/m5-stopwatch-agentlink/blob/main/docs/design/glyphs/WATCH-GAUGES-DONE.md) §3. The data, what gives way and the report's words
 > below are unchanged; where §4 describes a line of words, read that section instead.
 
 A finished agent card said little more than that it finished. It now says what the turn did: how many files it

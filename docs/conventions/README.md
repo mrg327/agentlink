@@ -7,6 +7,9 @@ last_reviewed: 2026-11-22
 
 # Conventions
 
+Paths here under the StopWatch's `firmware/`, `simulator/`, `atlas/`, `bench/`, `design/` and
+`tools/board/` are in its own repository, [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink).
+
 How code, docs and changes are written in this repository, and how each rule is checked. Issue
 20261122-db53 (phase 0). The research behind these choices compared Google, Microsoft, Linux, Zephyr,
 ESP-IDF, BARR-C, MISRA and CERT; the short version is: follow each ecosystem's own dominant standard
@@ -25,7 +28,7 @@ scripts/check --list       # what each area runs
 
 | Page | Covers |
 |---|---|
-| [c.md](c.md) | C in `devices/stopwatch/firmware/` and `devices/stopwatch/simulator/`: ESP-IDF style, naming, modules, errors, safety rules, Doxygen |
+| [c.md](c.md) | C in `firmware/` and `simulator/`: ESP-IDF style, naming, modules, errors, safety rules, Doxygen |
 | [rust.md](rust.md) | The `daemon/` workspace: API Guidelines, crate layering, errors, panics, lints, docs |
 | [python.md](python.md) | Python tools: Google style, Ruff, mypy, `uv run` scripts |
 | [js.md](js.md) | JavaScript: ESLint, JSDoc, `tsc --checkJs`, Prettier |
@@ -74,5 +77,5 @@ Baselines live in `scripts/check.d/baselines/`. When a change fixes findings, th
 "baseline can shrink": run the script with `--update-baseline` and commit the smaller file with the fix.
 
 Still open: Doxygen itself (not installed here; `doc_coverage.py` counts the same gap), clang-tidy for
-`devices/stopwatch/firmware/main` and the C++ board files (they are not in the simulator's compile database), and a
+`firmware/main` and the C++ board files (they are not in the simulator's compile database), and a
 scheduled job for `doc_meta.py --stale`.

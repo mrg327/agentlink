@@ -9,6 +9,9 @@ summary: 'What it lets the user do, in one line (the index shows it)'
 
 # Feature name: what it lets the user do, in one line
 
+Paths here under the StopWatch's `firmware/`, `simulator/`, `atlas/`, `bench/`, `design/` and
+`tools/board/` are in its own repository, [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink).
+
 Protocol 0.NN (§n) if it changes the wire. Code: `path/to/main/file.c`, `daemon/crates/…/x.rs`.
 Copy this file to `docs/design/FEATURE-NAME.md` and delete the hints in *italics*. Rules:
 [docs.md](../docs.md).
@@ -51,8 +54,8 @@ budgets that apply (internal RAM, BLE throughput, battery).*
 | Size | Test | Command |
 |---|---|---|
 | small | *unit test, one process, no I/O* | *`ctest -R …`, `cargo test -p …`* |
-| medium | *simulator script, mock daemon, protocol vectors* | *`devices/stopwatch/simulator/scripts/…`* |
-| large | *bench task on the real watch; boot log read after the flash* | *`agentlink bench devices/stopwatch/bench/tasks/….txt`* |
+| medium | *simulator script, mock daemon, protocol vectors* | *`simulator/scripts/…`* |
+| large | *bench task on the real watch; boot log read after the flash* | *`agentlink bench bench/tasks/….txt`* |
 
 ## 5. Later
 

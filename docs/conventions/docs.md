@@ -21,14 +21,11 @@ Each rule ends with how it is checked: `checked: <tool>`, `review`, or `planned:
 |---|---|---|
 | `README.md` | What the project is, the repository map, principles, setup | entry point |
 | `AGENTS.md` | What an agent must do and run here; a short map, not a manual | agent guide |
-| `docs/design/` | One design doc per feature or subsystem (`DESIGN.md`, `PROTOCOL.md`, `FIRMWARE.md`, …) | design |
-| `devices/stopwatch/docs/design/glyphs/` | Glyph specs for each screen | design |
+| `docs/design/` | One design doc per feature or subsystem (`DESIGN.md`, `PROTOCOL.md`, …); a device's are in its repository | design |
 | `docs/conventions/` | These pages: how code, docs and changes are written | reference |
 | `docs/research/` | Background research that informed a design | explanation |
-| `docs/guide/` | How to use the watch (vendored, below) and how to build a device for agentlink (`build-a-device.md`, ours) | how-to |
-| `devices/stopwatch/docs/github/`, `devices/stopwatch/docs/arduino/`, `devices/stopwatch/docs/esp_idf/`, `devices/stopwatch/docs/uiflow2/`, `devices/stopwatch/docs/tools/` | Vendor docs mirrored by `uv run devices/stopwatch/scripts/fetch_docs.py` | vendored |
+| `docs/guide/` | How to build a device for agentlink (`build-a-device.md`) | how-to |
 | `<component>/README.md` | How to build, test and run that component | reference |
-| `devices/stopwatch/atlas/CONTRACT.md` | The Atlas module contract and `facts.json` schema | reference |
 | `issues/` | The work log ([issues/README.md](../../issues/README.md)) | tracker |
 
 - **DOC-1. One canonical doc per topic.** Link to it; do not copy its content. If two docs disagree,
@@ -37,10 +34,14 @@ Each rule ends with how it is checked: `checked: <tool>`, `review`, or `planned:
   (`planned: phase 2`, the structure check)
 - **DOC-3. Every component has a `README.md`** saying what it is, how to build and test it, and
   where its design doc is. Keep it short; the design doc holds the reasoning. `planned: phase 2`
-- **DOC-4. Vendored docs are not edited by hand.** Re-run `devices/stopwatch/scripts/fetch_docs.py`. They are exempt
-  from the Markdown and link rules below. `review`
+- **DOC-4. Vendored docs are not edited by hand.** Re-run the script that fetched them (the
+  StopWatch's `scripts/fetch_docs.py` writes its vendor mirrors). They are exempt from the Markdown
+  and link rules below. Core has none today. `review`
 
 ### Component READMEs today (2026-11-22)
+
+A record from before the StopWatch moved to its own repository: its paths then sat under
+`devices/stopwatch/`.
 
 Have one: the root, `devices/stopwatch/firmware/`, `devices/stopwatch/firmware/components/core/`, `devices/stopwatch/simulator/`, `daemon/`, `protocol/`,
 `docs/`, `issues/`, `devices/stopwatch/tools/board/`, `tools/linux/bcm4350c0-le-fix/`, `devices/stopwatch/atlas/wasm/` (`devices/stopwatch/atlas/` has
@@ -114,11 +115,11 @@ is fixed.
 
 The project already records decisions inside design docs, dated and attributed:
 
-- `devices/stopwatch/docs/design/BENCH.md`: "Decisions (2026-11-22): no camera; the first tasks are …"
+- The StopWatch's `docs/design/BENCH.md`: "Decisions (2026-11-22): no camera; the first tasks are …"
 - `docs/design/MULTI-LINK.md`: "**Decided (user, 2026-11-14): two is enough.**"
-- `devices/stopwatch/docs/design/UI-V2.md` §9 "Decided (user answers, 2026-11-07)", numbered so later text can cite
+- Its `docs/design/UI-V2.md` §9 "Decided (user answers, 2026-11-07)", numbered so later text can cite
   "decision 27".
-- `devices/stopwatch/docs/design/UI-RING.md` §6 "Decisions", `devices/stopwatch/docs/design/BOARD.md` "Decided (2026-11-09)".
+- Its `docs/design/UI-RING.md` §6 "Decisions", `docs/design/BOARD.md` "Decided (2026-11-09)".
 
 Keep doing that for decisions about one feature. A separate record is for the decisions that cut
 across features, or that today live only in chat or in one agent's private memory.
@@ -158,7 +159,7 @@ silent.
 - **DOC-21. Glyphs over words, for UI docs too.** A screen is described by a sketch, a mock render or
   a glyph table before prose, and a new screen spec starts from glyphs, colours and shapes (the
   project tenet: `README.md` Principles 4, [AGENTS.md](../../AGENTS.md),
-  [UI-V3.md](../../devices/stopwatch/docs/design/UI-V3.md) §1.7). Any text a spec puts on the watch is listed and justified.
+  [UI-V3.md](https://github.com/mrg327/m5-stopwatch-agentlink/blob/main/docs/design/UI-V3.md) §1.7). Any text a spec puts on the watch is listed and justified.
   `review` (`planned: phase 4`, an advisory check on long literal strings in screen files)
 - **DOC-22. No private data.** No hostnames, usernames, home paths (write `~/esp/esp-idf`, not a
   full path), IPs, emails or tokens. The repo is public. `review`
@@ -177,7 +178,7 @@ silent.
   `review`)
 - **DOC-26. Every relative link resolves,** including `#anchors` (GitHub's heading slugs).
   `checked: scripts/check docs` (`scripts/check.d/links.py`; a link to a gitignored file, such as a
-  PDF `devices/stopwatch/scripts/fetch_docs.py` downloads, is skipped; external links are checked weekly, not per
+  PDF a fetch script downloads, is skipped; external links are checked weekly, not per
   change, `planned: phase 4`)
 - **DOC-27. Fenced code blocks name their language** (`sh`, `c`, `rust`, `text`; a diagram or a
   screen sketch is `text`). `checked: scripts/check docs` (markdownlint MD040)
@@ -208,10 +209,8 @@ laptop.
 | [typos](https://github.com/crate-ci/typos) via `uvx typos@1.52.0` | 1.52.0 | `_typos.toml` | every file except vendored, generated, binary and word lists |
 | [markdownlint-cli2](https://github.com/DavidAnson/markdownlint-cli2) via `npx --yes markdownlint-cli2@0.24.0` | 0.24.0 (markdownlint 0.42.0) | `.markdownlint-cli2.jsonc` | first-party `.md`, except issue files and `CLAUDE.md` imports |
 
-Vendored docs (DOC-4) are excluded from all three: `devices/stopwatch/docs/StopWatch.md`, `devices/stopwatch/docs/arduino/`,
-`devices/stopwatch/docs/esp_idf/`, `devices/stopwatch/docs/github/`, the three pages `devices/stopwatch/scripts/fetch_docs.py` writes into `docs/guide/`
-(`build-a-device.md` there is ours and checked), `devices/stopwatch/docs/tools/`, `devices/stopwatch/docs/uiflow2/`, the list
-`devices/stopwatch/scripts/fetch_docs.py` writes. Issue files (`issues/2*.md`) get the link and spelling checks but
+Vendored docs (DOC-4) are excluded from all three (`VENDORED` in `links.py`; core has none, the
+StopWatch's repository lists its vendor mirrors). Issue files (`issues/2*.md`) get the link and spelling checks but
 not markdownlint: their front matter and log are written by `scripts/issue` (the log nests its
 environment list four spaces deep) and their bodies are notes from many agents.
 
@@ -228,6 +227,9 @@ markdownlint runs its default rule set with these off, each for a reason:
 | MD029 ordered list numbers | Off in `UI-V2.md` only (an inline comment): its decisions are numbered across lists so later text can cite "decision 27" |
 
 ## 6. Where we are (baseline, 2026-11-22)
+
+A record from before the StopWatch moved to its own repository, with its vendor mirrors; their
+paths then sat under `devices/stopwatch/`.
 
 Measured over the 186 tracked `.md` files (`git ls-files '*.md'`) with a small script: strip code,
 find `# ` headings, follow every relative `[text](path)` link.

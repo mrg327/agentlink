@@ -10,7 +10,7 @@ summary: 'Power report: where the battery goes'
 
 Issue 20261113-ee04. Protocol 0.19 ([PROTOCOL.md](PROTOCOL.md) §6f). Code: `components/core/src/power_report.c`
 (accounting and cadence), `boards/stopwatch/board.cpp` and `link_ble.cpp` (voltages, deep-sleep time, BLE interval,
-Battery Level notify), `devices/stopwatch/daemon/crates/agentlink-stopwatch/src/power.rs` (the log), `devices/stopwatch/daemon/crates/agentlink-stopwatch-cli/src/power.rs`
+Battery Level notify), the StopWatch's `daemon/crates/agentlink-stopwatch/src/power.rs` (the log), `daemon/crates/agentlink-stopwatch-cli/src/power.rs`
 (`agentlink power`), `daemon/crates/agentlink-proto/src/battery.rs` (the curve and the log's columns).
 
 The watch cannot measure current. The PM1 gives the battery voltage, the input voltage and a charging flag
@@ -169,7 +169,7 @@ BMI270 left in its 25 Hz mode, or the PM1 LED. That is worth its own issue.
 - **Daemon.** `cargo test`: CSV rows and header in `agentlinkd` (`power::tests`), and the device link test
   `power_reports_are_logged_with_the_device_and_kept_for_status`. In `agentlink`, `power::tests` covers parsing,
   windows, segments, the fit on synthetic data and the not-enough-data reasons.
-- **End to end.** `python3 devices/stopwatch/daemon/tools/power_e2e.py` runs with the standard library only, on its own port and
+- **End to end.** In the StopWatch's repository, `python3 daemon/tools/power_e2e.py` runs with the standard library only, on its own port and
   home: a fake watch and a fake simulator, then the CSV, `agentlink status` and `agentlink power`, compared against
   the synthetic truth.
 - **Not verified on hardware yet**: the Battery Level notification with BlueZ, the deep-sleep time across a real

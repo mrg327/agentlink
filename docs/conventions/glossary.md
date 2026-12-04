@@ -7,6 +7,9 @@ last_reviewed: 2026-11-22
 
 # Glossary
 
+Paths here under the StopWatch's `firmware/`, `simulator/`, `atlas/`, `bench/`, `design/` and
+`tools/board/` are in its own repository, [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink).
+
 The project's words, what each one means here, and how code spells it. Issue 20261122-db53
 (phase 0). Use these words in docs, commits, issues and identifiers. When a doc and this page
 disagree, the doc named in the last column defines the term; fix this page.
@@ -59,13 +62,13 @@ Avoid also: **Glance** (DESIGN.md's first screen, now HOME), **Deck** for HOME o
 | Arc | A quantity drawn as an arc (countdown, gauge) | C `ui_arc_*` | GLYPHS.md §3.9 |
 | ASK | Screen that answers a request: its card and actions | C `MODE_ASK`, `ui_ask.c`, `ask_action_t` | UI-V3.md §4.3 |
 | Ask questions | Claude Code `AskUserQuestion` choices, answered all at once | wire `ask_q`, `ask_opt`, `attention.qs`, `cmd_op_answer`; C `ask_q_t`; Rust `AskQ` | LAST-MESSAGE.md §3 |
-| Atlas | The interactive visual guide; runs the firmware core as WebAssembly | `devices/stopwatch/index.html`, `devices/stopwatch/atlas/`, `devices/stopwatch/scripts/atlas`; facts in `devices/stopwatch/atlas/data/facts.json` | devices/stopwatch/atlas/CONTRACT.md |
+| Atlas | The interactive visual guide; runs the firmware core as WebAssembly | `index.html`, `atlas/`, `scripts/atlas`; facts in `atlas/data/facts.json` | atlas/CONTRACT.md |
 | Attention | The wire message that announces a request | wire `mt_attention` (6), `attention`; C `attention_t`; Rust `Attention` | PROTOCOL.md §4 |
 | Audit log | Every grant and answer, as JSONL | `~/.agentlink/audit.jsonl` | README.md |
 | Away events | What happened while the device was not linked, sent in the snapshot | wire `snapshot.away`, `away_event` | PROTOCOL.md §4 |
 | Badge mode | Showing the device off; deferred | wire `feature_badge` | DESIGN.md §8 |
 | Bench | Drives the real watch as a finger and records a frame timeline | `agentlink bench`; wire `dbg_touch`, `dbg_bench`, `dbg_frames`; C `bench.c`; Rust `agentlink-stopwatch/src/bench.rs` | BENCH.md |
-| Board | One hardware target implementing the HAL | `devices/stopwatch/firmware/boards/<name>/`; C `hal_board_info_t` | FIRMWARE.md §2 |
+| Board | One hardware target implementing the HAL | `firmware/boards/<name>/`; C `hal_board_info_t` | FIRMWARE.md §2 |
 | Broker | Daemon part that holds a blocking hook until the watch or terminal answers | Rust `broker.rs`: `Broker`, `Request`, `Decision` | DESIGN.md §6a |
 | Burst | A result (approved, sent) as one hero glyph, then the screen moves on | C `ui_burst` | GLYPHS.md §3.7 |
 | Caps | What the device can do, sent in `hello` | wire `caps`, `feature_*`; Rust `Caps`, `Feature` | PROTOCOL.md §3 |
@@ -75,7 +78,7 @@ Avoid also: **Glance** (DESIGN.md's first screen, now HOME), **Deck** for HOME o
 | Closing question | The question an agent ended its turn with, and its replies | wire `session.q`, `.rp` | PROTOCOL.md §4 |
 | Command | A device → daemon action | wire `cmd`, `cmd_op`; C `link_op_t`, `LINK_OP_*`; Rust `Cmd`, `CmdOp` | PROTOCOL.md §5 |
 | Comet | The light that sweeps a working session's capsule | C `RING_WORK`, `ring_comet_span()` | UI-V3.md §3.1 |
-| Core | Portable app logic and UI, built for device, simulator and WebAssembly | `devices/stopwatch/firmware/components/core` | FIRMWARE.md §2 |
+| Core | Portable app logic and UI, built for device, simulator and WebAssembly | `firmware/components/core` | FIRMWARE.md §2 |
 | Daemon | `agentlinkd`; the UI calls it "your computer" | — | DESIGN.md §3 |
 | Deck | UI v2's name, and its HOME screen | — | UI-V2.md |
 | Deep sleep | Link off, only wake sources powered | C `HAL_POWER_DEEP`; power report `deep` | FIRMWARE.md §4 |
@@ -142,7 +145,7 @@ Avoid also: **Glance** (DESIGN.md's first screen, now HOME), **Deck** for HOME o
 | Session state | start, work, input, error, done, idle, ended | wire `sess_state`; C `SESS_*`; Rust `SessState` | DESIGN.md §4 |
 | Sigil | A project's mark, generated from its name's hash | C `ui_sigil_*` | GLYPHS.md §3.1 |
 | Sign | An error as one or two glyphs ("computer, refused") | C `ui_sign_*` | GLYPHS.md §3.7 |
-| Simulator | The firmware core on SDL2, linked to the daemon over WebSocket; scripts and ctest | `devices/stopwatch/simulator/`, `sim_*.c`; wire `device_class_sim` | devices/stopwatch/simulator/README.md |
+| Simulator | The firmware core on SDL2, linked to the daemon over WebSocket; scripts and ctest | `simulator/`, `sim_*.c`; wire `device_class_sim` | simulator/README.md |
 | Snapshot | All sessions, sent after `welcome` | wire `mt_snapshot` | PROTOCOL.md §3 |
 | Snooze | Hide a session for some minutes | wire `cmd_op_snooze`, `session.snz`; C `AG_SNOOZE` | PROTOCOL.md §5 |
 | Standby | Display off, light sleep, link kept | C `HAL_POWER_STANDBY` | FIRMWARE.md §4 |
@@ -150,7 +153,7 @@ Avoid also: **Glance** (DESIGN.md's first screen, now HOME), **Deck** for HOME o
 | STATUS | Control centre: quiet, sounds, privacy, sessions, firmware | C `MODE_STATUS`, `ui_status.c`, `ST_*` | UI-V3.md §4.6 |
 | Step | One tool call within a turn | wire `session.n`, `.ok`; C `steps.c`; Rust `registry::Step` | PROTOCOL.md §4 |
 | Stop | End the agent's running turn (Esc into its terminal) | wire `cmd_op_cancel`; C `LINK_OP_CANCEL`, `AG_INTERRUPT` | UI-V3.md §6 |
-| Task script | A `devices/stopwatch/bench/tasks/*.txt` script the bench plays | `devices/stopwatch/bench/tasks/` | BENCH.md |
+| Task script | A `bench/tasks/*.txt` script the bench plays | `bench/tasks/` | BENCH.md |
 | Toast | A hint, shown only after a wrong input | C `ui_toast()` | UI-V3.md §1 |
 | Trace | Every message and agent event, as JSONL | `~/.agentlink/trace`; Rust `trace.rs`; `agentlink trace` | DESIGN.md §0 |
 | Trackpad | The watch moves and clicks the PC's pointer | wire `cmd_op_pointer`, `pointer_arg`; C `MODE_TRACKPAD`; Rust `pointer.rs` | EXPERIMENTS.md |
@@ -159,7 +162,7 @@ Avoid also: **Glance** (DESIGN.md's first screen, now HOME), **Deck** for HOME o
 | UPDATING | Screen shown during a firmware update | C `ui_ota.c` | UI-V3.md §4.9 |
 | Vector | A shared test case: symbolic JSON and its CBOR hex | `protocol/vectors/*.json` | protocol/README.md |
 | VOICE | Dictation: the watch records, the daemon transcribes and types | wire `audio_*`, `transcript`, `cmd_op_dictate`; C `MODE_VOICE`, `voice.c`; Rust `voice.rs` | PROTOCOL.md §6 |
-| Watch | The M5Stack StopWatch, the first device | wire board `"m5stopwatch"`, `device_class_watch` | devices/stopwatch/docs/StopWatch.md |
+| Watch | The M5Stack StopWatch, the first device | wire board `"m5stopwatch"`, `device_class_watch` | docs/StopWatch.md |
 | WATCH | Follow one session's steps live; shown as Activity | C `MODE_WATCH`, `ui_watch.c`, `AG_WATCH` | UI-V3.md §4.4 |
 | Wheel | A three-row list or button picker | C `ui_wheel`, `WHEEL_STYLE_*` | UI-V3.md §3.2 |
-| zcbor | Generates the C CBOR codec from the CDDL | `devices/stopwatch/firmware/components/agentlink_proto/regen.sh` | protocol/README.md |
+| zcbor | Generates the C CBOR codec from the CDDL | `firmware/components/agentlink_proto/regen.sh` | protocol/README.md |

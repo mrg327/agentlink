@@ -7,7 +7,10 @@ last_reviewed: 2026-11-22
 
 # C conventions
 
-How to write C in `devices/stopwatch/firmware/` and `devices/stopwatch/simulator/`. The board files under `devices/stopwatch/firmware/boards/` are C++ only
+Paths here under the StopWatch's `firmware/`, `simulator/`, `atlas/`, `bench/`, `design/` and
+`tools/board/` are in its own repository, [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink).
+
+How to write C in `firmware/` and `simulator/`. The board files under `firmware/boards/` are C++ only
 because the display driver (M5GFX) is C++; they follow this page wherever a C rule applies.
 Vendored and generated code keeps its upstream style and is out of scope: LVGL,
 `core/third_party/detools`, the zcbor files and `agentlink_codec_*` in `agentlink_proto`, and the
@@ -22,7 +25,7 @@ and fixed when the code around them is touched.
 over the 75 first-party `.c` files in the simulator's compile database (core, the simulator HAL and
 `main`, the tests), and an `nm` prefix pass over core's objects. Its baseline,
 `scripts/check.d/baselines/lint_c.txt`, counts findings per check and file and may only shrink.
-`devices/stopwatch/firmware/main/main.c`, the C++ board files and `devices/stopwatch/atlas/wasm` are not in that database and stay
+`firmware/main/main.c`, the C++ board files and `atlas/wasm` are not in that database and stay
 `review` until the firmware database (tooling.md §3) is wired in. `lint_c.py --analyzer` adds
 clang-analyzer (about ten times slower; its 15 findings are baselined separately).
 
@@ -64,7 +67,7 @@ exceptions are in the table at the end.
 
 - **C-NAME-01** Every non-`static` symbol starts with its module's prefix, and the prefix is the file's
   root name: `power.c` exports `power_*`, `ui_home.c` exports `ui_home_*`, `hal.h` declares `hal_*`.
-  Prefixes in use: `hal_` (the HAL, implemented by `boards/*` and `devices/stopwatch/simulator/src/sim_*.c`), `core_`
+  Prefixes in use: `hal_` (the HAL, implemented by `boards/*` and `simulator/src/sim_*.c`), `core_`
   (the component API in `core/include/core.h`), `ui_` and `ui_<screen>_`, `model_`, `link_`, `nav_`,
   `keys_`, `detail_`, `feedback_`, `gauges_`, `voice_`, `power_`, `ota_`, `gesture_`, `bench_`, `toy_`, `decide_`,
   `graph_`, `motion_`, `nag_`, `persona_`, `temper_`, `mote_`, `eggs_`, `prefs_`, `replay_`, `steps_`, `done_`,
@@ -94,7 +97,7 @@ exceptions are in the table at the end.
   for the prefix.
 - **C-NAME-06** Files are lowercase snake_case and named after their module: `<module>.c` with
   `<module>.h`; screens are `ui_<screen>.c`; simulator HAL files are `sim_<part>.c`; tests are
-  `devices/stopwatch/simulator/tests/test_<module>.c`. A header shared by several files of one module and private to it
+  `simulator/tests/test_<module>.c`. A header shared by several files of one module and private to it
   is `<module>_internal.h` (`link_internal.h`, `ui_ring_internal.h`). `checked: review`.
 - **C-NAME-07** FreeRTOS task entry functions end in `_task` (`link_task`, `imu_task`) and interrupt
   handlers end in `_isr` (`btn_isr`, `te_isr`), from BARR-C. Every task and ISR in the tree already
@@ -139,7 +142,7 @@ go out through pointer parameters. A pure predicate (`bool ui_home_askable(void)
 **How core gets `esp_err_t` (planned).** On the watch, `esp_err.h` comes from ESP-IDF's `esp_common`,
 which every component can include. In the simulator nothing defines `esp_err_t` today. Core, the
 simulator HAL and the tests contain no `esp_err_t`, `ESP_OK` or `esp_err.h` at all. The plan is a
-small `devices/stopwatch/simulator/src/esp_err.h` shim with the same names and values. `devices/stopwatch/simulator/src` is already a
+small `simulator/src/esp_err.h` shim with the same names and values. `simulator/src` is already a
 `PUBLIC` include directory of the simulator's `agentlink_hal` target, which `core` links, so core
 code writes `#include "esp_err.h"` once and gets the real header on the watch and the shim on the
 desktop. The shim defines `esp_err_t` as `int`, `ESP_OK` (0), `ESP_FAIL` (-1), the generic
@@ -293,14 +296,14 @@ esp_err_t hal_ota_write(const uint8_t *data, size_t len);
 
 Measured on 2026-11-22 over first-party code only: 121 C files (`.c`/`.h`) and 13 C++ board files,
 28,999 lines in total (25,836 C, 3,163 C++). Vendored LVGL, `third_party/`, zcbor and
-`agentlink_codec_*`, the font tables, `devices/stopwatch/simulator/lv_conf.h` and build directories are excluded.
+`agentlink_codec_*`, the font tables, `simulator/lv_conf.h` and build directories are excluded.
 
 | Measure | Count | How measured |
 |---|---|---|
 | `//` comment lines (C-STY-03) | 71: 3 in C (two board headers), 68 in `.cpp` | Tokenizer that skips string literals and `/* */` |
 | Lines over 100 columns (C-STY-01) | 2,707 (284 over 120): 2,247 firmware C, 349 simulator, 111 `.cpp` | Characters per line after tab expansion |
 | Functions over 60 lines (C-SIZE-01) | 28 of 1,563; 10 over 100 | [lizard](https://github.com/terryyin/lizard) 1.26.1, signature to closing brace |
-| ...by place | 15 core, 4 `devices/stopwatch/simulator/src`, 8 test `main()`s, 1 board | Longest: `parse_line` in `sim_script.c` (281), `link_rx_dispatch` (151), `ui_on_gesture` (145) |
+| ...by place | 15 core, 4 `simulator/src`, 8 test `main()`s, 1 board | Longest: `parse_line` in `sim_script.c` (281), `link_rx_dispatch` (151), `ui_on_gesture` (145) |
 | Pointer declarations `T *p` / `T * p` / `T* p` (C-STY-02) | 2,333 / 0 / 0 | Regex on code with strings and comments blanked, after known type names |
 | One-line function definitions (C-STY-05) | 312 C, allowed | lizard, length 1 |
 | Brace-less bodies not on one line (C-STY-04) | 503 after the reformat, tests included (390 before, without tests) | clang-tidy `readability-braces-around-statements`, `ShortStatementLines: 1` |

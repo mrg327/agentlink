@@ -12,9 +12,8 @@ Follow [docs/conventions/protocol.md](../docs/conventions/protocol.md) (Python t
 ```sh
 scripts/check protocol
 # = python3 protocol/tools/gen_names.py --check && uv run protocol/tools/validate_vectors.py \
-#   && uv run protocol/tools/gen_vectors.py && git diff --exit-code protocol/vectors \
-#   && <device>/firmware/components/agentlink_proto/regen.sh --check
-scripts/check daemon sim firmware atlas   # every consumer of the CDDL
+#   && uv run protocol/tools/gen_vectors.py && git diff --exit-code protocol/vectors
+scripts/check daemon                      # the Rust crate and the template, against the vectors
 ```
 
 ## Where new code goes
@@ -22,9 +21,10 @@ scripts/check daemon sim firmware atlas   # every consumer of the CDDL
 A new message or key follows S-NEW-03 in
 [structure.md](../docs/conventions/structure.md), in order: `agentlink.cddl` or the extension's
 `ext/<ns>.cddl`; `python3 tools/gen_names.py`; a vector in `tools/gen_vectors.py` (an extension hook
-on a base message goes in `VECTOR_NS`) and regenerated `vectors/`; `devices/stopwatch/firmware/components/agentlink_proto/regen.sh`;
-the `agentlink-proto` crate; `link_rx.c` / `link_tx.c` and `agentlinkd/src/device.rs`;
-`docs/design/PROTOCOL.md`; `python3 devices/stopwatch/atlas/tools/extract.py`.
+on a base message goes in `VECTOR_NS`) and regenerated `vectors/`; the `agentlink-proto` crate;
+`agentlink-core/src/device.rs`; `docs/design/PROTOCOL.md`. Then each device, in its own repository,
+moves its core pin, regenerates its codec (the StopWatch: `regen.sh`, `link_rx.c` / `link_tx.c`,
+its Atlas facts) and handles the message.
 
 ## Gotchas
 

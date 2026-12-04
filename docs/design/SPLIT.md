@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: implemented
 owner: architecture
 issue: 20261204-70c6
 last_reviewed: 2026-12-04
@@ -10,9 +10,11 @@ summary: Core agentlink and per-device modules, split in stages that keep every 
 
 Code before the split: `daemon/` (core and StopWatch mixed), `firmware/`, `simulator/`, `bench/`,
 `protocol/`, `atlas/`, `design/`. After stage 3 (§3.11) everything of the StopWatch's is under
-`devices/stopwatch/`. Issue `20261204-70c6`. The owner accepted the decisions in §2 on 2026-12-04; stages 0-3 are tracked as
-`20261204-f887` and `20261204-737a` (stage 0 and 1), `20261204-ff51` (stage 2) and `20261204-c847`
-(stage 3).
+`devices/stopwatch/`; after stage 4 (§3.12) it is a repository of its own,
+[m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink), and core has no device. Issue `20261204-70c6`. The owner accepted
+the decisions in §2 on 2026-12-04; stages 0-3 are tracked as `20261204-f887` and `20261204-737a`
+(stage 0 and 1), `20261204-ff51` (stage 2) and `20261204-c847` (stage 3), stages 4 and 5 as
+`20261204-31d4`. Status: done.
 
 ## 1. Problem
 
@@ -444,6 +446,52 @@ URLs (`scripts/check structure` and `links.py` catch the code and Markdown ones)
 | `devices/stopwatch/index.html` | core's README and design docs | already URLs |
 | device tools (`regen.sh`, `extract.py`, `CMakeLists.txt`, `agentlink-stopwatch` tests, `proto_codecs.test.mjs`, `daemon/tools/*_e2e.py`) | core's `protocol/`, `daemon/target` | through `AGENTLINK_CORE_ROOT`: set it to the pinned core |
 | device crates' `Cargo.toml` | `agentlink-core`, `agentlink-proto` (workspace deps) | by git tag (§3.5) |
+
+### 3.12 As built: stage 4, two repositories (issue 20261204-31d4)
+
+**The device repository.** [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink) is `devices/stopwatch/` at the
+stage-3 tip, with its history: `git filter-repo --paths-from-file` with a map that renames each
+`devices/stopwatch/<path>` to `<path>` and each file's names before the stage-3 move (`firmware/`,
+`simulator/`, `atlas/`, `bench/`, `design/`, and the daemon files that were `agentlinkd`'s or
+`agentlink-core`'s before stage 1) to the same place, so `git log --follow` reaches past the move.
+On top of that history, bootstrap commits:
+
+- **Core as a submodule** at `core/`, pinned to the stage-3 tip of core. The device's tools find
+  it through `AGENTLINK_CORE_ROOT` (default `core/`): `regen.sh`, `extract.py`, the simulator's
+  CMake, the codec tests and the end-to-end tools. A core change reaches the device when it moves
+  the pin (`git -C core fetch && git -C core checkout <rev>`, then its checks).
+- **A Cargo workspace of its own** in `daemon/`: `agentlink-stopwatch`, `agentlink-delta`,
+  `agentlink-stopwatch-cli` and the daemon, renamed `agentlinkd` (the bundle id
+  `dev.agentlink.agentlinkd`), with core's lint tables. It depends on `agentlink-core` and
+  `agentlink-proto` by path into `core/daemon/crates/` rather than by git tag (§3.5): the submodule
+  is already the pin, and one pin is easier to move than two. `scripts/build-daemon` builds the
+  device's binaries and core's `agentlink` CLI into `daemon/target`.
+- **Its own checks:** `scripts/check` with the areas format, structure (the firmware layering,
+  S-DEP-\*, S-CORE-\*, moved from core), commits (from the first bootstrap commit), docs, lint
+  (C included), protocol (its codec and names against the pinned CDDL), atlas, daemon (with its
+  OTA, power and trust end-to-end tools), sim and firmware; `scripts/issue`, the hooks, the configs
+  and baselines split by path, its own workflows (checkout with `submodules: recursive`) and
+  CODEOWNERS.
+- **Its issues:** the StopWatch's open and claimed issues moved there; its closed ones were copied
+  and stay in core as history. Links into core became URLs into core.
+
+**Core.** `devices/stopwatch/` is removed in one commit; the next ones cut every reference in the
+stage-3 table above:
+
+- `agentlinkd` is core with no device module: WebSocket devices only. Its `stopwatch` feature, the
+  device's workspace members and the dependencies only the device used are gone.
+- `scripts/check` has no sim, atlas or firmware area, and `scripts/device-root` and every reader of
+  it are gone. `gen_names.py` writes core's Rust and Python names; a device writes its C and JS
+  names with `--cddl … --out-dir`. S-DEV-01 is now "core has no `devices/` and reads no device":
+  nothing tracked under `devices/`, no Cargo path out of the repository, no code naming a path under
+  `devices/`. The C layering rules left with the firmware.
+- `examples/device-template/` is the Rust template of §3.8: a `DeviceModule` with a fake transport,
+  a `main`, four tests against a real core and a sample workflow. It is a member of core's
+  workspace, so `scripts/check daemon` breaks on an API change before a device does.
+- The docs point to the StopWatch's repository and to [Build a device](../guide/build-a-device.md).
+
+Not done here: renaming core's repository to `agentlink` (§3.6) is the owner's, on GitHub. The
+end-to-end tools that drive a StopWatch (OTA, power, trust) run in the device's repository.
 
 ## 4. Checks
 

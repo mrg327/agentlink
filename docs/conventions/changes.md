@@ -7,6 +7,9 @@ last_reviewed: 2026-11-22
 
 # Changes: issues, branches, commits, merges
 
+Paths here under the StopWatch's `firmware/`, `simulator/`, `atlas/`, `bench/`, `design/` and
+`tools/board/` are in its own repository, [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink).
+
 How a change gets from an idea to `main`. Issue 20261122-db53 (phase 0). The rules borrow Google's
 review practice ([small CLs](https://google.github.io/eng-practices/review/developer/small-cls.html),
 [CL descriptions](https://google.github.io/eng-practices/review/developer/cl-descriptions.html)) and
@@ -66,13 +69,12 @@ commit, or the next agent's check fails on a change it did not make.
 
 | Source changed | Regenerate | Commit |
 |---|---|---|
-| firmware C read by the Atlas (`nav.c`, screens, gestures, palette) | `python3 devices/stopwatch/atlas/tools/extract.py` | `devices/stopwatch/atlas/data/facts.json` |
-| firmware UI that the Atlas watch runs | `devices/stopwatch/atlas/wasm/build.sh` | `devices/stopwatch/atlas/vendor/watch.*` |
-| `devices/stopwatch/design/mote/mote.toml` or `gen.py` (the Mote's look) | `python3 devices/stopwatch/design/mote/gen.py` | the files it lists (`devices/stopwatch/design/mote/README.md`) |
+| `protocol/agentlink.cddl` or `protocol/ext/*.cddl` | `python3 protocol/tools/gen_names.py` | the names it lists (`enums.rs`, `messages.rs`, the `MT` region of `gen_vectors.py`) |
 | `protocol/agentlink.cddl` or the vector generator | `uv run protocol/tools/gen_vectors.py` | `protocol/vectors/*.json` |
 
-The verify side of each is `python3 devices/stopwatch/atlas/tools/extract.py --check`,
-`python3 devices/stopwatch/design/mote/gen.py --check` and `git diff --exit-code protocol/vectors` (see [issues/README.md](../../issues/README.md#checks-to-run-before-closing)).
+The verify side of each is `python3 protocol/tools/gen_names.py --check` and
+`git diff --exit-code protocol/vectors`; a device's repository lists its own (the Atlas facts, the
+Mote's look) (see [issues/README.md](../../issues/README.md#checks-to-run-before-closing)).
 Marking generated files with a header and `linguist-generated` is in [structure.md](structure.md).
 `planned: phase 2`
 
@@ -147,18 +149,17 @@ history at 2026-11-22):
 | `daemon` | 25 | `jobs`, `keys`, `protocol` | 4 each |
 | `ui` | 23 | `sim` | 3 |
 | `docs` | 22 | `power`, `gauges`, `core` | 3 each |
-| `firmware` | 18 | `ota`, `nav`, `ble`, `trackpad`, `devices/stopwatch/tools/board`, `agentlink` | 2 each |
+| `firmware` | 18 | `ota`, `nav`, `ble`, `trackpad`, `tools/board`, `agentlink` | 2 each |
 | `atlas` | 13 | `ask`, `build`, `display`, `hook`, `hooks`, `perf`, `pointer`, `proto`, `queue`, `remote`, `sound`, `ui_ota`, `ui_voice` | 1 each |
-| `watch` | 9 | `devices/stopwatch/firmware/sim/atlas`, `agentlink-hook/cli` | 1 each |
+| `watch` | 9 | `firmware/sim/atlas`, `agentlink-hook/cli` | 1 each |
 | `voice`, `board` | 5 each | | |
 
-- **CHG-23. Pick from these areas.** Top-level components: `firmware`, `sim`, `daemon`, `protocol`,
-  `atlas`, `bench`, `board`, `tools`, `scripts`, `docs`, `ci`, `issue`; `stopwatch` for a change
-  across the StopWatch's directory (`devices/stopwatch/`) that no narrower area covers. The
-  device's components keep their names (`firmware`, `sim`, `atlas`, `bench`, `board`). Inside a component, a module
-  or crate name is fine when the change stays in it: `ui`, `nav`, `power`, `ble`, `ota`, `voice`,
-  `jobs`, `keys`, `core` (firmware); `agentlinkd`, `agentlink`, `hook` (daemon). Spell each one
-  one way: `issue` not `issues`, `protocol` not `proto`, `sim` not `simulator`. `review`;
+- **CHG-23. Pick from these areas.** Top-level components: `daemon`, `protocol`, `examples`,
+  `tools`, `scripts`, `docs`, `ci`, `issue`. Inside a component, a module or crate name is fine
+  when the change stays in it: `agentlinkd`, `agentlink`, `hook`, `core`, `jobs`, `keys` (daemon).
+  A device's areas (`firmware`, `sim`, `atlas`, `bench`, `board`, `stopwatch`, ...) are used in
+  its own repository; core's history before the split has them too. Spell each one one way:
+  `issue` not `issues`, `protocol` not `proto`, `sim` not `simulator`. `review`;
   `checked: scripts/check commits` (scripts/check.d/commit_msg.py) fails on `issues`, `proto`,
   `simulator` and `hooks`, and warns on an area not in this list
 - **CHG-24. A change across two areas** names both, comma-separated: `docs, protocol: …`. Three or

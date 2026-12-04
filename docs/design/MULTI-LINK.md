@@ -1,14 +1,13 @@
 ---
 status: accepted
 owner: daemon
-issue: 20261114-101b
 last_reviewed: 2026-11-22
 summary: One watch, several machines
 ---
 
 # m5-agent-link: one watch, several machines
 
-Status: **phase 1 built** on branch `multilink` (issue `20261114-101b`). The spike numbers in §9 were measured on the
+Status: **phase 1 built** on branch `multilink` (issue `20261114-101b`, in m5-stopwatch-agentlink). The spike numbers in §9 were measured on the
 watch. Everything else is a proposal until the phases in §10 land. Items marked **[ask]** need the
 user's call.
 

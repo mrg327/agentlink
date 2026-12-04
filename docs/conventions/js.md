@@ -7,6 +7,9 @@ last_reviewed: 2026-11-22
 
 # JavaScript
 
+Paths here under the StopWatch's `firmware/`, `simulator/`, `atlas/`, `bench/`, `design/` and
+`tools/board/` are in its own repository, [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink).
+
 JavaScript here is the Atlas (a browser app with Node tests), the design board's Node server, the
 font generator, and the pi extension (TypeScript). The Google JS guide is
 [no longer updated](https://google.github.io/styleguide/jsguide.html) and Airbnb's config has no
@@ -19,16 +22,16 @@ Google rules: named exports only, and import paths with their extension.
 
 ## Inventory (2026-11-22)
 
-44 first-party files, about 6,800 lines. `devices/stopwatch/atlas/vendor/watch.js` is Emscripten output and is excluded
+44 first-party files, about 6,800 lines. `atlas/vendor/watch.js` is Emscripten output and is excluded
 everywhere.
 
 | Directory | Files | How it runs |
 |---|---|---|
-| `devices/stopwatch/atlas/js/` | 30 `.js` (`bus`, `main`, `proto/`, `gestures/`, `stage/`, `flow/`, `replay/`, `sound/`) | Browser ES modules; `package.json` sets `"type": "module"`, Node `>=18` |
-| `devices/stopwatch/atlas/test/` | 6 `*.test.mjs` | `node --test devices/stopwatch/atlas/test/*.test.mjs`; CI `atlas.yml` on Node 22 |
-| `devices/stopwatch/atlas/tools/` | `serve.mjs` | `node devices/stopwatch/atlas/tools/serve.mjs ROOT PORT` (via `devices/stopwatch/scripts/atlas`) |
-| `devices/stopwatch/tools/board/` | `board.mjs`, `server.mjs`, `drive.mjs`, `render.mjs` | Node; `board.mjs` is the MCP shim, it forks `server.mjs` |
-| `devices/stopwatch/firmware/tools/fonts/` | `gen.mjs` | `npm install && node gen.mjs` (its own `package.json` with pinned devDependencies) |
+| `atlas/js/` | 30 `.js` (`bus`, `main`, `proto/`, `gestures/`, `stage/`, `flow/`, `replay/`, `sound/`) | Browser ES modules; `package.json` sets `"type": "module"`, Node `>=18` |
+| `atlas/test/` | 6 `*.test.mjs` | `node --test atlas/test/*.test.mjs`; CI `atlas.yml` on Node 22 |
+| `atlas/tools/` | `serve.mjs` | `node atlas/tools/serve.mjs ROOT PORT` (via `scripts/atlas`) |
+| `tools/board/` | `board.mjs`, `server.mjs`, `drive.mjs`, `render.mjs` | Node; `board.mjs` is the MCP shim, it forks `server.mjs` |
+| `firmware/tools/fonts/` | `gen.mjs` | `npm install && node gen.mjs` (its own `package.json` with pinned devDependencies) |
 | `daemon/integrations/pi/` | `agentlink.ts`, `agentlink.test.ts` | TypeScript loaded by pi; `node --test daemon/integrations/pi` (needs Node's type stripping, 22.18 or newer) |
 
 All files are ES modules already; nothing uses `require` or `module.exports`. The only default
@@ -75,7 +78,7 @@ extension is checked the same way against pi's own types. A file may not add `//
 installed by `npm ci --prefix tools/lint --ignore-scripts` into a gitignored `tools/lint/node_modules`
 (lint_js.py does that itself when the lockfile changes). They live there, not in a root
 `package.json`, so the repository root stays free of `node_modules` and the 200 MB of pi types are
-fetched only by the lint step. `devices/stopwatch/firmware/tools/fonts/package.json` stays separate because it pins the
+fetched only by the lint step. `firmware/tools/fonts/package.json` stays separate because it pins the
 font sources. checked: scripts/check lint (lint_js.py runs only the pinned binaries).
 
 | Package | Version | Why |
@@ -99,7 +102,7 @@ font sources. checked: scripts/check lint (lint_js.py runs only the pinned binar
 
 Prettier 3's defaults already give `semi: true`, `trailingComma: "all"`, `arrowParens: "always"` and
 2-space indent. Prettier also reads `.editorconfig`; `.prettierrc.json` wins where they differ, so the
-two must agree on indent for JS. `.prettierignore` lists `devices/stopwatch/atlas/vendor/`, `**/node_modules/` and
+two must agree on indent for JS. `.prettierignore` lists `atlas/vendor/`, `**/node_modules/` and
 `**/build/`.
 
 ### `eslint.config.mjs` (repository root)
@@ -111,19 +114,19 @@ recommended and `flat/recommended-typescript-flavor-error` to `*.js`/`*.mjs`, th
 JS-5, JS-7 and JS-10 to JS-15 (`no-var`, `prefer-const`, `eqeqeq` with `null: 'ignore'`, `camelcase`
 with `properties: 'never'`, `new-cap`, `no-throw-literal`, `no-eval`, `no-new-func`,
 `no-restricted-syntax` on `ExportDefaultDeclaration`, `jsdoc/require-jsdoc` with `publicOnly`),
-browser globals for `devices/stopwatch/atlas/js/` and Node globals for the tests and tools. It ignores `devices/stopwatch/atlas/vendor/`,
-`node_modules/`, `build/`, `devices/stopwatch/firmware/managed_components/` and `daemon/integrations/pi/`.
+browser globals for `atlas/js/` and Node globals for the tests and tools. It ignores `atlas/vendor/`,
+`node_modules/`, `build/`, `firmware/managed_components/` and `daemon/integrations/pi/`.
 
 The config file is the one place a default export is allowed outside pi: ESLint requires it. The pi
 TypeScript files are left to `tsc` and Prettier; linting them would need `typescript-eslint`, which
 we add only if more TypeScript arrives.
 
-### `tsconfig.json` (repository root) and `daemon/integrations/pi/tsconfig.json`
+### `tsconfig.json` (a device's root) and `daemon/integrations/pi/tsconfig.json`
 
-The root [`tsconfig.json`](../../tsconfig.json) is `allowJs`, `checkJs`, `strict`, `noEmit`,
+The StopWatch's root `tsconfig.json`, in its repository, is `allowJs`, `checkJs`, `strict`, `noEmit`,
 `module`/`moduleResolution` `nodenext`, `lib` es2023 + DOM, `types: ["node"]` (from
-`tools/lint/node_modules/@types` through `typeRoots`), `skipLibCheck`, over `devices/stopwatch/atlas/js`, `devices/stopwatch/atlas/test`,
-`devices/stopwatch/atlas/tools`, `devices/stopwatch/tools/board` and `devices/stopwatch/firmware/tools/fonts/*.mjs`.
+`tools/lint/node_modules/@types` through `typeRoots`), `skipLibCheck`, over `atlas/js`, `atlas/test`,
+`atlas/tools`, `tools/board` and `firmware/tools/fonts/*.mjs`.
 
 [`daemon/integrations/pi/tsconfig.json`](../../daemon/integrations/pi/tsconfig.json) is plain strict
 TypeScript with `allowImportingTsExtensions`, `erasableSyntaxOnly` (Node's type stripping runs the
@@ -157,7 +160,7 @@ findings exist, so those rules already block everywhere, as does any finding in 
 
 **JS-5. ES modules only.** `import`/`export`, never `require` or `module.exports`. A `.js` file sits
 under a `package.json` with `"type": "module"`; a Node script outside one uses `.mjs`. Without it,
-Node 18 loaded `devices/stopwatch/atlas/js/proto` as CommonJS and the tests failed (issue 20261109-f95e). checked:
+Node 18 loaded `atlas/js/proto` as CommonJS and the tests failed (issue 20261109-f95e). checked:
 `node --test` in CI; scripts/check lint (lint_js.py: ESLint `sourceType: 'module'`, tsc).
 
 **JS-6. Relative imports carry their extension.** `import { crc16 } from './crc16.js'`, not
@@ -174,9 +177,9 @@ export function cobsEncode(data) { … }        // good
 export default function (data) { … }          // bad
 ```
 
-**JS-8. Modules have no side effects on import**, except a page's entry point (`devices/stopwatch/atlas/js/main.js`)
+**JS-8. Modules have no side effects on import**, except a page's entry point (`atlas/js/main.js`)
 and a script's `main`. Pure logic (codecs, classifiers, synths) stays free of DOM and Node APIs, so
-`devices/stopwatch/atlas/test` can import it directly. checked: review.
+`atlas/test` can import it directly. checked: review.
 
 **JS-9. No circular imports.** A cycle means two modules are one; merge them or move the shared part
 down. checked: review (planned: phase 3, `import-x/no-cycle` if review misses one).
@@ -237,7 +240,7 @@ narrowed right away. checked: scripts/check lint (lint_js.py, `tsc`); review for
 ## Tests
 
 **JS-18. Tests use `node:test` and `node:assert/strict`.** No test framework dependency. Files are
-`<area>_<topic>.test.mjs` in `devices/stopwatch/atlas/test/`, or `*.test.ts` next to the pi code. Tests that need
+`<area>_<topic>.test.mjs` in `atlas/test/`, or `*.test.ts` next to the pi code. Tests that need
 fixtures read them from `protocol/vectors/`, the same vectors the C and Rust tests use. checked:
 `node --test` in CI (`atlas.yml`); review for the pi tests, which CI does not run yet.
 
@@ -249,7 +252,7 @@ raise `engines`. checked: review.
 
 ```sh
 scripts/check lint           # ESLint + tsc (python3 scripts/check.d/lint_js.py)
-node --test devices/stopwatch/atlas/test/*.test.mjs
+node --test atlas/test/*.test.mjs
 node --test daemon/integrations/pi
 ```
 

@@ -13,8 +13,8 @@ uv run --with cbor2 --with websockets python daemon/tools/<name>_e2e.py "$PWD"  
 ```
 
 The exact line is in the comment at the top of each script. The StopWatch's own end-to-end tests
-(`ota_e2e.py`, `power_e2e.py`, `trust_e2e.py`) are in its `daemon/tools/`
-([README](../../devices/stopwatch/README.md)); they run `agentlinkd-stopwatch`.
+(`ota_e2e.py`, `power_e2e.py`, `trust_e2e.py`) are in its repository's `daemon/tools/`
+([README](https://github.com/mrg327/m5-stopwatch-agentlink/blob/main/README.md)); they run its `agentlinkd`.
 
 | Script | Feature (design doc) |
 |---|---|

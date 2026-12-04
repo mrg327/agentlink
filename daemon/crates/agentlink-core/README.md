@@ -2,8 +2,9 @@
 
 Core agentlink as a library: it takes agent hook events over a local socket, keeps the session
 registry, and serves devices through its protocol host: WebSocket here, other transports from the
-device modules registered on it (`DeviceModule`; the StopWatch's is
-[`../agentlink-stopwatch`](../../../devices/stopwatch/daemon/crates/agentlink-stopwatch/README.md)). The `agentlinkd` binary is a thin
+device modules registered on it (`DeviceModule`; a template is
+[`examples/device-template`](../../../examples/device-template/README.md), and the StopWatch's is
+[`agentlink-stopwatch`](https://github.com/mrg327/m5-stopwatch-agentlink/blob/main/daemon/crates/agentlink-stopwatch/README.md)). The `agentlinkd` binary is a thin
 main around it ([`../agentlinkd`](../agentlinkd/README.md)). Overview and
 environment variables: [daemon/README.md](../../README.md); design:
 [DESIGN.md](../../../docs/design/DESIGN.md), the seam: [SPLIT.md](../../../docs/design/SPLIT.md) §3.2.

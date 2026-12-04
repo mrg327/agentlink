@@ -3,7 +3,8 @@
 agentlink has two halves. The daemon, `agentlinkd`, runs on your PC: it takes in your coding agents'
 sessions through their hooks and holds their permission requests and questions. A device shows those
 sessions and answers the requests: a watch, a desk display, a macro pad, a terminal window. The M5
-StopWatch is one such device. This guide is for building another one without forking agentlink.
+StopWatch is one such device, in a repository of its own ([m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink)).
+This guide is for building another one the same way, without forking agentlink.
 
 The plan behind it is [SPLIT.md](../design/SPLIT.md) §3.8. The protocol itself is
 [PROTOCOL.md](../design/PROTOCOL.md), and the schema is `protocol/agentlink.cddl`.
@@ -13,10 +14,10 @@ The plan behind it is [SPLIT.md](../design/SPLIT.md) §3.8. The protocol itself 
 | | Wire only | Native module |
 |---|---|---|
 | You write | A program that speaks the protocol over WebSocket, in any language | A Rust crate that implements `DeviceModule`, and a small `main` |
+| Start from | [`examples/device-ws`](../../examples/device-ws/README.md) | [`examples/device-template`](../../examples/device-template/README.md) |
 | The daemon | The stock `agentlinkd`, unchanged | Your own build: `Core::new()`, `core.add(…)`, `core.run()` |
 | Transport | The daemon's WebSocket on 127.0.0.1 | Your own (USB, Bluetooth, a network link), plus the WebSocket |
 | Pairing, extra messages, CLI commands, status | No | Yes |
-| Available | Now | With stage 1 of the split (below) |
 
 Start with the wire. A device that needs its own transport can still begin as a WebSocket client
 and move into a module later: the messages are the same.
@@ -96,7 +97,8 @@ The rules that matter most:
 3. Make it yours. `examples/device-ws/device.py` is about 300 lines of commented Python. Replace the
    `print` calls with your display and the keyboard with your buttons, or port its `Device` class
    to your language. On a microcontroller, generate a codec from the CDDL rather than writing one;
-   the StopWatch firmware does that with zcbor (`devices/stopwatch/firmware/components/agentlink_proto/regen.sh`).
+   the StopWatch firmware does that with zcbor (`firmware/components/agentlink_proto/regen.sh` in
+   [its repository](https://github.com/mrg327/m5-stopwatch-agentlink)).
 
 The WebSocket is bound to loopback only ([PROTOCOL.md](../design/PROTOCOL.md) §8), so a device that
 is not a program on the PC needs a small bridge there: a process that relays frames between, say, a
@@ -139,9 +141,15 @@ async fn main() -> anyhow::Result<()> {
 Core keeps the protocol host: the handshake, privacy filtering, the gates, the session deltas and
 the command set. A module adds to a link only through the `LinkTx` it gets in `on_link` and through
 `outbound`, and never writes to it directly, so filtering and tracing apply to everything, and
-`admit` runs before any session data reaches a link. The StopWatch, as `agentlink-stopwatch`, is the
-worked example; `daemon/crates/agentlink-core/tests/module.rs` is a small module with a fake transport
-to start from. The API is versioned with the crate: breaking it is a major version, while the
+`admit` runs before any session data reaches a link.
+
+Start from [`examples/device-template`](../../examples/device-template/README.md): a module with a
+fake transport, a `main`, tests against a real core and a sample CI workflow, built and tested in
+core's workspace so it keeps up with the API. Copy it into your repository, add core as a git
+submodule at `core/` and point the crate's `agentlink-core` and `agentlink-proto` at it; its README
+lists the steps. The StopWatch's repository, [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink), is the full worked
+example: `agentlink-stopwatch` (USB, Bluetooth, pairing, trust, firmware updates), its `agentlinkd`,
+its `agentlink-<name>` commands, and a check script that builds against the pinned core. The API is versioned with the crate: breaking it is a major version, while the
 protocol keeps its own minor, so a device built against an older core keeps working.
 
 ## Check your device
@@ -176,5 +184,6 @@ device claims.
 | [protocol.md](../conventions/protocol.md) | Naming, numbering and compatibility rules for changes to the protocol |
 | `protocol/conformance/` | The conformance runner |
 | `examples/device-ws/` | The reference device |
+| `examples/device-template/` | A Rust device module to start a native device from |
 | `daemon/crates/agentlink-proto/` | The daemon's Rust types for every message |
-| `devices/stopwatch/firmware/components/agentlink_proto/` | A generated C codec (zcbor), as a device firmware uses it |
+| [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink) | A whole device: firmware with a generated C codec (zcbor), simulator, its daemon module and commands |
