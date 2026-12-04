@@ -74,7 +74,7 @@ clippy::doc_markdown	daemon/crates/agentlink-proto/src/battery.rs	3
 clippy::doc_markdown	daemon/crates/agentlink-proto/src/body.rs	2
 clippy::doc_markdown	daemon/crates/agentlink/src/main.rs	2
 clippy::doc_markdown	daemon/crates/agentlink/src/remotes.rs	1
-clippy::doc_markdown	daemon/crates/agentlinkd/build.rs	1
+clippy::doc_markdown	examples/device-template/src/lib.rs	1
 clippy::drop_non_drop	daemon/crates/agentlink-core/src/hook_source.rs	1
 clippy::duration_suboptimal_units	daemon/crates/agentlink-core/src/broker.rs	6
 clippy::duration_suboptimal_units	daemon/crates/agentlink-core/src/jobs.rs	1
@@ -215,7 +215,6 @@ clippy::unwrap_used	daemon/crates/agentlink-core/src/trace.rs	3
 clippy::unwrap_used	daemon/crates/agentlink-keys/src/synth.rs	2
 clippy::unwrap_used	daemon/crates/agentlink-keys/tests/gate.rs	1
 clippy::unwrap_used	daemon/crates/agentlink-proto/tests/vectors.rs	4
-clippy::unwrap_used	daemon/crates/agentlinkd/build.rs	2
 clippy::unwrap_used	daemon/crates/agentlinkd/tests/smoke.rs	10
 clippy::wildcard_imports	daemon/crates/agentlink-core/src/device.rs	1
 clippy::wildcard_imports	daemon/crates/agentlink-core/src/ipc.rs	2

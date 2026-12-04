@@ -4,7 +4,7 @@
 //! Copy this crate into your device's repository, rename it, and replace the fake transport with
 //! your own. Core's protocol host does the rest: the handshake, sessions, attentions, commands,
 //! privacy filtering and the trace. Each hook below has a default that does nothing; keep the ones
-//! your device needs. The StopWatch's module (m5-stopwatch-agentlink, `agentlink-stopwatch`) is a
+//! your device needs. The StopWatch's module (`m5-stopwatch-agentlink`, `agentlink-stopwatch`) is a
 //! full worked example: USB and BLE, pairing, trust, firmware updates.
 #![warn(missing_docs)]
 
