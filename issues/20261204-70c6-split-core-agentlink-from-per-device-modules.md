@@ -50,3 +50,4 @@ contract every device speaks) or per device.
 - 2026-12-04T17:57:47Z · claude-code/cloud@cloud · linux-x86_64 · 5f268a3+dirty: Plan: docs/design/SPLIT.md. Five stages (untangle, daemon seam, protocol contract, in-repo boundary under devices/stopwatch, repo split on a trigger); decisions D1-D7 await the owner.
 - 2026-12-04T17:59:14Z · claude-code/cloud@cloud · linux-x86_64 · c6bc1f5: claimed
 - 2026-12-04T18:17:58Z · claude-code/cloud@cloud · linux-x86_64 · f02ad90+dirty: Owner: split into agentlink and m5-stopwatch-agentlink now, and make third-party devices easy. Revised D3, D6, D7; added §3.8 and stage 5.
+- 2026-12-04T19:01:17Z · claude-code/cloud@cloud · linux-x86_64 · 4245831+dirty: Owner: the Atlas and the Mote move with the StopWatch; every stylistic choice is per device (D5 revised, D8).

@@ -90,8 +90,9 @@ Accepted by the owner on 2026-12-04, each over its runner-up.
   features), because the action runs on the host (typing, speech to text, moving the pointer) and any
   device with a touchscreen, keys or a microphone can use them. The StopWatch module only declares that
   it has them. Runner-up: move them into the StopWatch module.
-- D5 **The Atlas stays in core** and reads the device through a configured device path (its watch is the
-  device's WASM build and facts, published by the device repository). Runner-up: an Atlas per device.
+- D5 **The Atlas moves with the StopWatch** (`index.html`, `atlas/`): it is the watch's manual, built
+  from its firmware and sources, so keeping it in core would make core read a device. Each device can
+  ship its own. (Revised by the owner on 2026-12-04; the draft kept it in core.)
 - D6 **Each repository keeps its own `issues/`** with the same `scripts/issue` format, so IDs never
   collide (they are dated and random) and an issue can name one in the other repository as
   `m5-stopwatch-agentlink#<ID>`. (Revised 2026-12-04 from one tracker in core, once the split was
@@ -101,6 +102,11 @@ Accepted by the owner on 2026-12-04, each over its runner-up.
   StopWatch becomes `m5-stopwatch-agentlink`. **The device depends on core, never the reverse**: core
   builds, tests and documents itself with no device present. (Revised 2026-12-04: the owner asked for
   the split and for third-party devices, which also reverses the draft's "core leads".)
+
+- D8 **Every stylistic choice is per device** (owner, 2026-12-04): the Mote (`design/mote`, its look
+  profile and generator), the design board (`design/board`, `tools/board`), design tokens, glyphs,
+  sounds and haptics belong to the device. Core carries no look of its own; a CLI command that draws
+  the Mote is the device's.
 
 ## 3. Design
 
