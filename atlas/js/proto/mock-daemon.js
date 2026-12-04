@@ -1,6 +1,6 @@
 // JS stand-in for the daemon side of the AgentLink protocol. It speaks real CBOR envelopes
 // (see messages.js) so the real firmware core can be driven by it. Semantics follow
-// daemon/crates/agentlinkd/src/{registry,device}.rs: hello → welcome(re=hello.id) + snapshot,
+// daemon/crates/agentlink-core/src/{registry,device}.rs: hello → welcome(re=hello.id) + snapshot,
 // session deltas carry only changed keys (+tst on state change), ping → pong, cmd focus →
 // result (unknown sid = stale), approve/deny with no live request = stale.
 import { encodeMsg, decodeMsg } from './messages.js';

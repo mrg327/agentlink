@@ -741,7 +741,7 @@ def extract_link():
         "ping_interval_ms": 1000
         * int(
             find(
-                "daemon/crates/agentlinkd/src/usb.rs",
+                "daemon/crates/agentlink-stopwatch/src/usb.rs",
                 r"const PING_EVERY: Duration = Duration::from_secs\((\d+)\)",
                 "link.ping_interval_ms",
             ).group(1)
@@ -757,8 +757,8 @@ def extract_link():
 
 
 def extract_usb():
-    usb = "daemon/crates/agentlinkd/src/usb.rs"
-    frame = "daemon/crates/agentlinkd/src/usb/frame.rs"
+    usb = "daemon/crates/agentlink-stopwatch/src/usb.rs"
+    frame = "daemon/crates/agentlink-stopwatch/src/usb/frame.rs"
     find(frame, r"let mut crc = 0xFFFFu16", "usb.crc")
     find(frame, r"\(crc << 1\) \^ 0x1021", "usb.crc_poly")
     return {
@@ -776,7 +776,7 @@ def extract_usb():
 
 
 def extract_ble():
-    ble = "daemon/crates/agentlinkd/src/ble.rs"
+    ble = "daemon/crates/agentlink-stopwatch/src/ble.rs"
 
     def uuid(const, key):
         h = (

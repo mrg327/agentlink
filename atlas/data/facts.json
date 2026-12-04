@@ -6128,12 +6128,12 @@
     "detent_min_gap_ms": 45
   },
   "sources": {
-    "ble.default_write_len": "daemon/crates/agentlinkd/src/ble.rs:28",
-    "ble.max_write_len": "daemon/crates/agentlinkd/src/ble.rs:31",
-    "ble.name_prefix": "daemon/crates/agentlinkd/src/ble.rs:109",
-    "ble.rx": "daemon/crates/agentlinkd/src/ble.rs:22",
-    "ble.service": "daemon/crates/agentlinkd/src/ble.rs:21",
-    "ble.tx": "daemon/crates/agentlinkd/src/ble.rs:23",
+    "ble.default_write_len": "daemon/crates/agentlink-stopwatch/src/ble.rs:28",
+    "ble.max_write_len": "daemon/crates/agentlink-stopwatch/src/ble.rs:31",
+    "ble.name_prefix": "daemon/crates/agentlink-stopwatch/src/ble.rs:109",
+    "ble.rx": "daemon/crates/agentlink-stopwatch/src/ble.rs:22",
+    "ble.service": "daemon/crates/agentlink-stopwatch/src/ble.rs:21",
+    "ble.tx": "daemon/crates/agentlink-stopwatch/src/ble.rs:23",
     "display.height": "firmware/boards/stopwatch/board_priv.h:28",
     "display.shape": "firmware/boards/stopwatch/display.cpp:1",
     "display.width": "firmware/boards/stopwatch/board_priv.h:27",
@@ -6317,7 +6317,7 @@
     "link.backup_ping_ms": "firmware/components/core/src/link.c:25",
     "link.hello_retry_ms": "firmware/components/core/src/link.c:12",
     "link.idle_ping_ms": "firmware/components/core/src/link.c:24",
-    "link.ping_interval_ms": "daemon/crates/agentlinkd/src/usb.rs:26",
+    "link.ping_interval_ms": "daemon/crates/agentlink-stopwatch/src/usb.rs:26",
     "link.silence_timeout_ms": "firmware/boards/stopwatch/link_usb.cpp:32",
     "link.silent_pings": "firmware/components/core/src/link.c:26",
     "messages": "protocol/agentlink.cddl:1",
@@ -6433,11 +6433,11 @@
     "states": "firmware/components/core/src/ui_theme.c:12",
     "states.input_words": "firmware/components/core/src/ui_theme.c:47",
     "states.permission_colour": "firmware/components/core/src/ui_theme.c:24",
-    "usb.baud": "daemon/crates/agentlinkd/src/usb.rs:23",
-    "usb.crc": "daemon/crates/agentlinkd/src/usb/frame.rs:11",
-    "usb.crc_poly": "daemon/crates/agentlinkd/src/usb/frame.rs:16",
-    "usb.max_payload": "daemon/crates/agentlinkd/src/usb/frame.rs:5",
-    "usb.pid": "daemon/crates/agentlinkd/src/usb.rs:22",
-    "usb.vid": "daemon/crates/agentlinkd/src/usb.rs:21"
+    "usb.baud": "daemon/crates/agentlink-stopwatch/src/usb.rs:23",
+    "usb.crc": "daemon/crates/agentlink-stopwatch/src/usb/frame.rs:11",
+    "usb.crc_poly": "daemon/crates/agentlink-stopwatch/src/usb/frame.rs:16",
+    "usb.max_payload": "daemon/crates/agentlink-stopwatch/src/usb/frame.rs:5",
+    "usb.pid": "daemon/crates/agentlink-stopwatch/src/usb.rs:22",
+    "usb.vid": "daemon/crates/agentlink-stopwatch/src/usb.rs:21"
   }
 }

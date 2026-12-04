@@ -2,7 +2,7 @@
 
 How one protocol message (one CBOR `envelope`, [`../agentlink.cddl`](../agentlink.cddl)) travels over
 Bluetooth Low Energy. The device is the GATT server (peripheral); the daemon is the central.
-Implemented by the daemon (`daemon/crates/agentlinkd/src/ble.rs`, `ble/frag.rs`), the StopWatch board
+Implemented by the daemon (`daemon/crates/agentlink-stopwatch/src/ble.rs`, `ble/frag.rs`), the StopWatch board
 (`firmware/boards/stopwatch/link_ble.cpp`) and the Atlas (`atlas/js/proto/blefrag.js`).
 
 ## GATT

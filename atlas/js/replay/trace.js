@@ -1,4 +1,4 @@
-// Parser for ~/.agentlink/trace/*.jsonl (format: daemon/crates/agentlinkd/src/trace.rs).
+// Parser for ~/.agentlink/trace/*.jsonl (format: daemon/crates/agentlink-core/src/trace.rs).
 // One JSON object per line: {ts_us, ts, src, dir, kind, sid?, rid?, msg, bytes?}.
 // We read only the registry's session_upd / gone lines (one per real state transition), the
 // attention messages sent to the device, and focus commands. Everything stays in the browser.

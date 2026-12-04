@@ -80,7 +80,7 @@ const MAP = [
     blurb: 'Rust. agentlinkd watches agents, owns the transports, focuses terminals.',
     color: 'var(--c-success)',
     links: [
-      ['daemon/crates/agentlinkd/src/', 'source'],
+      ['daemon/crates/agentlink-core/src/', 'source'],
       ['daemon/crates/agentlink-hook/src/', 'hook'],
       ['docs/design/DESIGN.md', 'doc'],
     ],

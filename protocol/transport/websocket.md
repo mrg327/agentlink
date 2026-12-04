@@ -2,7 +2,7 @@
 
 How one protocol message (one CBOR `envelope`, [`../agentlink.cddl`](../agentlink.cddl)) travels over
 a WebSocket (RFC 6455). Used by the simulator and by development devices on the same machine as the
-daemon. Implemented by the daemon (`daemon/crates/agentlinkd/src/ws.rs`), the simulator
+daemon. Implemented by the daemon (`daemon/crates/agentlink-core/src/ws.rs`), the simulator
 (`simulator/src/sim_ws.c`, `sim_link.c`) and the Atlas's mock daemon (`atlas/js/proto/mock-daemon.js`).
 
 ## Connection

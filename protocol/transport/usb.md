@@ -2,7 +2,7 @@
 
 How one protocol message (one CBOR `envelope`, [`../agentlink.cddl`](../agentlink.cddl)) travels over a
 USB serial port (CDC ACM, or a vendor serial/JTAG bridge that looks like one). Implemented by the
-daemon (`daemon/crates/agentlinkd/src/usb.rs`, `usb/frame.rs`), the StopWatch board
+daemon (`daemon/crates/agentlink-stopwatch/src/usb.rs`, `usb/frame.rs`), the StopWatch board
 (`firmware/boards/stopwatch/link_usb.cpp`) and the Atlas (`atlas/js/proto/cobs.js`, `crc16.js`).
 
 ## Frame
