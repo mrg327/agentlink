@@ -57,9 +57,10 @@ body!(Caps {
     #[n(9)] #[serde(skip_serializing_if = "Option::is_none")] ext: Option<std::collections::BTreeMap<String, u64>>,
 });
 
-/// `caps.feats`, an open list of feature flags (issue 20261204-ff51). It reads as the
-/// [`Feature`]s this crate knows (`feats.contains(&Feature::Voice)`); a flag it does not know
-/// is kept, in order, so the hello re-encodes unchanged, and is otherwise ignored.
+/// `caps.feats`, an open list of feature flags (issue 20261204-ff51).
+///
+/// It reads as the [`Feature`]s this crate knows (`feats.contains(&Feature::Voice)`); a flag it
+/// does not know is kept, in order, so the hello re-encodes unchanged, and is otherwise ignored.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Feats {
     known: Vec<Feature>,
@@ -88,9 +89,9 @@ impl std::ops::Deref for Feats {
 }
 
 impl Serialize for Feats {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
-        let mut seq = s.serialize_seq(Some(self.wire.len()))?;
+        let mut seq = serializer.serialize_seq(Some(self.wire.len()))?;
         for &n in &self.wire {
             match Feature::try_from(n) {
                 Ok(f) => seq.serialize_element(&f)?,

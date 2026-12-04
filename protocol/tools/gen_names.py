@@ -465,7 +465,7 @@ def main() -> int:
             if not args.check:
                 args.out_dir.mkdir(parents=True, exist_ok=True)
         else:
-            files = repo_outputs(parse(repo_cddl_files(), f"{BASE} and {EXT_GLOB}"))
+            files = repo_outputs(parse(repo_cddl_files(), f"{BASE} and protocol/ext/<ns>.cddl"))
     except (CddlError, OSError) as e:
         print(f"gen_names: {e}", file=sys.stderr)
         return 1
