@@ -14,6 +14,7 @@ scripts/check sim                              # ctest protocol_vectors round-tr
 | Path | Concern |
 |---|---|
 | `src/agentlink_codec_{encode,decode}.c`, `include/agentlink_codec_{encode,decode,types}.h` | Generated codec. Do not edit. |
+| `include/agentlink_names.h` | Generated protocol names (`al_mt_t`, `al_<enum>_t`) by `protocol/tools/gen_names.py` (PROTO-27). Do not edit. |
 | `src/zcbor_*.c`, `include/zcbor_*.h` | Vendored zcbor runtime, copied by `regen.sh` |
 | `patches/*.patch` | Upstream fixes applied to the runtime after copying |
 | `regen.sh` | Pins zcbor 0.9.1 and `cbor2<5.7`, regenerates, copies, patches |

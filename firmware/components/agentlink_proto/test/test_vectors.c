@@ -7,6 +7,7 @@
 
 #include "agentlink_codec_decode.h"
 #include "agentlink_codec_encode.h"
+#include "agentlink_names.h" /* generated names: built here so a bad header fails ctest */
 
 static struct envelope_r g_env; /* large: keep off the stack */
 

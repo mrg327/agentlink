@@ -7,6 +7,7 @@ The wire protocol between the PC daemon and any agent-link device.
 | `agentlink.cddl` | **Normative schema** (CBOR, integer keys, discriminated `envelope`). |
 | `vectors/*.json` | Shared test vectors: symbolic JSON + `cbor_hex`. Every implementation must round-trip them. |
 | `tools/gen_vectors.py` | Regenerates `vectors/` from the symbolic definitions. |
+| `tools/gen_names.py` | Generates the protocol names of every language from the CDDL (PROTO-27): Rust `enums.rs` and `messages.rs`, JS `names.generated.js`, the C `agentlink_names.h`, Python `MT` in `gen_vectors.py`. `--check` in `scripts/check protocol` |
 | `tools/validate_vectors.py` | Checks every vector against the CDDL (run in CI). |
 
 Semantics live in [`docs/design/PROTOCOL.md`](../docs/design/PROTOCOL.md).
@@ -14,6 +15,7 @@ Semantics live in [`docs/design/PROTOCOL.md`](../docs/design/PROTOCOL.md).
 ## Commands
 
 ```sh
+python3 protocol/tools/gen_names.py         # regenerate the names in every language (PROTO-27)
 uv run protocol/tools/gen_vectors.py        # regenerate vectors
 uv run protocol/tools/validate_vectors.py   # validate vectors against CDDL
 

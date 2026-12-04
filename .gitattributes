@@ -15,6 +15,10 @@ protocol/fixtures/ota/*.patch binary
 firmware/components/agentlink_proto/src/agentlink_codec_*.c linguist-generated=true
 firmware/components/agentlink_proto/include/agentlink_codec_*.h linguist-generated=true
 protocol/vectors/*.json linguist-generated=true
+firmware/components/agentlink_proto/include/agentlink_names.h linguist-generated=true
+daemon/crates/agentlink-proto/src/enums.rs linguist-generated=true
+daemon/crates/agentlink-proto/src/messages.rs linguist-generated=true
+atlas/js/proto/names.generated.js linguist-generated=true
 protocol/fixtures/ota/base.bin linguist-generated=true
 protocol/fixtures/ota/new.bin linguist-generated=true
 protocol/fixtures/ota/*.patch linguist-generated=true

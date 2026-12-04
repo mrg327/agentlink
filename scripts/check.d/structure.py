@@ -213,6 +213,10 @@ CRATE_EDGES = {
 GENERATED = [
     f"{FW}/agentlink_proto/src/agentlink_codec_*.c",
     f"{FW}/agentlink_proto/include/agentlink_codec_*.h",
+    f"{FW}/agentlink_proto/include/agentlink_names.h",
+    "daemon/crates/agentlink-proto/src/enums.rs",
+    "daemon/crates/agentlink-proto/src/messages.rs",
+    "atlas/js/proto/names.generated.js",
     "protocol/vectors/*.json",
     "protocol/fixtures/ota/*.bin",
     "protocol/fixtures/ota/*.patch",

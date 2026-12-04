@@ -61,6 +61,7 @@ area_steps() {
         echo "step|.|node|node --test daemon/integrations/pi/*.test.ts"
         ;;
     protocol)
+        echo "step|.|python3|python3 protocol/tools/gen_names.py --check"
         echo "step|.|uv|uv run protocol/tools/validate_vectors.py"
         echo "then|.|uv|uv run protocol/tools/gen_vectors.py"
         echo "then|.|git|git diff --exit-code protocol/vectors"

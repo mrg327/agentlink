@@ -217,6 +217,7 @@ code follows today; the include script makes them visible.
 | Files | Generator (input) | Check today |
 |---|---|---|
 | `firmware/components/agentlink_proto/src/agentlink_codec_{encode,decode}.c`, `include/agentlink_codec_{encode,decode,types}.h` | `agentlink_proto/regen.sh` (zcbor 0.9.1, `protocol/agentlink.cddl`) | none; `planned: phase 2` |
+| `firmware/components/agentlink_proto/include/agentlink_names.h`, `daemon/crates/agentlink-proto/src/{enums,messages}.rs`, `atlas/js/proto/names.generated.js`, the `MT` region of `protocol/tools/gen_vectors.py` | `python3 protocol/tools/gen_names.py` (the CDDL, PROTO-27) | `checked: scripts/check protocol` (`--check`) |
 | `agentlink_proto/{src,include}/zcbor_*` (vendored) | copied by `regen.sh`, then `patches/*.patch` | none |
 | `protocol/vectors/*.json` | `uv run protocol/tools/gen_vectors.py` | `checked: protocol.yml` (regen + `git diff --exit-code`) |
 | `protocol/fixtures/ota/{base,new}.bin`, `python.patch` | `uv run protocol/fixtures/ota/gen.py` | none |
@@ -229,7 +230,7 @@ code follows today; the include script makes them visible.
 | `daemon/Cargo.lock`, `firmware/tools/fonts/package-lock.json` | cargo, npm | tool-maintained |
 
 Hand-kept mirrors, not generated, that must move together: `ui_icons.h` with the code points in
-`gen.mjs`; the `agentlink-proto` crate with `agentlink.cddl` (held together by the vectors).
+`gen.mjs`; the `agentlink-proto` crate's bodies (`body.rs`) with the CDDL (held together by the vectors).
 
 ## Directory READMEs
 
