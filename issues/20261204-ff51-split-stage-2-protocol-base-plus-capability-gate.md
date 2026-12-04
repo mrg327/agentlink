@@ -30,3 +30,4 @@ Stage 2 of docs/design/SPLIT.md, parent 20261204-70c6: number ranges, open feats
 
 - 2026-12-04T17:59:15Z · claude-code/cloud@cloud · linux-x86_64 · c6bc1f5: filed
 - 2026-12-04T18:04:13Z · claude-code/cloud@cloud · linux-x86_64 · f02ad90+dirty: claimed
+- 2026-12-04T18:32:57Z · claude-code/cloud@cloud · linux-x86_64 · 4c323ea+dirty: Commit 4c323ea: base agentlink.cddl + protocol/ext/{voice,keys,usage,fw,power,graph,pointer,debug}.cddl; vectors/base and vectors/ext/<ns> (96, plus hello_feats_open); open caps.feats in Rust/C/JS/Python; flags ota 9, power 10, pointer 11, graph 12, usage 13; caps.ext key 9; core fill_caps declares flags. Docs: protocol/README.md is the device-author entry point, protocol/transport/{usb,ble,websocket}.md. Not done here (needs the daemon refactor to land): minor bump and per-group gates minor && feats in device.rs/ota.rs/bench.rs, listed in SPLIT.md §3.8.

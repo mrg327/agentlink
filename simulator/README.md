@@ -65,7 +65,7 @@ pair NNNNNN | pair done | pair fail
 touch read path, and the frame timeline the device sends back after `bench stop`. `expect_cmd OP` checks that
 the device sent that command since the last `expect_cmd`.
 
-`rx` feeds a CBOR envelope (e.g. `cbor_hex` from `protocol/vectors`) as if the daemon sent it;
+`rx` feeds a CBOR envelope (e.g. `cbor_hex` from `protocol/vectors/base`) as if the daemon sent it;
 `attention`, `result` (answers the device's last command) and `clear` build such envelopes with the
 firmware's own codec. `graph` is a stand-in daemon for `cmd graph` (GRAPH.md): it answers every one for that session with
 this graph (state `run`/`ok`/`fail`, `f` fork, `m` merge, `la` the lane kinds, lane 0 first). `connect` fakes the transport being up for `--no-ws` runs, and the stand-in daemon on it answers every `ping` with a `pong`; `host_silent` stops that (a host that closed the port with the cable in, or a central that stops answering), `host_back` resumes it (`link_silent_*.txt`). A failed `expect_*`
