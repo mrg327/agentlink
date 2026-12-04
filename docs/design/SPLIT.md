@@ -52,10 +52,13 @@ Goals:
   passes after each stage, and the watch needs no reflash until the protocol stage (§3.3).
 - A second device can declare what it supports and get only that, without claiming StopWatch features.
 - The boundary is checked by a script, so it cannot erode.
+- Anyone can build a device for agentlink without forking core (owner, 2026-12-04): the protocol is a
+  documented public contract, core's daemon is a library with a small documented device API, and
+  there is a template and a conformance check to start from (§3.8).
 
 Not goals:
 
-- A second device. This plan only makes room for one.
+- A second first-party device. This plan makes room for any number, ours or other people's.
 - Dynamic plugins (loading a device as a shared library at run time): Rust has no stable ABI and the
   repository's Rust rules assume static linking.
 - Rewriting the firmware. The firmware core (`firmware/components/core`) is already portable across
@@ -75,20 +78,29 @@ Accepted by the owner on 2026-12-04, each over its runner-up.
   protocol per device" (the daemon's broker, registry and gates speak one session/attention/command
   language; a second device would copy about 90 % of the schema). The daemon is the one decoder for
   every device, so the extension schemas live in core.
-- D3 **Device daemon code links in statically, as a crate behind a cargo feature** (`--features
-  stopwatch`, on by default). Recommended over a separate device process talking to core over IPC:
-  one tokio runtime, no new wire, and the device code is small (§3.2). A separate process stays
-  possible later if a device needs its own release cadence.
+- D3 **Device daemon code links in statically.** Core's daemon is a library crate, `agentlink-core`,
+  whose public API is the `DeviceModule` trait, the handles a module needs and
+  `agentlink_core::run(modules)`. A device repository depends on it and builds its own daemon with a
+  few-line `main`; the StopWatch repository does exactly that. Core's own `agentlinkd` binary runs with
+  no module (WebSocket only, §3.8). Recommended over a separate device process talking to core over
+  IPC: one tokio runtime, no new wire, and the device code is small (§3.2). (Revised 2026-12-04: the
+  first draft had the StopWatch as a cargo feature of core's binary, which does not work once the
+  StopWatch lives in its own repository.)
 - D4 **Keyboard, voice and pointer stay in core as optional "host input" capabilities** (behind cargo
   features), because the action runs on the host (typing, speech to text, moving the pointer) and any
   device with a touchscreen, keys or a microphone can use them. The StopWatch module only declares that
   it has them. Runner-up: move them into the StopWatch module.
 - D5 **The Atlas stays in core** and reads the device through a configured device path (its watch is the
-  device's WASM build and facts). Runner-up: an Atlas per device.
-- D6 **One issue tracker, in core**, with device areas (`device:stopwatch`, and `firmware`, `sim`,
-  `bench`, `board` kept as sub-areas). Runner-up: a tracker per repository with cross-repository IDs.
-- D7 **The repository split (§3.5) waits for a trigger**: a second device, or the StopWatch needing a
-  separate release cadence or contributors. Until then the in-repo boundary gives the same isolation.
+  device's WASM build and facts, published by the device repository). Runner-up: an Atlas per device.
+- D6 **Each repository keeps its own `issues/`** with the same `scripts/issue` format, so IDs never
+  collide (they are dated and random) and an issue can name one in the other repository as
+  `m5-stopwatch-agentlink#<ID>`. (Revised 2026-12-04 from one tracker in core, once the split was
+  approved.)
+- D7 **Split the repositories now (§3.5), after the in-repo boundary (§3.4) passes:** core becomes
+  `agentlink` (the current repository, renamed, so history, issues and clones carry over) and the
+  StopWatch becomes `m5-stopwatch-agentlink`. **The device depends on core, never the reverse**: core
+  builds, tests and documents itself with no device present. (Revised 2026-12-04: the owner asked for
+  the split and for third-party devices, which also reverses the draft's "core leads".)
 
 ## 3. Design
 
@@ -192,18 +204,25 @@ script re-keys), the six CI workflow path filters, `scripts/check`'s path-to-are
 repository map, `structure.md`, `CODEOWNERS`, `.gitattributes`, and the commit areas in `changes.md`.
 History follows with `git log --follow`.
 
-### 3.5 The repository split (later, D7)
+### 3.5 The repository split (D7)
 
-When a trigger in D7 arrives: `git filter-repo --subdirectory-filter devices/stopwatch` makes a device
-repository with its history, and core includes it as a submodule at `devices/stopwatch` (core leads:
-the Atlas and the daemon's end-to-end tests need the device). The device repository runs its own
-firmware, simulator and bench CI against a pinned core checkout, and core's CI checks out submodules
-recursively. Because §3.4 already enforces the boundary, nothing but CI and the pin moves.
+`git filter-repo --path devices/stopwatch/ --path-rename devices/stopwatch/:` makes
+`m5-stopwatch-agentlink` with the StopWatch's history; `devices/stopwatch/` then leaves core. The
+device repository pins core in two ways: its daemon crate depends on `agentlink-core` and
+`agentlink-proto` by git tag (later by crates.io version), and its codec generation and conformance
+run read a pinned core checkout (a submodule at `core/`, used only by tools, never by the firmware
+build). Core's CI runs with no device; the device's CI runs its firmware, simulator, bench and the
+conformance suite against the pinned core. A core change that breaks the device is caught when the
+device bumps its pin, as for any third-party device.
+
+What core loses: its end-to-end tests that drive a simulated watch keep running against core's own
+reference device (§3.8) instead of the StopWatch simulator; the Atlas reads the StopWatch's published
+WASM build and facts from a configured path.
 
 ### 3.6 Stages
 
 Each stage is one or more commits that leave every check green; the watch needs a reflash only at
-stage 3.
+stage 2.
 
 | Stage | Work | Size | Device test |
 |---|---|---|---|
@@ -211,7 +230,8 @@ stage 3.
 | 1. Daemon seam | `CoreCtx` replaces `Shared`; `device.rs` becomes the protocol host plus the `DeviceModule` hooks; the `agentlink-stopwatch` crate holds usb, ble, pairing, trust, ota, fwcache, power, bench and the glyph filter; device control routes, status fields and CLI subcommands register through the module | 4-6 days | the existing end-to-end tools pass unchanged; one session on the watch (pair, approve, OTA, bench) |
 | 2. Protocol contract | PROTO-27 generator; number ranges; open `feats` and the new flags; capability gating for every group; `protocol/ext/` and split vectors; minor bump | 3-4 days | reflash: an old firmware still served, the new one declares its flags |
 | 3. In-repo boundary | Move to `devices/stopwatch/`; the "core never reads devices/" rule at zero; CI filters, check areas, docs, commit areas, issue areas | 2 days | none (paths only) |
-| 4. Repository split | `filter-repo`, submodule, CI on both sides (only on a D7 trigger) | 1 day plus CI | none |
+| 4. Repository split | `filter-repo`; the device depends on core by tag and pins a core checkout for tools; CI on both sides; core renamed `agentlink` | 1 day plus CI | one session on the watch built from the new repository |
+| 5. Third-party kit | Reference device, device template, conformance runner, "Build a device" guide (§3.8) | 2-3 days | none |
 
 ### 3.7 Safety and limits
 
@@ -223,6 +243,38 @@ stage 3.
 - The protocol host stays the only place that speaks to links: a module adds messages through
   `on_link` and `outbound`, never by writing to a link directly, so privacy filtering (`for_peer`) and
   tracing apply to everything.
+
+### 3.8 Building a device (third parties)
+
+Two ways in, from least to most work:
+
+1. **Wire only.** A device, or a small host-side bridge for it, speaks the base protocol over core's
+   WebSocket transport (today loopback only, PROTOCOL §8.4). No Rust and no fork: core's stock
+   `agentlinkd` serves it. It gets sessions, attentions and commands; it claims extensions through
+   `feats`.
+2. **Native module.** A Rust crate implements `DeviceModule` (its own transports, admission and
+   pairing, extra messages, control routes, status) and a small `main` calls
+   `agentlink_core::run(vec![Box::new(MyDevice::new())])`.
+
+Core ships what a device author needs, all in core:
+
+- `protocol/README.md` as the entry point: what the base requires, how to claim an extension, number
+  ranges, `feats` and `caps.ext`, the vectors to pass, and the transport bindings in
+  `protocol/transport/` (device-chosen constants such as VID/PID and UUIDs marked as such).
+- The PROTO-27 generator, run from any repository with the CDDL paths and an output directory.
+- A reference device (`examples/device-ws/`, Python, about 200 lines) that connects over WebSocket,
+  shows sessions and answers an attention; core's end-to-end tests use it.
+- A device template (`examples/device-template/`: a `DeviceModule` crate with a fake transport, its
+  `main`, a CI file) to copy.
+- A conformance runner (`agentlink conformance` or `protocol/conformance/`) that drives a device
+  through the handshake, a snapshot, an attention, a reply and the gates for the flags it declares, and
+  reports what passed.
+- `docs/guide/build-a-device.md` walking through both paths. The StopWatch repository is the worked
+  example of path 2.
+
+The device API (`agentlink-core`'s public items) is versioned with the crate: breaking it is a major
+bump, and the protocol keeps its own minor (PROTO-20) so devices built against an older core keep
+working.
 
 ## 4. Checks
 
