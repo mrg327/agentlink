@@ -6,9 +6,14 @@ members = [
     "crates/agentlink-hook",
     "crates/agentlink",
     "crates/agentlink-keys",
-    "crates/agentlink-delta",
     "crates/agentlink-core",
-    "crates/agentlink-stopwatch",
+    # The StopWatch's crates (docs/design/SPLIT.md §3.4), members here until the repository split
+    # (stage 4) gives the device a workspace of its own; each names this workspace in its
+    # Cargo.toml (`package.workspace`), since it does not sit under this directory.
+    "../devices/stopwatch/daemon/crates/agentlink-stopwatch",
+    "../devices/stopwatch/daemon/crates/agentlink-delta",
+    "../devices/stopwatch/daemon/crates/agentlink-stopwatch-cli",
+    "../devices/stopwatch/daemon/crates/agentlinkd-stopwatch",
 ]
 
 [workspace.package]
@@ -20,9 +25,10 @@ rust-version = "1.88"
 [workspace.dependencies]
 agentlink-proto = { path = "crates/agentlink-proto" }
 agentlink-core = { path = "crates/agentlink-core" }
-agentlink-stopwatch = { path = "crates/agentlink-stopwatch" }
 agentlink-keys = { path = "crates/agentlink-keys" }
-agentlink-delta = { path = "crates/agentlink-delta" }
+# The StopWatch's (until stage 4): agentlinkd's `stopwatch` feature and the device's own crates.
+agentlink-stopwatch = { path = "../devices/stopwatch/daemon/crates/agentlink-stopwatch" }
+agentlink-delta = { path = "../devices/stopwatch/daemon/crates/agentlink-delta" }
 anyhow = "1"
 async-trait = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

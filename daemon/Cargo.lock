@@ -10,7 +10,6 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
- "dbus",
  "hex",
  "serde",
  "serde_json",
@@ -91,6 +90,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentlink-stopwatch-cli"
+version = "0.1.0"
+dependencies = [
+ "agentlink-proto",
+ "anyhow",
+ "chrono",
+ "clap",
+ "dbus",
+ "hex",
+ "serde_json",
+]
+
+[[package]]
 name = "agentlinkd"
 version = "0.1.0"
 dependencies = [
@@ -103,6 +115,17 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "agentlinkd-stopwatch"
+version = "0.1.0"
+dependencies = [
+ "agentlink-core",
+ "agentlink-stopwatch",
+ "anyhow",
+ "tokio",
  "tracing-subscriber",
 ]
 

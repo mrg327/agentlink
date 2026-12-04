@@ -1,7 +1,10 @@
 # Trusted watches end to end (PROTOCOL.md §8, agentlinkd trust.rs).
 #
 #   cd daemon && cargo build --workspace
-#   uv run --with cbor2 --with websockets python daemon/tools/trust_e2e.py "$PWD/.."
+#   uv run --with cbor2 --with websockets python daemon/tools/trust_e2e.py CORE_ROOT
+#
+# CORE_ROOT is core agentlink's checkout, whose daemon/target holds the build (today the repository
+# root, which holds this device under devices/stopwatch). The daemon is agentlinkd-stopwatch.
 """Trusted watches end to end: a scratch agentlinkd and fake watches on WebSocket.
 
 The daemon judges WebSocket links like BLE ones (AGENTLINK_TRUST_WS_AS_BLE, test only). Checks: the
@@ -211,7 +214,7 @@ def main() -> int:
     """
     with open(f"{HOME}/daemon.log", "w", encoding="utf-8") as log:
         daemon = subprocess.Popen(
-            [f"{BIN}/agentlinkd"], env=ENV, stdout=log, stderr=subprocess.STDOUT
+            [f"{BIN}/agentlinkd-stopwatch"], env=ENV, stdout=log, stderr=subprocess.STDOUT
         )
         try:
             time.sleep(1.0)

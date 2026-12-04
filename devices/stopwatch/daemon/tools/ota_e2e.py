@@ -7,7 +7,10 @@
 # daemon on another port with a scratch AGENTLINK_HOME (under daemon/target); the user's daemon is not touched.
 #
 #   cd daemon && cargo build --workspace
-#   uv run --with cbor2 --with websockets --with detools==0.53.1 python daemon/tools/ota_e2e.py "$PWD/.."  # the repo root
+#   uv run --with cbor2 --with websockets --with detools==0.53.1 python daemon/tools/ota_e2e.py CORE_ROOT
+#
+# CORE_ROOT is core agentlink's checkout, whose daemon/target holds the build (today the repository
+# root, which holds this device under devices/stopwatch). The daemon is agentlinkd-stopwatch.
 #
 # Takes about twenty seconds. Needs a Unix.
 import asyncio, hashlib, json, os, signal, subprocess, sys, tempfile, time
@@ -55,7 +58,10 @@ open(IMG_PATH, "wb").write(IMG)
 open(UNSIGNED_PATH, "wb").write(make_image(signed=False))
 
 daemon = subprocess.Popen(
-    [f"{BIN}/agentlinkd"], env=env, stdout=open(f"{HOME}/daemon.log", "w"), stderr=subprocess.STDOUT
+    [f"{BIN}/agentlinkd-stopwatch"],
+    env=env,
+    stdout=open(f"{HOME}/daemon.log", "w"),
+    stderr=subprocess.STDOUT,
 )
 time.sleep(1.0)
 

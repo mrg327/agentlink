@@ -1,0 +1,17 @@
+[package]
+name = "agentlinkd-stopwatch"
+description = "The StopWatch's agentlink daemon: core agentlink with the StopWatch's module"
+workspace = "../../../../../daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+agentlink-core.workspace = true
+agentlink-stopwatch.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tracing-subscriber.workspace = true

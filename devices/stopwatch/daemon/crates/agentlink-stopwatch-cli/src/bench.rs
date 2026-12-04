@@ -281,7 +281,7 @@ fn one_run(
 ) -> Result<Value> {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
-    let sock = crate::home().join("hook.sock");
+    let sock = crate::ipc::home().join("hook.sock");
     let mut s = UnixStream::connect(&sock).with_context(|| {
         format!(
             "agentlinkd is not running (cannot connect to {})",
@@ -312,7 +312,7 @@ pub fn run(json_out: bool, tasks: &[PathBuf], o: RunOpts) -> Result<()> {
     let dir = o
         .out
         .clone()
-        .unwrap_or_else(|| crate::home().join("bench").join(&stamp));
+        .unwrap_or_else(|| crate::ipc::home().join("bench").join(&stamp));
     std::fs::create_dir_all(&dir).with_context(|| format!("{}", dir.display()))?;
     let mut stats = Vec::new();
     let mut head: Option<Value> = None;

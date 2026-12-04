@@ -1,0 +1,7 @@
+# Clippy settings for the StopWatch's crates, the same as core's daemon/clippy.toml (clippy reads
+# the nearest one above a crate; RS-20). The lint levels are in
+# Cargo.toml [workspace.lints]; this file only exempts tests from the panic lints.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true

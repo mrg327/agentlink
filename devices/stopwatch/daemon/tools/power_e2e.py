@@ -7,13 +7,18 @@
 # AGENTLINK_HOME (under daemon/target); the user's daemon is not touched.
 #
 #   cd daemon && cargo build --workspace
-#   python3 daemon/tools/power_e2e.py [REPO_ROOT]
+#   python3 daemon/tools/power_e2e.py [CORE_ROOT]
+#
+# CORE_ROOT is core agentlink's checkout, whose daemon/target holds the build; by default
+# the repository this device directory sits in. The daemon is agentlinkd-stopwatch.
 #
 # Standard library only (its own small CBOR and WebSocket client). Takes about five seconds. Needs a Unix.
 import base64, json, os, random, signal, socket, struct, subprocess, sys, tempfile, time
 
 REPO = os.path.abspath(
-    sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "..")
+    sys.argv[1]
+    if len(sys.argv) > 1
+    else os.path.join(os.path.dirname(__file__), "..", "..", "..", "..")
 )
 BIN = f"{REPO}/daemon/target/debug"
 HOME = tempfile.mkdtemp(
@@ -256,7 +261,10 @@ other = f"{HOME}/power.csv"
 open(other, "w").write("owned by another logger\n")
 
 daemon = subprocess.Popen(
-    [f"{BIN}/agentlinkd"], env=env, stdout=open(f"{HOME}/daemon.log", "w"), stderr=subprocess.STDOUT
+    [f"{BIN}/agentlinkd-stopwatch"],
+    env=env,
+    stdout=open(f"{HOME}/daemon.log", "w"),
+    stderr=subprocess.STDOUT,
 )
 try:
     for _ in range(50):

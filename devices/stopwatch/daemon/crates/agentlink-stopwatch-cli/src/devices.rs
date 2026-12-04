@@ -5,7 +5,7 @@
 use anyhow::{bail, Result};
 
 fn path() -> std::path::PathBuf {
-    crate::home().join("trusted-watches.txt")
+    crate::ipc::home().join("trusted-watches.txt")
 }
 
 /// The file's uids, lower case (as agentlinkd trust.rs parses them).
@@ -134,7 +134,7 @@ pub fn forget(uid: &str) -> Result<()> {
     std::fs::write(&p, kept.join("\n") + "\n")?;
     println!("{u} forgotten: it is not served from its next connection");
     let mut addrs: Vec<String> = gone.iter().flat_map(|l| addresses(l)).collect();
-    if let Ok(status) = crate::status::ctl(&serde_json::json!({"ctl": "status"})) {
+    if let Ok(status) = crate::ipc::ctl(&serde_json::json!({"ctl": "status"})) {
         addrs.extend(linked_addresses(&status, &u));
     }
     addrs.sort();

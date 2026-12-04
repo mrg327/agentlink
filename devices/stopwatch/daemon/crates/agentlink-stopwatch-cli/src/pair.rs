@@ -195,7 +195,7 @@ pub(crate) fn unpaired_lines(reply: &Value) -> Vec<String> {
 pub fn run(json: bool, opts: &Opts) -> Result<()> {
     let mut ui = Term { json };
     ui.say("Looking for the watch…");
-    let daemon = crate::status::ctl(&json!({"ctl": "ble_seen"}));
+    let daemon = crate::ipc::ctl(&json!({"ctl": "ble_seen"}));
     let mut seen = Vec::new();
     match &daemon {
         Ok(r) if r["ok"] == true => {
@@ -222,7 +222,7 @@ pub fn run(json: bool, opts: &Opts) -> Result<()> {
         return Ok(());
     }
     // best effort: an older daemon ignores it, and pairing works without it, only slower
-    let _ = crate::status::ctl(&json!({"ctl": "ble_pair", "name": w.name, "addr": w.addr}));
+    let _ = crate::ipc::ctl(&json!({"ctl": "ble_pair", "name": w.name, "addr": w.addr}));
     let wait = if cfg!(target_os = "linux") {
         WELCOME_WAIT
     } else {
@@ -287,7 +287,7 @@ fn os_pair(ui: &mut Term, opts: &Opts, seen: &[Watch]) -> Result<Watch> {
 /// encryption (the watch sends a Security Request on connect).
 #[cfg(not(target_os = "linux"))]
 fn os_pair(ui: &mut Term, opts: &Opts, seen: &[Watch]) -> Result<Watch> {
-    if crate::status::ctl(&json!({"ctl": "status"})).is_err() {
+    if crate::ipc::ctl(&json!({"ctl": "status"})).is_err() {
         bail!(
             "start agentlinkd first: it finds the watch, and your computer asks for the passkey when it connects"
         );
@@ -309,7 +309,7 @@ fn wait_welcome(ui: &mut Term, w: &Watch, wait: Duration) -> Result<Option<Strin
     let start = Instant::now();
     let mut trusted = false;
     while start.elapsed() < wait {
-        if let Ok(status) = crate::status::ctl(&json!({"ctl": "status"})) {
+        if let Ok(status) = crate::ipc::ctl(&json!({"ctl": "status"})) {
             match link_of(&status, w) {
                 Link::Welcomed(uid) => return Ok(Some(uid)),
                 Link::Refused(uid) if !trusted => {

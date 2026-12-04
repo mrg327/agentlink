@@ -852,7 +852,7 @@ pub fn run(json: bool, opts: Opts) -> Result<()> {
     let path = opts
         .csv
         .clone()
-        .unwrap_or_else(|| crate::home().join(POWER_CSV));
+        .unwrap_or_else(|| crate::ipc::home().join(POWER_CSV));
     let none = || {
         format!(
             "no power reports yet: {} (watch firmware with proto 0.19, linked to agentlinkd)",

@@ -16,7 +16,7 @@ pub fn run(
     use std::time::Instant;
 
     let path = std::fs::canonicalize(image).with_context(|| format!("{}", image.display()))?;
-    let sock = crate::home().join("hook.sock");
+    let sock = crate::ipc::home().join("hook.sock");
     let mut s = UnixStream::connect(&sock).with_context(|| {
         format!(
             "agentlinkd is not running (cannot connect to {})",
