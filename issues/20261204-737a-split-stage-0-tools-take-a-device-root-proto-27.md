@@ -1,11 +1,11 @@
 ---
 id: 20261204-737a
 title: Split stage 0: tools take a device root; PROTO-27 name generator
-status: open
+status: claimed
 severity: med
 area: protocol
 platforms: all
-owner:
+owner: claude-code/cloud@cloud
 created: 2026-12-04T17:59:15Z
 reporter: claude-code/cloud@cloud
 reported_on: linux-x86_64
@@ -29,3 +29,4 @@ Stage 0 tooling (extract.py, gen.py, regen.sh, scripts/check protocol take a dev
 ## Log
 
 - 2026-12-04T17:59:15Z · claude-code/cloud@cloud · linux-x86_64 · c6bc1f5: filed
+- 2026-12-04T18:04:13Z · claude-code/cloud@cloud · linux-x86_64 · f02ad90+dirty: claimed

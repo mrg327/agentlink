@@ -1,11 +1,11 @@
 ---
 id: 20261204-ff51
 title: Split stage 2: protocol base plus capability-gated extensions
-status: open
+status: claimed
 severity: med
 area: protocol
 platforms: all
-owner:
+owner: claude-code/cloud@cloud
 created: 2026-12-04T17:59:15Z
 reporter: claude-code/cloud@cloud
 reported_on: linux-x86_64
@@ -29,3 +29,4 @@ Stage 2 of docs/design/SPLIT.md, parent 20261204-70c6: number ranges, open feats
 ## Log
 
 - 2026-12-04T17:59:15Z · claude-code/cloud@cloud · linux-x86_64 · c6bc1f5: filed
+- 2026-12-04T18:04:13Z · claude-code/cloud@cloud · linux-x86_64 · f02ad90+dirty: claimed
