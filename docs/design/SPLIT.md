@@ -224,6 +224,54 @@ stage 3.
   `on_link` and `outbound`, never by writing to a link directly, so privacy filtering (`for_peer`) and
   tracing apply to everything.
 
+### 3.8 As built: stages 0 and 1 in the daemon (issue 20261204-f887)
+
+What the daemon side of stages 0 and 1 built differently from §3.2 and §3.6:
+
+- **Core is a library.** The daemon's logic is the crate `agentlink-core`, so a device of someone
+  else's can be built against it without a fork. `agentlinkd` is a thin `main` that runs
+  `agentlink_core::Core` with the StopWatch's module when its feature `stopwatch` is on (the default),
+  and with no module otherwise. `agentlink-stopwatch` uses only core's public API, so it can move out
+  of the repository unchanged. The public API is `Core` (`new`, `untraced`, `host`, `add`, `serve`,
+  `status`, `run`), `DeviceModule`, `Host`, `Transport` and `Link`, the hook types (`LinkInfo`,
+  `Device`, `PreHello`, `Admit`, `ToLink`, `LinkTx`, `Ctl`, `Stream`) and `text` (PROTOCOL.md §2a).
+  Everything else stays private to core.
+- **The trait.** Every hook has a default that does nothing, so a module implements only what it
+  needs:
+
+  ```rust
+  pub trait DeviceModule: Send + Sync {
+      fn name(&self) -> &'static str;
+      fn transports(&self) -> Vec<Box<dyn Transport>>;           // USB, BLE
+      fn hello_timeout(&self, link: &LinkInfo) -> Option<Duration>; // the pairing watch
+      fn pre_hello(&self, link: &LinkInfo, ev: PreHello);        // late, arrived, never came
+      fn admit(&self, link: &LinkInfo, hello: &Hello) -> Admit;  // trust
+      fn readmit(&self, link: &LinkInfo, hello: &Hello) -> bool; // asked while refused
+      fn on_hello(&self, dev: &Device<'_>);                      // OTA and bench learn the device
+      fn on_link(&self, id: u64, tx: LinkTx);                    // ToLink::Send, ToLink::Hold
+      fn on_message(&self, dev: &Device<'_>, msg: Message) -> Option<Message>; // None: taken
+      fn link_down(&self, id: u64);
+      fn outbound(&self, msg: &mut Message);                     // the glyph filter
+      fn ctl(&self, name: &str, req: &Value) -> Option<Ctl>;     // ota, bench, ble_seen, ble_pair
+      fn status(&self) -> Map<String, Value>;                    // unpaired, power
+  }
+  ```
+
+  Pairing needs the time before the hello, so it has `hello_timeout` and `pre_hello` in place of
+  living inside `admit`. A refused device's link stays open; the host asks `readmit` of each module
+  that refused it, every 2 s. `welcome_caps` is not there: voice, keys and pointer stay core's host
+  input (D4) and are not yet behind cargo features. `register_cli` is not there: the CLI's `pair`,
+  `devices`, `ota`, `power`, `bench` and `device` sit behind the CLI crate's own `stopwatch` feature.
+  A module gets a `Host` (home, audit, trace note, requests waiting), not a registry handle or
+  `CoreCmds`: the bench needs only `ToLink::Hold` and the count of requests waiting.
+- **Status.** `agentlink status` keeps its keys in the same order; the modules' keys (`unpaired`,
+  `power`) come after `devices`, from `status()`.
+- **`broker.rs`** still cuts text with the glyph-aware `fit` (now `agentlink_core::text::fit`, which
+  cuts through `agentlink_proto::limits::cut`). A plain wire-level cut there would cut before the glyph
+  fit and change what the watch shows for long text outside Latin-1.
+- **The watch's buffer sizes** are a fixture, `daemon/crates/agentlink-stopwatch/tests/watch_buffers.json`,
+  kept honest against the firmware by `scripts/check.d/watch_buffers.py` (`scripts/check structure`).
+
 ## 4. Checks
 
 | Size | Test | Command |

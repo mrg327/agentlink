@@ -16,12 +16,14 @@ scripts/check daemon
 uv run --with cbor2 --with websockets python daemon/tools/<feature>_e2e.py "$PWD"   # from the repo root
 ```
 
-A change in `crates/agentlink-core/src` also needs `scripts/check atlas`.
+A change in `crates/agentlink-core/src` or `crates/agentlink-stopwatch/src` also needs `scripts/check atlas`.
 
 ## Where new code goes
 
 - A feature: `crates/agentlink-core/src/<feature>.rs`, its CLI side in `crates/agentlink/src/<feature>.rs`,
   an end-to-end test in `tools/<feature>_e2e.py`, a section in `README.md` (S-NEW-04).
+- StopWatch-only code (its transports, pairing, OTA, bench, power, what it can draw):
+  `crates/agentlink-stopwatch/src/`, on `agentlink-core`'s public API only.
 - A new library crate only for logic with no daemon state, no async and no IO.
 
 ## Rules that break most often here

@@ -12,7 +12,7 @@ use agentlink_proto::{InputSub, SessState, Session};
 use serde_json::json;
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::device::Shared;
+use crate::ctx::CoreCtx;
 use crate::registry::{clip, Route, Update};
 
 /// How long the terminal gets to settle after the session can take input.
@@ -91,7 +91,7 @@ pub fn can_take_input(session: &Session, request_open: bool) -> bool {
     crate::typing::refusal(session, request_open).is_none()
 }
 
-pub fn spawn_delivery(shared: Arc<Shared>, settle: Duration) {
+pub fn spawn_delivery(shared: Arc<CoreCtx>, settle: Duration) {
     let (_, mut rx) = shared.registry.subscribe();
     tokio::spawn(async move {
         loop {
@@ -120,7 +120,7 @@ pub fn spawn_delivery(shared: Arc<Shared>, settle: Duration) {
     });
 }
 
-fn ready(shared: &Shared, sid: u64) -> bool {
+fn ready(shared: &CoreCtx, sid: u64) -> bool {
     match shared.registry.route(sid) {
         Route::Ready(s, _) => {
             can_take_input(&s, shared.broker.open_for(sid))
@@ -136,7 +136,7 @@ fn ready(shared: &Shared, sid: u64) -> bool {
 
 /// Types the queued message of `sid` if the session can take it now. A refusal or a failure keeps
 /// the message for the session's next change.
-async fn deliver(shared: &Shared, sid: u64) {
+async fn deliver(shared: &CoreCtx, sid: u64) {
     let (ctx, phase) = match shared.registry.route(sid) {
         Route::Ready(s, ctx) if can_take_input(&s, shared.broker.open_for(sid)) => {
             (ctx, (s.st, s.sub))

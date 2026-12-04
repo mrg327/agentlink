@@ -9,13 +9,13 @@
 //! chunks carry the patch. If the watch refuses it, the whole image follows, once.
 
 use crate::fwcache::{Delta, FwCache};
-use crate::trace::Trace;
+use agentlink_core::{Host, LinkTx, ToLink};
 use agentlink_proto::{FwAck, FwBegin, FwChunk, FwPatch, FwStatus, Message};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
@@ -201,14 +201,14 @@ struct Dev {
 #[derive(Default)]
 struct Inner {
     devs: HashMap<String, Dev>,
-    txs: HashMap<u64, UnboundedSender<Message>>,
+    txs: HashMap<u64, LinkTx>,
     active: Option<UnboundedSender<Event>>,
 }
 
 /// Connected links as far as updating is concerned, and the one update that may run.
 pub struct Ota {
     inner: Mutex<Inner>,
-    trace: Trace,
+    host: Arc<dyn Host>,
     /// The image cache (fwcache.rs).
     fw_dir: PathBuf,
 }
@@ -239,14 +239,15 @@ impl Request {
 }
 
 impl Ota {
-    pub fn new(trace: Trace) -> Self {
-        Self::with_fw_dir(trace, crate::paths::fw_dir())
+    pub fn new(host: Arc<dyn Host>) -> Self {
+        let fw_dir = host.home().join("fw");
+        Self::with_fw_dir(host, fw_dir)
     }
 
-    pub fn with_fw_dir(trace: Trace, fw_dir: PathBuf) -> Self {
+    pub fn with_fw_dir(host: Arc<dyn Host>, fw_dir: PathBuf) -> Self {
         Ota {
             inner: Mutex::default(),
-            trace,
+            host,
             fw_dir,
         }
     }
@@ -283,7 +284,7 @@ impl Ota {
     }
 
     /// The link task is serving: messages for the device go through `tx`.
-    pub fn attach(&self, link_id: u64, tx: UnboundedSender<Message>) {
+    pub fn attach(&self, link_id: u64, tx: LinkTx) {
         let mut g = self.inner.lock().unwrap();
         g.txs.insert(link_id, tx);
         let found = g
@@ -333,7 +334,7 @@ impl Ota {
         g.devs
             .get(key)
             .and_then(|d| g.txs.get(&d.link_id))
-            .is_some_and(|tx| tx.send(msg).is_ok())
+            .is_some_and(|tx| tx.send(ToLink::Send(Box::new(msg))).is_ok())
     }
 
     // ── the update ──
@@ -370,7 +371,7 @@ impl Ota {
             Ok(v) => v,
             Err(msg) => json!({"ota": "error", "msg": msg}),
         };
-        self.trace.audit("ota_end", None, None, end.clone());
+        self.host.audit("ota_end", None, None, end.clone());
         let _ = out.send(end);
     }
 
@@ -408,7 +409,7 @@ impl Ota {
             None
         };
         let patch_info = |d: &Delta| json!({"size": d.patch.len(), "base": d.base_version, "base_sha": hex::encode(d.base_sha)});
-        self.trace.audit(
+        self.host.audit(
             "ota_start",
             None,
             None,
@@ -442,7 +443,7 @@ impl Ota {
                 // the watch does not run the base (or could not use the patch): the whole image, once
                 Err(Failed { msg, refused: true }) if delta.is_some() => {
                     delta = None;
-                    self.trace.audit(
+                    self.host.audit(
                         "ota_fallback",
                         None,
                         None,
@@ -676,7 +677,7 @@ mod tests {
 
     #[test]
     fn a_watch_on_usb_and_ble_is_updated_over_usb() {
-        let ota = Ota::new(Trace::null());
+        let ota = Ota::new(crate::tests::NullHost::arc());
         let link = |ota: &Ota| ota.pick(None).map(|(_, l, _, _)| l);
         ota.hello("w", 1, 16, "a", true);
         ota.hello("w", 2, 16, "a", false); // BLE says hello last; the watch stays on USB
@@ -787,7 +788,6 @@ mod tests {
     }
 
     use crate::fwcache::tests::image as app_image;
-    use std::sync::Arc;
 
     /// What a fake watch saw of one update, and how the update ended.
     struct Seen {
@@ -823,7 +823,10 @@ mod tests {
             cache.store(c, &Sha256::digest(c).into()).unwrap();
         }
         std::fs::write(dir.join("new.bin"), new).unwrap();
-        let ota = Arc::new(Ota::with_fw_dir(Trace::null(), dir.join("fw")));
+        let ota = Arc::new(Ota::with_fw_dir(
+            crate::tests::NullHost::arc(),
+            dir.join("fw"),
+        ));
         ota.hello("w", 1, minor, fw, true);
         let (tx, mut dev) = unbounded_channel();
         ota.attach(1, tx);
@@ -836,8 +839,9 @@ mod tests {
                     let msg = msg.map(str::to_owned);
                     ota.on_ack("w", FwAck { st, next, msg });
                 };
-                while let Some(m) = dev.recv().await {
-                    match m {
+                while let Some(t) = dev.recv().await {
+                    let ToLink::Send(m) = t else { continue };
+                    match *m {
                         Message::FwBegin(b) => {
                             let refused = b.patch.is_some() && refuse.is_some();
                             begins.push(b);

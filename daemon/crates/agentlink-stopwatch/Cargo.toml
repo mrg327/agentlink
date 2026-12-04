@@ -1,0 +1,27 @@
+[package]
+name = "agentlink-stopwatch"
+description = "The StopWatch's device module for core agentlink: USB, BLE, pairing, trust, OTA, bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+agentlink-core.workspace = true
+agentlink-proto.workspace = true
+agentlink-delta.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+btleplug.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-serial.workspace = true
+tracing.workspace = true
+uuid.workspace = true

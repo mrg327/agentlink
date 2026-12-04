@@ -18,7 +18,7 @@ import re
 import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-FIXTURE = "daemon/crates/agentlink-core/tests/watch_buffers.json"
+FIXTURE = "daemon/crates/agentlink-stopwatch/tests/watch_buffers.json"
 
 
 def size(src: str, anchor: str) -> int | None:

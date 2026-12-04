@@ -1,19 +1,39 @@
 //! Core agentlink: the daemon's logic as a library (docs/design/SPLIT.md §3.2).
 //!
 //! sources (hooks, …) → registry → device links (USB, BLE, WebSocket), with everything traced to
-//! `~/.agentlink/trace/`. The `agentlinkd` binary is a thin main around [`run`].
+//! `~/.agentlink/trace/`. A device plugs in as a [`DeviceModule`]; core's protocol host speaks to
+//! every link, so admission, privacy filtering and tracing apply to whatever a module sends.
+//!
+//! A daemon with a device is a few lines (the `agentlinkd` binary is this, with the StopWatch):
+//!
+//! ```no_run
+//! use agentlink_core::{Core, DeviceModule, Host};
+//! use std::sync::Arc;
+//!
+//! struct MyDevice(Arc<dyn Host>);
+//! impl DeviceModule for MyDevice {
+//!     fn name(&self) -> &'static str {
+//!         "my-device"
+//!     }
+//! }
+//!
+//! #[tokio::main]
+//! async fn main() -> anyhow::Result<()> {
+//!     let core = Core::new();
+//!     core.add(Arc::new(MyDevice(core.host())));
+//!     core.run().await
+//! }
+//! ```
 
 #![warn(missing_docs)]
 
 mod ask;
-mod bench;
-mod ble;
 mod broker;
 mod copilot_desktop;
+mod ctx;
 mod deltas;
 mod device;
 mod focus;
-mod fwcache;
 mod graph;
 mod hook_source;
 mod ipc;
@@ -21,12 +41,10 @@ mod jobs;
 mod keepawake;
 mod keys;
 mod lastmsg;
+mod module;
 mod notify;
-mod ota;
-mod pairing;
 mod paths;
 mod pointer;
-mod power;
 mod presence;
 mod prompt;
 mod queue;
@@ -36,132 +54,194 @@ mod scroll;
 mod source;
 mod standing;
 mod trace;
-mod trust;
 mod turn;
 mod typing;
 mod usage;
-mod usb;
 mod voice;
-mod watchtext;
 mod window;
 mod ws;
 
 pub mod text;
 mod transport;
 
+pub use module::{
+    Admit, Ctl, Device, DeviceModule, Host, LinkInfo, LinkTx, PreHello, Stream, ToLink,
+};
 pub use transport::{Link, Transport};
 
 use anyhow::Result;
-use device::Shared;
-use serde_json::json;
+use ctx::CoreCtx;
+use serde_json::{json, Map, Value};
 use source::AgentSource;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 const DEFAULT_WS_ADDR: &str = "127.0.0.1:7878";
 
-/// Runs the daemon until Ctrl-C or SIGTERM: the hook socket, the WebSocket and device transports,
-/// and the protocol host on every link. The caller sets up logging (`tracing`).
-///
-/// # Errors
-///
-/// When the WebSocket address cannot be bound, or the stop signal cannot be awaited.
-///
-/// # Panics
-///
-/// `agentlink status` panics its request (not the daemon) if a link task panicked holding the
-/// device list.
-pub async fn run() -> Result<()> {
-    let trace = trace::Trace::new(paths::trace_dir(), paths::audit_log());
-    let registry = Arc::new(registry::Registry::new(trace.clone()));
-    let broker = Arc::new(broker::Broker::new(registry.clone()));
-    let shared = Arc::new(Shared::new(
-        registry.clone(),
-        broker.clone(),
-        trace.clone(),
-        focus::default_driver(),
-        focus::default_scroll_driver(),
-    ));
-    if let Some(stt) = &shared.stt {
-        stt.warm();
+/// The daemon's core: the session registry, the broker, the hook socket and the protocol host, with
+/// the device modules registered on it. Cheap to clone (one shared state).
+#[derive(Clone)]
+pub struct Core {
+    ctx: Arc<CoreCtx>,
+    started: u64,
+}
+
+impl std::fmt::Debug for Core {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Core")
+            .field("started", &self.started)
+            .finish_non_exhaustive()
     }
-    shared.jobs.spawn_ticker();
-    queue::spawn_delivery(shared.clone(), queue::SETTLE);
-    let awake = keepawake::spawn(
-        registry.clone(),
-        Box::new(keepawake::ChildInhibitor::system()),
-    );
-    let started = registry::now_unix();
+}
 
-    let status: hook_source::StatusFn = {
-        let shared = shared.clone();
-        Arc::new(move || {
-            json!({
-                "ok": true,
-                "version": env!("CARGO_PKG_VERSION"),
-                "pid": std::process::id(),
-                "uptime_s": registry::now_unix().saturating_sub(started),
-                "host": shared.host,
-                "devices": shared.devices.lock().unwrap().values().collect::<Vec<_>>(),
-                "unpaired": shared.pairing.status(),
-                "power": shared.power.status(),
-                "sessions": shared.registry.snapshot(),
-                "remotes": shared.registry.remotes(),
-                "attaches": shared.registry.attaches(),
-                "presence": presence_status(&shared.registry),
-                "notify": notify::name(notify::mode()),
-                "keep_awake": keepawake::status_json(),
-            })
-        })
-    };
+impl Default for Core {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
-    let sources: Vec<Box<dyn AgentSource>> = vec![Box::new(hook_source::HookSource {
-        socket: paths::hook_socket(),
-        remote_socket: paths::remote_socket(),
-        token_file: paths::remote_token(),
-        home: paths::home(),
-        trace: trace.clone(),
-        status,
-        broker,
-        jobs: shared.jobs.clone(),
-        ota: shared.ota.clone(),
-        bench: shared.bench.clone(),
-    })];
-    for s in sources {
-        let reg = registry.clone();
-        tokio::spawn(async move {
-            let name = s.name();
-            if let Err(e) = s.run(reg).await {
-                tracing::error!("source {name} stopped: {e:#}");
-            }
-        });
+impl Core {
+    /// Core state from the environment (`AGENTLINK_HOME`, …), tracing to its home. Nothing listens
+    /// until [`Core::run`].
+    pub fn new() -> Self {
+        Self::with_trace(trace::Trace::new(paths::trace_dir(), paths::audit_log()))
     }
 
-    let addr = std::env::var("AGENTLINK_WS_ADDR").unwrap_or_else(|_| DEFAULT_WS_ADDR.into());
-    let ws = ws::WsTransport::bind(&addr).await?;
-    tracing::info!("websocket transport listening on ws://{}", ws.local_addr()?);
-    tokio::spawn(accept_loop(Box::new(ws), shared.clone()));
-    if env_enabled("AGENTLINK_USB") {
-        tokio::spawn(accept_loop(
-            Box::new(usb::UsbTransport::new()),
-            shared.clone(),
+    /// Like [`Core::new`], but writes no trace and no audit log: for tests and tools.
+    pub fn untraced() -> Self {
+        Self::with_trace(trace::Trace::null())
+    }
+
+    fn with_trace(trace: trace::Trace) -> Self {
+        let registry = Arc::new(registry::Registry::new(trace.clone()));
+        let broker = Arc::new(broker::Broker::new(Arc::clone(&registry)));
+        let ctx = Arc::new(CoreCtx::new(
+            registry,
+            broker,
+            trace,
+            focus::default_driver(),
+            focus::default_scroll_driver(),
         ));
-    }
-    if env_enabled("AGENTLINK_BLE") {
-        tokio::spawn(accept_loop(
-            Box::new(ble::BleTransport::new(Arc::clone(&shared.pairing))),
-            shared.clone(),
-        ));
+        Core {
+            ctx,
+            started: registry::now_unix(),
+        }
     }
 
-    wait_for_stop().await?;
-    tracing::info!("shutting down");
-    awake.shutdown();
-    let _ = std::fs::remove_file(paths::hook_socket());
-    let _ = std::fs::remove_file(paths::remote_socket());
-    for socket in registry.attach_sockets() {
-        let _ = std::fs::remove_file(socket);
+    /// What a module gets from core: its home, the trace, the requests waiting.
+    pub fn host(&self) -> Arc<dyn Host> {
+        Arc::new(ctx::CoreHost::new(&self.ctx))
     }
-    Ok(())
+
+    /// Registers a device module. Register every module before [`Core::run`] or the first
+    /// [`Core::serve`]: a link uses the modules registered when it opened.
+    pub fn add(&self, module: Arc<dyn DeviceModule>) {
+        self.ctx.add_module(module);
+    }
+
+    /// Serves one device link through the protocol host until it ends: admission, handshake,
+    /// deltas, commands. [`Core::run`] does this for every transport's links; a test or a custom
+    /// transport calls it directly.
+    ///
+    /// # Errors
+    ///
+    /// When the link fails, or the device speaks another protocol major.
+    pub async fn serve(&self, link: Box<dyn Link>, transport: &'static str) -> Result<()> {
+        device::run_link(Arc::clone(&self.ctx), link, transport).await
+    }
+
+    /// What `agentlink status` prints: the daemon, its devices, each module's keys, sessions.
+    pub fn status(&self) -> Value {
+        let ctx = &self.ctx;
+        let devices: Vec<Value> = ctx
+            .devices
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        let mut out = Map::new();
+        out.insert("ok".into(), json!(true));
+        out.insert("version".into(), json!(env!("CARGO_PKG_VERSION")));
+        out.insert("pid".into(), json!(std::process::id()));
+        out.insert(
+            "uptime_s".into(),
+            json!(registry::now_unix().saturating_sub(self.started)),
+        );
+        out.insert("host".into(), json!(ctx.host));
+        out.insert("devices".into(), json!(devices));
+        out.extend(ctx.modules().status());
+        out.insert("sessions".into(), json!(ctx.registry.snapshot()));
+        out.insert("remotes".into(), json!(ctx.registry.remotes()));
+        out.insert("attaches".into(), json!(ctx.registry.attaches()));
+        out.insert("presence".into(), presence_status(&ctx.registry));
+        out.insert("notify".into(), json!(notify::name(notify::mode())));
+        out.insert("keep_awake".into(), keepawake::status_json());
+        Value::Object(out)
+    }
+
+    /// Runs the daemon until Ctrl-C or SIGTERM: the hook socket, the WebSocket transport and every
+    /// module's transports, and the protocol host on every link. The caller sets up logging
+    /// (`tracing`).
+    ///
+    /// # Errors
+    ///
+    /// When the WebSocket address cannot be bound, or the stop signal cannot be awaited.
+    pub async fn run(self) -> Result<()> {
+        let ctx = Arc::clone(&self.ctx);
+        let modules = ctx.modules();
+        if let Some(stt) = &ctx.stt {
+            stt.warm();
+        }
+        ctx.jobs.spawn_ticker();
+        queue::spawn_delivery(Arc::clone(&ctx), queue::SETTLE);
+        let awake = keepawake::spawn(
+            Arc::clone(&ctx.registry),
+            Box::new(keepawake::ChildInhibitor::system()),
+        );
+
+        let status: hook_source::StatusFn = {
+            let core = self.clone();
+            Arc::new(move || core.status())
+        };
+        let sources: Vec<Box<dyn AgentSource>> = vec![Box::new(hook_source::HookSource {
+            socket: paths::hook_socket(),
+            remote_socket: paths::remote_socket(),
+            token_file: paths::remote_token(),
+            home: paths::home(),
+            trace: ctx.trace.clone(),
+            status,
+            broker: Arc::clone(&ctx.broker),
+            jobs: Arc::clone(&ctx.jobs),
+            modules: modules.clone(),
+        })];
+        for s in sources {
+            let reg = Arc::clone(&ctx.registry);
+            tokio::spawn(async move {
+                let name = s.name();
+                if let Err(e) = s.run(reg).await {
+                    tracing::error!("source {name} stopped: {e:#}");
+                }
+            });
+        }
+
+        let addr = std::env::var("AGENTLINK_WS_ADDR").unwrap_or_else(|_| DEFAULT_WS_ADDR.into());
+        let ws = ws::WsTransport::bind(&addr).await?;
+        tracing::info!("websocket transport listening on ws://{}", ws.local_addr()?);
+        tokio::spawn(accept_loop(Box::new(ws), Arc::clone(&ctx)));
+        for t in modules.transports() {
+            tokio::spawn(accept_loop(t, Arc::clone(&ctx)));
+        }
+
+        wait_for_stop().await?;
+        tracing::info!("shutting down");
+        awake.shutdown();
+        let _ = std::fs::remove_file(paths::hook_socket());
+        let _ = std::fs::remove_file(paths::remote_socket());
+        for socket in ctx.registry.attach_sockets() {
+            let _ = std::fs::remove_file(socket);
+        }
+        Ok(())
+    }
 }
 
 /// Ctrl-C, or SIGTERM (what `systemctl stop` sends) on Unix.
@@ -194,12 +274,7 @@ fn presence_status(registry: &registry::Registry) -> serde_json::Value {
     tokio::task::block_in_place(|| presence::global().status(&sessions))
 }
 
-/// Transports are on unless the env var is set to `0`/`false`/`off`.
-fn env_enabled(var: &str) -> bool {
-    !matches!(std::env::var(var).as_deref(), Ok("0" | "false" | "off"))
-}
-
-async fn accept_loop(mut transport: Box<dyn Transport>, shared: Arc<Shared>) {
+async fn accept_loop(mut transport: Box<dyn Transport>, shared: Arc<CoreCtx>) {
     let name = transport.name();
     loop {
         match transport.accept().await {

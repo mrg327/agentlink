@@ -135,8 +135,7 @@ impl Trace {
         }
     }
 
-    #[cfg(test)]
-    /// A trace that discards everything (unit tests).
+    /// A trace that discards everything (unit tests, `Core::untraced`).
     pub fn null() -> Self {
         Trace {
             inner: Arc::new(Mutex::new(Inner {

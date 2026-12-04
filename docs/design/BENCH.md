@@ -9,7 +9,7 @@ summary: Drive the real watch like a finger and measure what the user feels
 # Bench: drive the real watch like a finger, measure what the user feels
 
 Issue 20261122-bb2e. Protocol 0.24 (§2). Code: `components/core/src/bench.c` (stroke player and frame timeline),
-`daemon/crates/agentlink-core/src/bench.rs` (bench mode on a link), `daemon/crates/agentlink/src/bench.rs`
+`daemon/crates/agentlink-stopwatch/src/bench.rs` (bench mode on a link), `daemon/crates/agentlink/src/bench.rs`
 (`agentlink bench`), `bench/tasks/*.txt` (the task scripts).
 
 The simulator replays touch input through the real gesture recognizer, but at the desktop's speed. The watch has

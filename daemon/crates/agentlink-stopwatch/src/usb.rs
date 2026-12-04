@@ -4,7 +4,7 @@
 
 mod frame;
 
-use crate::transport::{Link, Transport};
+use agentlink_core::{Link, Transport};
 use agentlink_proto::{Empty, Envelope, Message};
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;

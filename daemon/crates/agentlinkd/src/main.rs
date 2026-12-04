@@ -1,4 +1,6 @@
-//! agentlinkd: the agentlink PC daemon, a thin main around [`agentlink_core::run`].
+//! agentlinkd: the agentlink PC daemon, a thin main around [`agentlink_core::Core`] with the device
+//! modules built in (feature `stopwatch`, on by default). Without them it serves WebSocket links
+//! only, and needs no device.
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -8,5 +10,10 @@ async fn main() -> anyhow::Result<()> {
         )
         .with_writer(std::io::stderr)
         .init();
-    agentlink_core::run().await
+    let core = agentlink_core::Core::new();
+    #[cfg(feature = "stopwatch")]
+    core.add(std::sync::Arc::new(agentlink_stopwatch::StopWatch::new(
+        core.host(),
+    )));
+    core.run().await
 }

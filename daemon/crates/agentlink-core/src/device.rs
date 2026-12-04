@@ -1,19 +1,21 @@
 //! One connected device: handshake (hello → welcome → snapshot), then deltas out and
 //! commands in.
 
-use crate::broker::{Broker, Decision};
+use crate::broker::Decision;
+use crate::ctx::{CoreCtx, Modules};
 use crate::deltas::DeltaQueue;
-use crate::focus::{FocusDriver, FocusError, FocusTarget, ScrollDriver, SystemTerminal, Terminal};
-use crate::registry::{now_unix, Registry, Route, Update};
+use crate::focus::{FocusError, FocusTarget};
+use crate::module::{Device, LinkInfo, PreHello, ToLink};
+use crate::registry::{now_unix, Route, Update};
 use crate::scroll::{Batch, Coalescer, RESULT_MIN_GAP};
 use crate::trace::{Dir, Trace};
 use crate::transport::Link;
 use agentlink_proto::*;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -23,106 +25,6 @@ const MIN_APPROVE_HOLD_MS: u64 = 1000;
 /// Minimum hold for an approve that also saves a standing rule (STANDING-RULES.md §5): longer than a
 /// plain approve, as the watch's own grant hold is (1600 ms against 1200).
 const MIN_GRANT_HOLD_MS: u64 = 1500;
-
-/// State shared by every link task.
-pub struct Shared {
-    pub registry: Arc<Registry>,
-    pub broker: Arc<Broker>,
-    pub trace: Trace,
-    pub focus: Arc<dyn FocusDriver>,
-    pub scroll: Arc<dyn ScrollDriver>,
-    /// The agent's terminal as a keyboard, for quick replies and interrupt (typing.rs).
-    pub term: Arc<dyn Terminal>,
-    /// Quick replies offered in the welcome; `CmdOp::Type` names one by index.
-    pub replies: Vec<String>,
-    /// Speech to text for voice dictation (voice.rs); None when whisper.cpp is not installed.
-    pub stt: Option<crate::voice::Stt>,
-    /// Transcripts waiting for the user's hold (`CmdOp::Dictate`), by recording id.
-    pub transcripts: Mutex<crate::voice::Transcripts>,
-    /// Messages queued for sessions that cannot take input yet (queue.rs).
-    pub queue: crate::queue::Queue,
-    pub host: HostInfo,
-    /// Terminal commands shown as sessions (jobs.rs).
-    pub jobs: Arc<crate::jobs::Jobs>,
-    /// Connected, handshaken devices keyed by device uid, for `agentlink status`.
-    pub devices: Mutex<BTreeMap<String, Value>>,
-    /// BLE watches that link but are not paired (pairing.rs), for `agentlink status`.
-    pub pairing: Arc<crate::pairing::Pairing>,
-    /// The firmware update in progress, and the links it can reach (ota.rs).
-    pub ota: Arc<crate::ota::Ota>,
-    /// The bench run holding a link, if any (bench.rs, BENCH.md).
-    pub bench: Arc<crate::bench::Bench>,
-    /// Power reports: the CSV log and the last report per device (power.rs, POWER.md).
-    pub power: crate::power::PowerLog,
-    /// The machine's pointer, driven by the watch's trackpad (pointer.rs, EXPERIMENTS.md).
-    pub pointer: Arc<dyn crate::pointer::Pointer>,
-    /// Trackpad failures answer at most once a second.
-    pointer_err: crate::pointer::ErrGate,
-    next_link: AtomicU64,
-}
-
-impl Shared {
-    pub fn new(
-        registry: Arc<Registry>,
-        broker: Arc<Broker>,
-        trace: Trace,
-        focus: Arc<dyn FocusDriver>,
-        scroll: Arc<dyn ScrollDriver>,
-    ) -> Self {
-        let ota_trace = trace.clone();
-        Shared {
-            jobs: Arc::new(crate::jobs::Jobs::new(
-                registry.clone(),
-                crate::jobs::Config::from_env(),
-            )),
-            registry,
-            broker,
-            trace,
-            focus,
-            scroll,
-            term: Arc::new(SystemTerminal),
-            replies: crate::typing::load_replies(&crate::paths::home()),
-            stt: crate::voice::Stt::find(),
-            transcripts: Mutex::default(),
-            queue: crate::queue::Queue::default(),
-            host: host_info(),
-            devices: Mutex::default(),
-            pairing: Arc::default(),
-            ota: Arc::new(crate::ota::Ota::new(ota_trace.clone())),
-            bench: Arc::new(crate::bench::Bench::new(ota_trace)),
-            power: crate::power::PowerLog::new(),
-            pointer: crate::pointer::system(),
-            pointer_err: crate::pointer::ErrGate::default(),
-            next_link: AtomicU64::new(1),
-        }
-    }
-}
-
-fn host_info() -> HostInfo {
-    let name = std::process::Command::new("hostname")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".into());
-    // FNV-1a over the hostname: stable 8-byte host id without extra dependencies.
-    let h = name.bytes().fold(0xcbf29ce484222325u64, |h, b| {
-        (h ^ b as u64).wrapping_mul(0x100000001b3)
-    });
-    let os = if cfg!(target_os = "macos") {
-        HostOs::Mac
-    } else if cfg!(windows) {
-        HostOs::Win
-    } else {
-        HostOs::Linux
-    };
-    HostInfo {
-        id: h.to_be_bytes(),
-        name,
-        os,
-    }
-}
 
 struct Conn {
     link: Box<dyn Link>,
@@ -144,9 +46,10 @@ struct Conn {
     rids: HashSet<u64>,
     /// Counts this device as linked for the answer window (window.rs) once it has handshaken.
     linked: Option<crate::broker::Linked>,
-    /// The device's board and firmware as its hello named them, for the power log.
-    board: String,
-    fw: String,
+    /// The device modules: their hooks see every message in and out.
+    modules: Modules,
+    /// The device's last hello, once it has handshaken.
+    hello: Option<Hello>,
     /// The notify setting this link last gave the device (`device_cfg.done_buzz`); `None` before
     /// proto 0.25.
     done_buzz: Option<DoneBuzz>,
@@ -171,7 +74,7 @@ struct ScrollState {
 }
 
 impl ScrollState {
-    fn start(shared: &Shared, privacy: Privacy, target: FocusTarget, b: Batch) -> Inflight {
+    fn start(shared: &CoreCtx, privacy: Privacy, target: FocusTarget, b: Batch) -> Inflight {
         let driver = shared.scroll.clone();
         let preview = preview_allowed(privacy);
         tokio::spawn(async move {
@@ -189,6 +92,16 @@ impl ScrollState {
 }
 
 impl Conn {
+    /// The device on this link as a module sees it, once it has handshaken.
+    fn device<'a>(&'a self, id: u64, link: &'a LinkInfo, held: bool) -> Option<Device<'a>> {
+        self.hello.as_ref().map(|hello| Device {
+            id,
+            link,
+            hello,
+            held,
+        })
+    }
+
     /// Devices reject unknown keys: `hn` needs proto 0.2, `snz`/`ntf`/`n`/`ok` 0.3. The step
     /// summary only goes to a device whose privacy allows content.
     fn for_peer(&self, mut s: Session) -> Session {
@@ -357,7 +270,7 @@ impl Conn {
     }
 
     async fn send_now(&mut self, re: Option<u64>, mut msg: Message) -> Result<()> {
-        crate::watchtext::for_watch(&mut msg);
+        self.modules.outbound(&mut msg);
         let env = Envelope {
             id: self.next_id,
             re,
@@ -491,11 +404,15 @@ fn welcome(
 }
 
 pub async fn run_link(
-    shared: Arc<Shared>,
+    shared: Arc<CoreCtx>,
     link: Box<dyn Link>,
     transport: &'static str,
 ) -> Result<()> {
-    let peer = link.peer();
+    let info = LinkInfo {
+        transport,
+        peer: link.peer(),
+    };
+    let peer = info.peer.clone();
     let mut c = Conn {
         link,
         trace: shared.trace.clone(),
@@ -508,43 +425,25 @@ pub async fn run_link(
         hidden: HashSet::new(),
         rids: HashSet::new(),
         linked: None,
-        board: String::new(),
-        fw: String::new(),
+        modules: shared.modules(),
+        hello: None,
         done_buzz: None,
     };
 
-    let Some(hello) = await_hello(&shared, &mut c, &peer, transport).await? else {
+    let Some(hello) = await_hello(&mut c, &info).await? else {
         return Ok(());
     };
-    if !trusted(&shared, &c, &peer, transport, &hello.1)
-        && !refuse(&shared, &mut c, &peer, transport, &hello.1).await?
-    {
+    // Admission comes before any session data reaches the link (SPLIT.md §3.7).
+    let refusers = c.modules.refusers(&info, &hello.1);
+    if !refusers.is_empty() && !refuse(&shared, &mut c, &info, &hello.1, &refusers).await? {
         return Ok(());
     }
     let link_id = shared.next_link.fetch_add(1, Ordering::Relaxed);
     let mut dev_key = None;
-    let mut updates = handshake(
-        &shared,
-        &mut c,
-        hello,
-        link_id,
-        transport,
-        &peer,
-        &mut dev_key,
-    )
-    .await?;
+    let mut updates = handshake(&shared, &mut c, hello, link_id, &info, &mut dev_key).await?;
     tracing::info!("device connected: {peer} ({transport})");
 
-    let result = serve(
-        &shared,
-        &mut c,
-        &mut updates,
-        link_id,
-        transport,
-        &peer,
-        &mut dev_key,
-    )
-    .await;
+    let result = serve(&shared, &mut c, &mut updates, link_id, &info, &mut dev_key).await;
     if let Some(key) = dev_key {
         let mut devices = shared.devices.lock().unwrap();
         // A newer link for the same device may already have replaced our entry.
@@ -552,24 +451,16 @@ pub async fn run_link(
             devices.remove(&key);
         }
     }
-    shared.ota.link_down(link_id);
-    shared.bench.link_down(link_id);
+    c.modules.link_down(link_id);
     tracing::info!("device disconnected: {peer}");
     result
 }
 
-/// Waits for the link's hello; `None` when the link ends first. A BLE watch that stays silent past
-/// the pairing timeout, or drops the link before its hello, is flagged as not paired (pairing.rs).
-async fn await_hello(
-    shared: &Shared,
-    c: &mut Conn,
-    peer: &str,
-    transport: &'static str,
-) -> Result<Option<(u64, Hello)>> {
-    // Test only: AGENTLINK_TRUST_WS_AS_BLE watches WebSocket links like BLE ones (tools/trust_e2e.py).
-    let watched = transport == "ble"
-        || (transport == "ws" && std::env::var_os("AGENTLINK_TRUST_WS_AS_BLE").is_some());
-    let timeout = tokio::time::sleep(shared.pairing.hello_timeout());
+/// Waits for the link's hello; `None` when the link ends first. A module that watches silent links
+/// (the watch's pairing) hears when the hello is late, arrives, or never comes.
+async fn await_hello(c: &mut Conn, info: &LinkInfo) -> Result<Option<(u64, Hello)>> {
+    let late = c.modules.hello_timeout(info);
+    let timeout = tokio::time::sleep(late.unwrap_or_default());
     tokio::pin!(timeout);
     let mut flagged = false;
     let got = loop {
@@ -580,79 +471,42 @@ async fn await_hello(
                 Ok(None) => break Ok(None),
                 Err(e) => break Err(e),
             },
-            () = &mut timeout, if watched && !flagged => {
+            () = &mut timeout, if late.is_some() && !flagged => {
                 flagged = true;
-                shared.pairing.flag(peer, transport, crate::pairing::Why::NoHello);
+                c.modules.pre_hello(info, PreHello::Late);
             }
         }
     };
-    match &got {
-        Ok(Some(_)) => shared.pairing.hello(peer),
-        _ if watched => {
-            shared
-                .pairing
-                .flag(peer, transport, crate::pairing::Why::Dropped);
-            shared.pairing.ended(peer);
-        }
-        _ => {}
-    }
+    let ev = match &got {
+        Ok(Some(_)) => PreHello::Hello,
+        _ => PreHello::Ended,
+    };
+    c.modules.pre_hello(info, ev);
     got
 }
 
-/// How often a refused watch's link looks at `trusted-watches.txt` again.
+/// How often a refused device's link asks the modules again.
 const TRUST_RECHECK: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// PROTOCOL.md §8: whether this PC serves the watch that sent `hello` on `transport` (trust.rs).
-fn trusted(shared: &Shared, c: &Conn, peer: &str, transport: &str, hello: &Hello) -> bool {
-    let uid = hex::encode(hello.dev.uid);
-    // Test only: AGENTLINK_TRUST_WS_AS_BLE judges WebSocket links like BLE ones (tools/trust_e2e.py).
-    let judged = if transport == "ws" && std::env::var_os("AGENTLINK_TRUST_WS_AS_BLE").is_some() {
-        "ble"
-    } else {
-        transport
-    };
-    let v = crate::trust::check(&crate::paths::trusted_watches(), &uid, judged);
-    if let crate::trust::Verdict::Added(why) = v {
-        tracing::info!("{peer}: watch {uid} is now trusted ({why})");
-    }
-    let ok = v != crate::trust::Verdict::Refused;
-    if !ok {
-        tracing::warn!(
-            "{peer}: watch {uid} is not trusted on this PC, not served (`agentlink devices trust {uid}`, or connect it by USB once)"
-        );
-        shared.trace.record(
-            &c.src,
-            Dir::Internal,
-            "untrusted",
-            None,
-            None,
-            json!({"uid": uid, "peer": peer}),
-            None,
-        );
-    }
-    ok
-}
-
-/// An untrusted watch: no welcome, no snapshot, nothing it sends is acted on. The link stays open
-/// and silent until it drops, so the transport does not reconnect in a loop; `agentlink status`
-/// lists it with `trusted: false` meanwhile. Returns `true` once the watch is listed after all
-/// (`agentlink pair` or `agentlink devices trust`), so the link is served from its hello on.
+/// A refused device (PROTOCOL.md §8): no welcome, no snapshot, nothing it sends is acted on. The link
+/// stays open and silent until it drops, so the transport does not reconnect in a loop; `agentlink
+/// status` lists it with `trusted: false` meanwhile. Returns `true` once the modules admit it after
+/// all (`agentlink pair` or `agentlink devices trust`), so the link is served from its hello on.
 async fn refuse(
-    shared: &Shared,
+    shared: &CoreCtx,
     c: &mut Conn,
-    peer: &str,
-    transport: &'static str,
+    info: &LinkInfo,
     hello: &Hello,
+    refusers: &[usize],
 ) -> Result<bool> {
     let key = format!("untrusted:{}", hex::encode(hello.dev.uid));
-    let info = serde_json::to_value(&hello.dev).unwrap_or_default();
+    let dev = serde_json::to_value(&hello.dev).unwrap_or_default();
     if let Ok(mut d) = shared.devices.lock() {
         d.insert(
             key.clone(),
-            json!({"transport": transport, "peer": peer, "dev": info, "trusted": false}),
+            json!({"transport": info.transport, "peer": info.peer, "dev": dev, "trusted": false}),
         );
     }
-    let uid = hex::encode(hello.dev.uid);
     let mut recheck = tokio::time::interval(TRUST_RECHECK);
     let res = loop {
         tokio::select! {
@@ -662,8 +516,7 @@ async fn refuse(
                 Err(e) => break Err(e),
             },
             _ = recheck.tick() => {
-                if crate::trust::listed(&crate::paths::trusted_watches(), &uid) {
-                    tracing::info!("{peer}: watch {uid} is trusted now, serving it");
+                if c.modules.readmit(refusers, info, hello) {
                     break Ok(true);
                 }
             }
@@ -679,14 +532,14 @@ async fn refuse(
 /// link timeout), which restarts the link's protocol state. Returns a fresh update
 /// subscription.
 async fn handshake(
-    shared: &Shared,
+    shared: &CoreCtx,
     c: &mut Conn,
     hello: (u64, Hello),
     link_id: u64,
-    transport: &'static str,
-    peer: &str,
+    info: &LinkInfo,
     dev_key: &mut Option<String>,
 ) -> Result<tokio::sync::broadcast::Receiver<Update>> {
+    let peer = &info.peer;
     if hello.1.proto.0 != PROTO.0 {
         bail!(
             "{peer}: protocol major {} not supported (daemon speaks {})",
@@ -696,8 +549,6 @@ async fn handshake(
     }
     c.next_id = 1;
     c.peer_minor = hello.1.proto.1;
-    c.board = hello.1.dev.board.clone();
-    c.fw = hello.1.dev.fw.clone();
     c.linked.get_or_insert_with(|| shared.broker.link());
     c.deltas.clear(); // the snapshot below carries them
     c.hidden.clear();
@@ -733,43 +584,37 @@ async fn handshake(
 
     // One entry per device id, so a re-handshake or a reconnect on a new link replaces it.
     let key = hex::encode(hello.1.dev.uid);
-    let info = serde_json::to_value(&hello.1.dev).unwrap_or_default();
-    let mut devices = shared.devices.lock().unwrap();
-    if let Some(old) = dev_key.take().filter(|k| *k != key) {
-        devices.remove(&old);
+    let dev = serde_json::to_value(&hello.1.dev).unwrap_or_default();
+    {
+        let mut devices = shared.devices.lock().unwrap();
+        if let Some(old) = dev_key.take().filter(|k| *k != key) {
+            devices.remove(&old);
+        }
+        devices.insert(
+            key.clone(),
+            json!({"transport": info.transport, "peer": peer, "dev": dev, "link": link_id}),
+        );
     }
-    devices.insert(
-        key.clone(),
-        json!({"transport": transport, "peer": peer, "dev": info, "link": link_id}),
-    );
-    shared.ota.hello(
-        &key,
-        link_id,
-        c.peer_minor,
-        &hello.1.dev.fw,
-        transport == "usb",
-    );
-    shared.bench.hello(
-        link_id,
-        &key,
-        c.peer_minor,
-        hello.1.caps.feats.contains(&Feature::Debug),
-        &hello.1.dev.fw,
-        transport,
-    );
+    let hello = c.hello.insert(hello.1);
+    c.modules.on_hello(&Device {
+        id: link_id,
+        link: info,
+        hello,
+        held: false,
+    });
     *dev_key = Some(key);
     Ok(updates)
 }
 
 async fn serve(
-    shared: &Shared,
+    shared: &CoreCtx,
     c: &mut Conn,
     updates: &mut tokio::sync::broadcast::Receiver<Update>,
     link_id: u64,
-    transport: &'static str,
-    peer: &str,
+    info: &LinkInfo,
     dev_key: &mut Option<String>,
 ) -> Result<()> {
+    let (transport, peer) = (info.transport, &info.peer);
     let mut sc = ScrollState::default();
     // The running scroll batch lives outside `sc` so the select! branches borrow separate things.
     let mut inflight: Option<Inflight> = None;
@@ -779,20 +624,19 @@ async fn serve(
         done: vtx,
         keys: crate::keys::KeysLink::default(),
     };
-    let (otx, mut orx) = tokio::sync::mpsc::unbounded_channel();
-    shared.ota.attach(link_id, otx);
-    // A bench run holding this link (BENCH.md §4): no registry or broker traffic, its commands go to the run.
-    let (btx, mut brx) = tokio::sync::mpsc::unbounded_channel();
-    shared.bench.attach(link_id, btx);
+    // The modules' messages for this device, and their hold on the link (a bench run, BENCH.md §4:
+    // no registry or broker traffic, its commands go to the module).
+    let (mtx, mut mrx) = tokio::sync::mpsc::unbounded_channel();
+    c.modules.on_link(link_id, &mtx);
+    drop(mtx);
     let mut held = false;
     loop {
         let deferred_due = sc.deferred_due();
         let deltas_due = c.deltas.next_due();
         tokio::select! {
-            Some(msg) = orx.recv() => c.send(None, msg).await?,
-            Some(b) = brx.recv() => match b {
-                crate::bench::ToLink::Send(msg) => c.send(None, *msg).await?,
-                crate::bench::ToLink::Hold(on) => {
+            Some(m) = mrx.recv() => match m {
+                ToLink::Send(msg) => c.send(None, *msg).await?,
+                ToLink::Hold(on) => {
                     let was = std::mem::replace(&mut held, on);
                     shared.trace.record(&c.src, Dir::Internal, "bench_hold", None, None, json!({"on": on}), None);
                     if was && !on {
@@ -804,36 +648,30 @@ async fn serve(
                 None => return Ok(()),
                 Some(Envelope { id, msg: Message::Hello(h), .. }) => {
                     shared.trace.record(&c.src, Dir::Internal, "rehandshake", None, None, json!({"peer": peer}), None);
-                    if !trusted(shared, c, peer, transport, &h) {
-                        return Ok(()); // a different, untrusted watch on this link
+                    if !c.modules.refusers(info, &h).is_empty() {
+                        return Ok(()); // a different, refused device on this link
                     }
-                    *updates = handshake(shared, c, (id, h), link_id, transport, peer, dev_key).await?;
+                    *updates = handshake(shared, c, (id, h), link_id, info, dev_key).await?;
                     tracing::info!("device re-handshake: {peer} ({transport})");
                 }
-                Some(Envelope { msg: Message::FwAck(a), .. }) => {
-                    if let Some(key) = dev_key.as_deref() {
-                        shared.ota.on_ack(key, a);
-                    }
-                }
-                Some(Envelope { msg: Message::Power(p), .. }) => {
-                    // POWER.md: one CSV row per report, and the last one for `agentlink status`
-                    if let Some(key) = dev_key.as_deref() {
-                        let src = crate::power::Source { uid: key, board: &c.board, fw: &c.fw, transport };
-                        shared.power.record(&src, &p, now_unix());
-                    }
-                }
-                Some(Envelope { msg: Message::DbgFrames(f), .. }) => {
-                    shared.bench.on_event(link_id, crate::bench::Event::Frames(f));
-                }
-                Some(Envelope { msg: Message::DbgUiState(s), .. }) => {
-                    shared.bench.on_event(link_id, crate::bench::Event::UiState(s));
-                }
-                // held: the run answers every command, nothing reaches an agent or a terminal
+                // held: the module answers every command, nothing reaches an agent or a terminal
                 Some(Envelope { id, msg: Message::Cmd(cmd), .. }) if held => {
-                    shared.bench.on_event(link_id, crate::bench::Event::Cmd(cmd));
+                    if let Some(dev) = c.device(link_id, info, held) {
+                        // a module that does not take it drops it: the link is held
+                        drop(c.modules.on_message(&dev, Message::Cmd(cmd)));
+                    }
                     c.send(Some(id), Message::Result(CmdResult::ok())).await?;
                 }
-                Some(env) => handle(shared, c, env, &mut sc, &mut inflight, &mut vs).await?,
+                Some(Envelope { id, re, msg }) => {
+                    // a device's own messages (fw_ack, power, dbg_*) go to its module first
+                    let msg = match c.device(link_id, info, held) {
+                        Some(dev) => c.modules.on_message(&dev, msg),
+                        None => Some(msg),
+                    };
+                    if let Some(msg) = msg {
+                        handle(shared, c, Envelope { id, re, msg }, &mut sc, &mut inflight, &mut vs).await?;
+                    }
+                }
             },
             Some((aid, sid, text)) = vrx.recv() => {
                 // the transcript waits for the user's hold; the device shows it meanwhile, and the hold
@@ -893,7 +731,7 @@ async fn serve(
 /// of them: the watch need not buzz (PRESENCE.md). A session armed with Notify (the delta clears `ntf`)
 /// is one the user asked to be told about, so it buzzes whatever presence says.
 /// A full replacement of what the device shows: after missed updates, or after a bench run held the link.
-async fn resync(shared: &Shared, c: &mut Conn) -> Result<()> {
+async fn resync(shared: &CoreCtx, c: &mut Conn) -> Result<()> {
     c.deltas.clear();
     let sessions = c.sessions_for_peer(shared.registry.snapshot());
     c.send(
@@ -932,7 +770,7 @@ async fn resync(shared: &Shared, c: &mut Conn) -> Result<()> {
     c.send_usage(shared.registry.usage()).await
 }
 
-async fn finished_hush(shared: &Shared, s: &Session) -> Option<bool> {
+async fn finished_hush(shared: &CoreCtx, s: &Session) -> Option<bool> {
     if !enters_finished(s) {
         return None;
     }
@@ -965,7 +803,7 @@ struct VoiceState {
 
 /// The session a keyboard action types into, with the refusals of quick replies (typing.rs).
 fn keys_target(
-    shared: &Shared,
+    shared: &CoreCtx,
     sid: Option<u64>,
 ) -> std::result::Result<crate::keys::Target, ResultErr> {
     match sid.map_or(Route::Unknown, |sid| shared.registry.route(sid)) {
@@ -983,7 +821,7 @@ fn keys_target(
 }
 
 async fn handle(
-    shared: &Shared,
+    shared: &CoreCtx,
     c: &mut Conn,
     env: Envelope,
     sc: &mut ScrollState,
@@ -1113,7 +951,7 @@ async fn handle(
 
 /// Open on PC on a request (`focus` with its `rid`, proto 0.11): the request goes back to the terminal
 /// at once. It answers nothing: the hook ends with no decision, as when the window runs out.
-fn hand_back(shared: &Shared, cmd: &Cmd) {
+fn hand_back(shared: &CoreCtx, cmd: &Cmd) {
     let Some(rid) = cmd.rid else {
         return;
     };
@@ -1127,7 +965,7 @@ fn hand_back(shared: &Shared, cmd: &Cmd) {
 /// from byte `off`, as `detail` chunks of at most [`DETAIL_CHUNK`](crate::broker::DETAIL_CHUNK) bytes
 /// cut on character boundaries, then one `result`. Without a rid (proto 0.18, LAST-MESSAGE.md §2.3): the
 /// session's last message, its chunks naming the message (`lm`). Withheld under privacy `meta`.
-async fn detail_cmd(shared: &Shared, c: &mut Conn, id: u64, cmd: &Cmd) -> Result<()> {
+async fn detail_cmd(shared: &CoreCtx, c: &mut Conn, id: u64, cmd: &Cmd) -> Result<()> {
     let off = match cmd.arg {
         None => Some(0),
         Some(Arg::Uint(o)) => usize::try_from(o).ok(),
@@ -1186,7 +1024,7 @@ async fn detail_cmd(shared: &Shared, c: &mut Conn, id: u64, cmd: &Cmd) -> Result
 /// `cmd answer {sid, rid, picks, aids}` (proto 0.18, LAST-MESSAGE.md §3.2): every answer to a request's
 /// questions at once, after a hold. A recording's transcript is the free answer to its question; the
 /// transcripts are used up only when the broker took the answer, so a refused one costs nothing.
-fn answer_cmd(shared: &Shared, minor: u64, cmd: &Cmd) -> CmdResult {
+fn answer_cmd(shared: &CoreCtx, minor: u64, cmd: &Cmd) -> CmdResult {
     let detail = serde_json::to_value(cmd).unwrap_or_default();
     let res = (|| {
         if minor < ANSWER_MINOR {
@@ -1271,7 +1109,7 @@ fn fail(err: ResultErr, msg: &str) -> CmdResult {
 
 /// `cmd pointer` (proto 0.20, EXPERIMENTS.md): moves the daemon machine's own pointer, whichever host the
 /// sessions run on. Answered only when it fails, and then at most once a second (`ErrGate`).
-async fn pointer_cmd(shared: &Shared, cmd: &Cmd) -> Option<CmdResult> {
+async fn pointer_cmd(shared: &CoreCtx, cmd: &Cmd) -> Option<CmdResult> {
     use crate::pointer::PointerError;
     let res = match cmd.ptr.clone() {
         None => Err(PointerError::Internal("pointer needs ptr".into())),
@@ -1322,7 +1160,7 @@ fn scroll_batch(id: u64, cmd: &Cmd) -> std::result::Result<Batch, CmdResult> {
 /// `cmd_op_scroll`: read-only on the PC, so no audit line; one trace line per batch, never
 /// per command, and never the preview (UI-V2 §6.2).
 async fn scroll_cmd(
-    shared: &Shared,
+    shared: &CoreCtx,
     c: &mut Conn,
     sc: &mut ScrollState,
     inflight: &mut Option<Inflight>,
@@ -1356,7 +1194,7 @@ async fn scroll_cmd(
 }
 
 async fn scroll_done(
-    shared: &Shared,
+    shared: &CoreCtx,
     c: &mut Conn,
     sc: &mut ScrollState,
     inflight: &mut Option<Inflight>,
@@ -1433,7 +1271,7 @@ async fn scroll_done(
     Ok(())
 }
 
-async fn handle_cmd(shared: &Shared, cmd: &Cmd) -> CmdResult {
+async fn handle_cmd(shared: &CoreCtx, cmd: &Cmd) -> CmdResult {
     let detail = serde_json::to_value(cmd).unwrap_or_default();
     match cmd.op {
         CmdOp::Focus => {
@@ -1567,7 +1405,7 @@ async fn handle_cmd(shared: &Shared, cmd: &Cmd) -> CmdResult {
 
 /// The audit record of a standing rule granted from the device (STANDING-RULES.md §6): the rule as Claude
 /// Code saves it, where, the session, and (in the audit line itself) the time. No command output.
-fn audit_rule(shared: &Shared, sid: Option<u64>, rid: u64, saved: &crate::broker::Saved) {
+fn audit_rule(shared: &CoreCtx, sid: Option<u64>, rid: u64, saved: &crate::broker::Saved) {
     use crate::standing::scope_words;
     let destination = match saved.scope {
         agentlink_proto::RuleScope::Session => "session",
@@ -1587,7 +1425,7 @@ fn audit_rule(shared: &Shared, sid: Option<u64>, rid: u64, saved: &crate::broker
 }
 
 /// A transcript answering card `rid` (`Action::Dictate`); the card's owner types it.
-fn dictate_answer(shared: &Shared, detail: &Value, sid: u64, rid: u64, aid: u64) -> CmdResult {
+fn dictate_answer(shared: &CoreCtx, detail: &Value, sid: u64, rid: u64, aid: u64) -> CmdResult {
     let res = if !shared.broker.takes_dictation(rid) {
         fail(ResultErr::Stale, "no card for that answer")
     } else {
@@ -1613,7 +1451,7 @@ fn dictate_answer(shared: &Shared, detail: &Value, sid: u64, rid: u64, aid: u64)
 
 /// Quick reply (`Type`, arg = index into the welcome's replies) or interrupt (`Cancel`, Esc, only
 /// after a hold) typed into the session's terminal (typing.rs; issue 20261110-b150).
-async fn type_cmd(shared: &Shared, cmd: &Cmd) -> CmdResult {
+async fn type_cmd(shared: &CoreCtx, cmd: &Cmd) -> CmdResult {
     let detail = serde_json::to_value(cmd).unwrap_or_default();
     let route = cmd
         .sid
@@ -1725,7 +1563,7 @@ fn stoppable(session: &Session, request_open: bool) -> bool {
 /// Holds `text` until the session can take input (queue.rs). The terminal must at least be one
 /// that can be typed into, so a hopeless queue fails now.
 async fn queue_message(
-    shared: &Shared,
+    shared: &CoreCtx,
     cmd: &Cmd,
     ctx: &crate::registry::HostCtx,
     text: &str,
@@ -1762,13 +1600,13 @@ fn typing_result(res: std::result::Result<(), String>) -> CmdResult {
     }
 }
 
-fn is_job(shared: &Shared, sid: Option<u64>) -> bool {
+fn is_job(shared: &CoreCtx, sid: Option<u64>) -> bool {
     sid.and_then(|s| shared.registry.agent_of(s)) == Some(Agent::Shell)
 }
 
 /// `Cancel` on a job: Ctrl-C for the shell's terminal (SIGINT to its foreground process group),
 /// only after a hold.
-async fn cancel_job(shared: &Shared, cmd: &Cmd) -> CmdResult {
+async fn cancel_job(shared: &CoreCtx, cmd: &Cmd) -> CmdResult {
     if cmd.hold_ms.unwrap_or(0) < MIN_APPROVE_HOLD_MS {
         return fail(ResultErr::Denied, "hold-to-confirm too short");
     }
@@ -1795,7 +1633,7 @@ async fn cancel_job(shared: &Shared, cmd: &Cmd) -> CmdResult {
 
 /// `Rerun`: a finished job's command line typed into its terminal again, after a hold. The
 /// audit line names the command like `type` does (the op and sid), never the text.
-async fn rerun_cmd(shared: &Shared, cmd: &Cmd) -> CmdResult {
+async fn rerun_cmd(shared: &CoreCtx, cmd: &Cmd) -> CmdResult {
     use crate::jobs::RerunErr;
     if cmd.hold_ms.unwrap_or(0) < MIN_APPROVE_HOLD_MS {
         return fail(ResultErr::Denied, "hold-to-confirm too short");
@@ -1836,7 +1674,13 @@ async fn rerun_cmd(shared: &Shared, cmd: &Cmd) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::Broker;
+    use crate::ctx::host_info;
+    use crate::focus::{FocusDriver, ScrollDriver, Terminal};
+    use crate::registry::Registry;
     use async_trait::async_trait;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
     use tokio::sync::mpsc;
 
     struct NoFocus;
@@ -1939,14 +1783,14 @@ mod tests {
         env.to_bytes().unwrap()
     }
 
-    fn shared() -> Arc<Shared> {
+    fn shared() -> Arc<CoreCtx> {
         shared_with(Arc::new(FakeScroll::default()))
     }
 
-    fn shared_with(scroll: Arc<dyn ScrollDriver>) -> Arc<Shared> {
+    fn shared_with(scroll: Arc<dyn ScrollDriver>) -> Arc<CoreCtx> {
         let trace = Trace::null();
         let registry = Arc::new(Registry::new(trace.clone()));
-        Arc::new(Shared::new(
+        Arc::new(CoreCtx::new(
             registry.clone(),
             Arc::new(Broker::new(registry)),
             trace,
@@ -1974,7 +1818,7 @@ mod tests {
         }
     }
 
-    fn add_session(shared: &Shared) -> u64 {
+    fn add_session(shared: &CoreCtx) -> u64 {
         use crate::registry::{SessionEvent, SessionPatch};
         let mut p = SessionPatch::new(Agent::Claude);
         p.state = Some(SessState::Work);
@@ -2002,10 +1846,10 @@ mod tests {
         }
     }
 
-    fn shared_typing(term: Arc<FakeTerm>) -> Arc<Shared> {
+    fn shared_typing(term: Arc<FakeTerm>) -> Arc<CoreCtx> {
         let trace = Trace::null();
         let registry = Arc::new(Registry::new(trace.clone()));
-        let mut s = Shared::new(
+        let mut s = CoreCtx::new(
             registry.clone(),
             Arc::new(Broker::new(registry)),
             trace,
@@ -2120,8 +1964,8 @@ mod tests {
                 hidden: HashSet::new(),
                 rids: HashSet::new(),
                 linked: None,
-                board: String::new(),
-                fw: String::new(),
+                modules: Modules::default(),
+                hello: None,
                 done_buzz: None,
             };
             let out = c.for_peer(s.clone());
@@ -2154,7 +1998,7 @@ mod tests {
         assert!(term.sent.lock().unwrap().is_empty(), "nothing typed");
     }
 
-    fn set_state(shared: &Shared, st: SessState) {
+    fn set_state(shared: &CoreCtx, st: SessState) {
         use crate::registry::{SessionEvent, SessionPatch};
         let mut p = SessionPatch::new(Agent::Claude);
         p.state = Some(st);
@@ -2166,7 +2010,7 @@ mod tests {
         });
     }
 
-    fn qd_of(shared: &Shared, sid: u64) -> Option<String> {
+    fn qd_of(shared: &CoreCtx, sid: u64) -> Option<String> {
         shared
             .registry
             .snapshot()
@@ -2182,7 +2026,7 @@ mod tests {
         }
     }
 
-    fn set_asking(shared: &Shared) {
+    fn set_asking(shared: &CoreCtx) {
         use crate::registry::{SessionEvent, SessionPatch};
         let mut p = SessionPatch::new(Agent::Claude);
         p.state = Some(SessState::Input);
@@ -2363,8 +2207,8 @@ mod tests {
                 hidden: HashSet::new(),
                 rids: HashSet::new(),
                 linked: None,
-                board: String::new(),
-                fw: String::new(),
+                modules: Modules::default(),
+                hello: None,
                 done_buzz: None,
             };
             assert_eq!(c.for_peer(s.clone()).qd.as_deref(), want, "minor {minor}");
@@ -2383,8 +2227,8 @@ mod tests {
             hidden: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
-            board: String::new(),
-            fw: String::new(),
+            modules: Modules::default(),
+            hello: None,
             done_buzz: None,
         };
         s.qd = Some(String::new());
@@ -2749,7 +2593,7 @@ mod tests {
     }
 
     /// Connects a device speaking proto 0.`minor` and reads past the welcome and the snapshot.
-    async fn linked(shared: &Arc<Shared>, minor: u64) -> Dev {
+    async fn linked(shared: &Arc<CoreCtx>, minor: u64) -> Dev {
         let mut d = spawn_link(shared);
         d.to_daemon.send(hello_with_minor("1.0.0", minor)).unwrap();
         d.next().await; // welcome
@@ -2791,7 +2635,7 @@ mod tests {
         let audit = dir.join("audit.jsonl");
         let trace = Trace::new(dir.join("trace"), audit.clone());
         let registry = Arc::new(Registry::new(trace.clone()));
-        let shared = Arc::new(Shared::new(
+        let shared = Arc::new(CoreCtx::new(
             registry.clone(),
             Arc::new(Broker::new(registry)),
             trace,
@@ -3058,8 +2902,8 @@ mod tests {
             hidden: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
-            board: String::new(),
-            fw: String::new(),
+            modules: Modules::default(),
+            hello: None,
             done_buzz: None,
         };
         c.send(
@@ -3092,7 +2936,7 @@ mod tests {
     }
 
     /// Ends the turn of session `claude:s` with `text` as its last message (LAST-MESSAGE.md).
-    fn stop_with(shared: &Shared, text: &str) {
+    fn stop_with(shared: &CoreCtx, text: &str) {
         use crate::registry::{LastMsg, SessionEvent, SessionPatch};
         let mut p = SessionPatch::new(Agent::Claude);
         p.state = Some(SessState::Done);
@@ -3346,7 +3190,7 @@ mod tests {
         let audit = dir.join("audit.jsonl");
         let trace = Trace::new(dir.join("trace"), audit.clone());
         let registry = Arc::new(Registry::new(trace.clone()));
-        let shared = Arc::new(Shared::new(
+        let shared = Arc::new(CoreCtx::new(
             registry.clone(),
             Arc::new(Broker::new(registry)),
             trace,
@@ -3495,7 +3339,7 @@ mod tests {
         assert_eq!(shared.broker.devices(), 0);
     }
 
-    fn spawn_link(shared: &Arc<Shared>) -> Dev {
+    fn spawn_link(shared: &Arc<CoreCtx>) -> Dev {
         let (to_daemon, rx) = mpsc::unbounded_channel();
         let (tx, from_daemon) = mpsc::unbounded_channel();
         let shared = shared.clone();
@@ -3508,78 +3352,7 @@ mod tests {
         }
     }
 
-    /// A daemon whose links must say hello within 50 ms, and a fake BLE watch on it that says
-    /// nothing (peer "test"; no hello, so the trusted-watches file is never read).
-    fn silent_ble_watch() -> (Arc<Shared>, Dev) {
-        let trace = Trace::null();
-        let registry = Arc::new(Registry::new(trace.clone()));
-        let mut s = Shared::new(
-            Arc::clone(&registry),
-            Arc::new(Broker::new(registry)),
-            trace,
-            Arc::new(NoFocus),
-            Arc::new(FakeScroll::default()),
-        );
-        s.pairing = Arc::new(crate::pairing::Pairing::new(
-            std::time::Duration::from_millis(50),
-        ));
-        let shared = Arc::new(s);
-        let (to_daemon, rx) = mpsc::unbounded_channel();
-        let (tx, from_daemon) = mpsc::unbounded_channel();
-        let link_shared = Arc::clone(&shared);
-        tokio::spawn(async move {
-            let _ = run_link(link_shared, Box::new(ChanLink { rx, tx }), "ble").await;
-        });
-        let d = Dev {
-            to_daemon,
-            from_daemon,
-        };
-        (shared, d)
-    }
-
-    async fn unpaired_after(shared: &Shared, ms: u64) -> Vec<Value> {
-        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-        shared.pairing.status()
-    }
-
-    #[tokio::test]
-    async fn a_ble_watch_without_a_hello_is_not_paired_until_it_says_one() {
-        let (shared, d) = silent_ble_watch();
-        assert!(unpaired_after(&shared, 10).await.is_empty());
-        let u = unpaired_after(&shared, 150).await;
-        assert_eq!(u.len(), 1);
-        assert_eq!(u[0]["why"], "no_hello");
-        assert_eq!(u[0]["linked"], true);
-        assert!(shared.devices.lock().unwrap().is_empty());
-        // The same watch, paired now, links again ("test" transport: served without the trust file).
-        drop(d);
-        let u = unpaired_after(&shared, 50).await;
-        assert_eq!(u[0]["linked"], false);
-        let mut again = spawn_link(&shared);
-        again.to_daemon.send(hello_bytes("1.0.0")).unwrap();
-        assert!(matches!(again.next().await.msg, Message::Welcome(_)));
-        assert!(shared.pairing.status().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_ble_watch_that_drops_before_its_hello_is_not_paired() {
-        let (shared, d) = silent_ble_watch();
-        drop(d);
-        let u = unpaired_after(&shared, 20).await;
-        assert_eq!(u.len(), 1);
-        assert_eq!(u[0]["why"], "dropped");
-        assert_eq!(u[0]["linked"], false);
-    }
-
-    #[tokio::test]
-    async fn links_on_other_transports_are_never_flagged() {
-        let shared = shared();
-        let _d = spawn_link(&shared);
-        let _ = unpaired_after(&shared, 20).await;
-        assert!(shared.pairing.status().is_empty());
-    }
-
-    fn fws(shared: &Shared) -> Vec<String> {
+    fn fws(shared: &CoreCtx) -> Vec<String> {
         shared
             .devices
             .lock()
@@ -3627,7 +3400,7 @@ mod tests {
         assert!(fws(&shared).is_empty());
     }
 
-    fn add_remote_session(shared: &Shared) -> u64 {
+    fn add_remote_session(shared: &CoreCtx) -> u64 {
         use crate::registry::{SessionEvent, SessionPatch, Via};
         let via = Via::Remote {
             host: "WIN-BUILD01".into(),
@@ -3700,8 +3473,8 @@ mod tests {
             hidden: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
-            board: String::new(),
-            fw: String::new(),
+            modules: Modules::default(),
+            hello: None,
             done_buzz: None,
         };
         let mut s = Session::delta(1);
@@ -3737,8 +3510,8 @@ mod tests {
             hidden: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
-            board: String::new(),
-            fw: String::new(),
+            modules: Modules::default(),
+            hello: None,
             done_buzz: None,
         }
     }
@@ -3823,12 +3596,12 @@ mod tests {
         assert_eq!(c.for_peer(s).ag, Some(Agent::Pi));
     }
 
-    /// A shell whose job ran (and ended, when `exit` is given) in a `Shared` with a fake terminal.
-    fn job_shared(term: Arc<FakeTerm>, exit: Option<u64>) -> (Arc<Shared>, u64) {
+    /// A shell whose job ran (and ended, when `exit` is given) in a `CoreCtx` with a fake terminal.
+    fn job_shared(term: Arc<FakeTerm>, exit: Option<u64>) -> (Arc<CoreCtx>, u64) {
         use crate::jobs::{Config, Jobs};
         let trace = Trace::null();
         let registry = Arc::new(Registry::new(trace.clone()));
-        let mut s = Shared::new(
+        let mut s = CoreCtx::new(
             registry.clone(),
             Arc::new(Broker::new(registry)),
             trace,
@@ -4003,8 +3776,8 @@ mod tests {
             hidden: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
-            board: String::new(),
-            fw: String::new(),
+            modules: Modules::default(),
+            hello: None,
             done_buzz: None,
         };
         let mut s = Session::delta(1);
@@ -4032,8 +3805,8 @@ mod tests {
             hidden: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
-            board: String::new(),
-            fw: String::new(),
+            modules: Modules::default(),
+            hello: None,
             done_buzz: None,
         };
         let mut s = Session::delta(1);
@@ -4072,8 +3845,8 @@ mod tests {
             hidden: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
-            board: String::new(),
-            fw: String::new(),
+            modules: Modules::default(),
+            hello: None,
             done_buzz: None,
         };
         let mut s = Session::delta(1);
@@ -4307,7 +4080,7 @@ mod tests {
         let drv = Arc::new(Counting(Mutex::new(0)));
         let trace = Trace::null();
         let registry = Arc::new(Registry::new(trace.clone()));
-        let shared = Arc::new(Shared::new(
+        let shared = Arc::new(CoreCtx::new(
             registry.clone(),
             Arc::new(Broker::new(registry)),
             trace,
@@ -4325,65 +4098,6 @@ mod tests {
         assert_eq!(*drv.0.lock().unwrap(), 0);
         assert!(handle_cmd(&shared, &c(local)).await.ok);
         assert_eq!(*drv.0.lock().unwrap(), 1);
-    }
-
-    #[tokio::test]
-    async fn power_reports_are_logged_with_the_device_and_kept_for_status() {
-        let dir = std::env::temp_dir().join(format!("al-power-dev-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let trace = Trace::null();
-        let registry = Arc::new(Registry::new(trace.clone()));
-        let mut sh = Shared::new(
-            registry.clone(),
-            Arc::new(Broker::new(registry)),
-            trace,
-            Arc::new(NoFocus),
-            Arc::new(FakeScroll::default()),
-        );
-        sh.power = crate::power::PowerLog::at(dir.join("power-reports.csv"));
-        let shared = Arc::new(sh);
-        let d = linked(&shared, 19).await;
-        let p = |seq, mv| Power {
-            mv,
-            mvf: mv,
-            vin: 0,
-            chg: false,
-            usb: false,
-            pct: 60,
-            on: 1000,
-            dim: 2000,
-            off: 297000,
-            deep: 0,
-            lk: 300000,
-            ble: 300000,
-            itvl: 30000,
-            seq,
-            nd: 0,
-        };
-        for (seq, mv) in [(0, 3900), (1, 3890)] {
-            let env = Envelope::new(10 + seq, Message::Power(p(seq, mv)));
-            d.to_daemon.send(env.to_bytes().unwrap()).unwrap();
-        }
-        let path = dir.join("power-reports.csv");
-        for _ in 0..100 {
-            if std::fs::read_to_string(&path).is_ok_and(|t| t.lines().count() == 3) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        let text = std::fs::read_to_string(&path).unwrap();
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 3, "{text}");
-        assert_eq!(lines[0], crate::power::header());
-        assert!(
-            lines[2].contains(",0102030405060708,sim,1.0.0,test,1,3890,"),
-            "{}",
-            lines[2]
-        );
-        let st = shared.power.status();
-        assert_eq!(st[0]["report"]["mv"], 3890);
-        assert_eq!(st[0]["transport"], "test");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn pointer_cmd_bytes(id: u64, ptr: PointerArg) -> Vec<u8> {
@@ -4411,7 +4125,7 @@ mod tests {
         let fake = Arc::new(crate::pointer::fake::Fake::default());
         let trace = Trace::null();
         let registry = Arc::new(Registry::new(trace.clone()));
-        let mut s = Shared::new(
+        let mut s = CoreCtx::new(
             registry.clone(),
             Arc::new(Broker::new(registry)),
             trace,
@@ -4477,138 +4191,62 @@ mod tests {
         assert!(matches!(d.next().await.msg, Message::Pong(_)));
     }
 
-    /// BENCH.md §4: a run holds the link (the watch sees only the script's sessions, a real update is held
-    /// back), answers the watch's commands itself, brings back the timeline and gives the link back.
-    #[tokio::test]
-    async fn a_bench_run_holds_the_link_answers_its_commands_and_gives_it_back() {
-        let shared = shared();
-        let real = add_session(&shared);
-        let mut d = linked(&shared, crate::bench::BENCH_MINOR).await;
-        let script = "connect\nsession 9 input bench main\n\
-                      attention 77 9 approval approve,deny,focus 0 Run shell command|npm test\n\
-                      mark 1\ntap 233 282\nexpect_cmd approve\n";
-        let (tx, mut out) = tokio::sync::mpsc::unbounded_channel();
-        let sh = shared.clone();
-        let run = tokio::spawn(async move {
-            let req = crate::bench::Request {
-                name: "approve".into(),
-                script: script.into(),
-                human: None,
-                device: None,
-            };
-            sh.bench.run(req, 0, tx).await
-        });
-        let Message::Snapshot(s) = d.next().await.msg else {
-            panic!("an emptied list first")
-        };
-        assert!(s.sessions.is_empty());
-        // a real update while the link is held does not reach the watch
-        {
-            use crate::registry::{SessionEvent, SessionPatch};
-            let mut p = SessionPatch::new(Agent::Claude);
-            p.state = Some(SessState::Done);
-            shared.registry.apply(SessionEvent::Update {
-                key: "claude:s".into(),
-                via: crate::registry::Via::Local,
-                patch: p,
-                ctx: crate::registry::HostCtx::default(),
-            });
+    /// A module that holds the link when told, and takes the commands sent while it holds it.
+    #[derive(Default)]
+    struct Holder {
+        tx: std::sync::Mutex<Option<crate::module::LinkTx>>,
+        cmds: std::sync::Mutex<Vec<CmdOp>>,
+    }
+
+    impl crate::module::DeviceModule for Holder {
+        fn name(&self) -> &'static str {
+            "holder"
         }
+        fn on_link(&self, _id: u64, tx: crate::module::LinkTx) {
+            *self.tx.lock().unwrap() = Some(tx);
+        }
+        fn on_message(&self, dev: &Device<'_>, msg: Message) -> Option<Message> {
+            match msg {
+                Message::Cmd(c) if dev.held => {
+                    self.cmds.lock().unwrap().push(c.op);
+                    None
+                }
+                m => Some(m),
+            }
+        }
+    }
+
+    /// SPLIT.md §3.2: a module's messages go out through the host; while it holds the link, registry
+    /// updates are dropped and commands go to it (the host acks them); giving the link back resyncs.
+    #[tokio::test]
+    async fn a_module_holding_the_link_takes_its_commands_and_giving_it_back_resyncs() {
+        let shared = shared();
+        let holder = Arc::new(Holder::default());
+        shared.add_module(holder.clone());
+        let mut d = linked(&shared, 19).await;
+        let tx = holder.tx.lock().unwrap().clone().unwrap();
+        tx.send(ToLink::Hold(true)).unwrap();
+        tx.send(ToLink::Send(Box::new(Message::Gone(Gone { sid: 42 }))))
+            .unwrap();
         assert!(matches!(
             d.next().await.msg,
-            Message::DbgBench(DbgBench {
-                op: BenchOp::Start,
-                ..
-            })
+            Message::Gone(Gone { sid: 42 })
         ));
-        let Message::SessionUpd(s) = d.next().await.msg else {
-            panic!("the script's session")
-        };
-        assert_eq!((s.sid, s.repo.as_deref()), (9, Some("bench")));
-        let Message::Attention(a) = d.next().await.msg else {
-            panic!("the script's card")
-        };
-        assert_eq!(a.rid, 77);
-        assert!(matches!(
-            d.next().await.msg,
-            Message::DbgBench(DbgBench {
-                op: BenchOp::Mark,
-                arg: Some(1)
-            })
-        ));
-        let Message::DbgTouch(t) = d.next().await.msg else {
-            panic!("the tap as a stroke")
-        };
-        assert_eq!((t.dt, t.pts.len()), (50, 4));
-        // the watch approves: the run answers, nothing reaches the broker
+        let real = add_session(&shared); // held: not sent
         d.to_daemon
-            .send(cmd_bytes(
-                5,
-                cmd(CmdOp::Approve, Some(77), None, Some(1600)),
-            ))
+            .send(cmd_bytes(5, cmd(CmdOp::Approve, Some(77), None, None)))
             .unwrap();
         let e = d.next().await;
         assert_eq!(e.re, Some(5));
         assert!(matches!(e.msg, Message::Result(CmdResult { ok: true, .. })));
-        assert!(matches!(
-            d.next().await.msg,
-            Message::DbgBench(DbgBench {
-                op: BenchOp::Stop,
-                ..
-            })
-        ));
-        let frames = DbgFrames {
-            seq: 0,
-            recs: vec![7; 16],
-            last: true,
-            lost: 0,
-        };
-        d.to_daemon
-            .send(
-                Envelope::new(6, Message::DbgFrames(frames))
-                    .to_bytes()
-                    .unwrap(),
-            )
-            .unwrap();
-        // given back: the real sessions again, with the update held back meanwhile
+        assert_eq!(*holder.cmds.lock().unwrap(), vec![CmdOp::Approve]);
+        tx.send(ToLink::Hold(false)).unwrap();
         let Message::Snapshot(s) = d.next().await.msg else {
-            panic!("a resync")
+            panic!("a resync, not the held update")
         };
         assert_eq!(
-            s.sessions.iter().map(|s| (s.sid, s.st)).collect::<Vec<_>>(),
-            vec![(real, Some(SessState::Done))]
+            s.sessions.iter().map(|s| s.sid).collect::<Vec<_>>(),
+            vec![real]
         );
-        run.await.unwrap();
-        let mut last = None;
-        while let Ok(v) = out.try_recv() {
-            last = Some(v);
-        }
-        let done = last.unwrap();
-        assert_eq!(done["bench"], "done", "{done}");
-        assert_eq!(done["recs"], "07".repeat(16));
-        assert_eq!(done["cmds"], json!(["approve"]));
-    }
-
-    #[tokio::test]
-    async fn a_bench_run_refuses_while_a_real_request_waits_and_without_a_bench_watch() {
-        let shared = shared();
-        let (tx, mut out) = tokio::sync::mpsc::unbounded_channel();
-        let req = |s: &str| crate::bench::Request {
-            name: "t".into(),
-            script: s.into(),
-            human: None,
-            device: None,
-        };
-        shared.bench.run(req("wait 1\n"), 1, tx.clone()).await;
-        assert!(out.try_recv().unwrap()["msg"]
-            .as_str()
-            .unwrap()
-            .contains("real request"));
-        let _d = linked(&shared, crate::bench::BENCH_MINOR - 1).await;
-        shared.bench.run(req("wait 1\n"), 0, tx).await;
-        assert!(out.try_recv().unwrap()["msg"]
-            .as_str()
-            .unwrap()
-            .contains("proto 0.24"));
     }
 }

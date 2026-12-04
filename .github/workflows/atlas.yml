@@ -10,6 +10,7 @@ on:
       - "firmware/boards/stopwatch/**"
       - "protocol/**"
       - "daemon/crates/agentlink-core/src/**"
+      - "daemon/crates/agentlink-stopwatch/src/**"
       - ".github/workflows/atlas.yml"
   pull_request:
     paths:
@@ -19,6 +20,7 @@ on:
       - "firmware/boards/stopwatch/**"
       - "protocol/**"
       - "daemon/crates/agentlink-core/src/**"
+      - "daemon/crates/agentlink-stopwatch/src/**"
       - ".github/workflows/atlas.yml"
   workflow_dispatch:
 

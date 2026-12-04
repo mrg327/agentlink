@@ -4,7 +4,7 @@ mod frag;
 pub mod seen;
 
 use crate::pairing::{Pairing, Why};
-use crate::transport::{Link, Transport};
+use agentlink_core::{Link, Transport};
 use anyhow::Context;
 use async_trait::async_trait;
 use btleplug::api::{Central, Manager as _, Peripheral as _, ScanFilter, WriteType};

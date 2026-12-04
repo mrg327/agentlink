@@ -311,5 +311,5 @@ an entry that no longer occurs fails as stale, and `--update-baseline` rewrites 
 The area also runs `python3 design/mote/gen.py --check`: the Mote's look feeds the firmware, the
 Atlas and the CLI, so its staleness check runs on every change rather than in one of their areas.
 For the same reason it runs `python3 scripts/check.d/watch_buffers.py`: the daemon checks its text
-limits against a fixture of the watch's buffer sizes (`daemon/crates/agentlink-core/tests/watch_buffers.json`)
+limits against a fixture of the watch's buffer sizes (`daemon/crates/agentlink-stopwatch/tests/watch_buffers.json`)
 instead of reading `firmware/`, and this script keeps the fixture equal to the firmware.

@@ -20,24 +20,19 @@ dependencies = [
 name = "agentlink-core"
 version = "0.1.0"
 dependencies = [
- "agentlink-delta",
  "agentlink-keys",
  "agentlink-proto",
  "anyhow",
  "async-trait",
- "btleplug",
  "chrono",
  "futures-util",
  "hex",
  "libc",
  "serde",
  "serde_json",
- "sha2",
  "tokio",
- "tokio-serial",
  "tokio-tungstenite",
  "tracing",
- "uuid",
  "windows",
 ]
 
@@ -74,11 +69,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentlink-stopwatch"
+version = "0.1.0"
+dependencies = [
+ "agentlink-core",
+ "agentlink-delta",
+ "agentlink-proto",
+ "anyhow",
+ "async-trait",
+ "btleplug",
+ "chrono",
+ "futures-util",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-serial",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "agentlinkd"
 version = "0.1.0"
 dependencies = [
  "agentlink-core",
  "agentlink-proto",
+ "agentlink-stopwatch",
  "anyhow",
  "futures-util",
  "hex",

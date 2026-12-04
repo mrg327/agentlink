@@ -1,7 +1,7 @@
 //! The watch's glyph filter: every display string of every message fitted to the watch's fonts
-//! and buffers on its way out ([`for_watch`], PROTOCOL.md §2a), with [`crate::text`].
+//! and buffers on its way out ([`for_watch`], PROTOCOL.md §2a), with [`agentlink_core::text`].
 
-use crate::text::fit;
+use agentlink_core::text::fit;
 use agentlink_proto::{limits, Attention, Message, Session};
 
 fn fit_in(s: &mut String, max: usize) {

@@ -8,6 +8,7 @@ members = [
     "crates/agentlink-keys",
     "crates/agentlink-delta",
     "crates/agentlink-core",
+    "crates/agentlink-stopwatch",
 ]
 
 [workspace.package]
@@ -19,6 +20,7 @@ rust-version = "1.88"
 [workspace.dependencies]
 agentlink-proto = { path = "crates/agentlink-proto" }
 agentlink-core = { path = "crates/agentlink-core" }
+agentlink-stopwatch = { path = "crates/agentlink-stopwatch" }
 agentlink-keys = { path = "crates/agentlink-keys" }
 agentlink-delta = { path = "crates/agentlink-delta" }
 anyhow = "1"

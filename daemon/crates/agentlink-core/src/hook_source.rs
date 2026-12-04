@@ -23,6 +23,7 @@
 use crate::broker::{request_of, Broker, Outcome};
 use crate::ipc;
 use crate::jobs::Jobs;
+use crate::module::Ctl;
 use crate::prompt;
 use crate::registry::{
     clip, HostCtx, LastMsg, Registry, SessionEvent, SessionPatch, Step, Turn, Via,
@@ -53,8 +54,8 @@ pub struct HookSource {
     pub status: StatusFn,
     pub broker: Arc<Broker>,
     pub jobs: Arc<Jobs>,
-    pub ota: Arc<crate::ota::Ota>,
-    pub bench: Arc<crate::bench::Bench>,
+    /// The device modules: control requests core does not know go to them (OTA, bench, pairing).
+    pub modules: crate::ctx::Modules,
 }
 
 /// What every connection handler needs.
@@ -66,8 +67,8 @@ pub struct ConnEnv {
     pub token_file: PathBuf,
     pub home: PathBuf,
     pub jobs: Arc<Jobs>,
-    pub ota: Arc<crate::ota::Ota>,
-    pub bench: Arc<crate::bench::Bench>,
+    /// The device modules: control requests core does not know go to them (OTA, bench, pairing).
+    pub modules: crate::ctx::Modules,
 }
 
 /// Which socket a connection came in on.
@@ -97,8 +98,7 @@ impl AgentSource for HookSource {
             token_file: self.token_file,
             home: self.home,
             jobs: self.jobs,
-            ota: self.ota,
-            bench: self.bench,
+            modules: self.modules,
         });
         remote::spawn_remote_socket(&self.remote_socket, env.clone());
         loop {
@@ -155,35 +155,24 @@ where
             trace.record(src, Dir::Internal, "ctl_ignored", None, None, v, None);
             continue;
         }
-        if v.get("ctl").and_then(Value::as_str) == Some("ota") {
-            run_ota(&env.ota, &v, &mut lines, &mut w).await;
-            continue;
-        }
-        if v.get("ctl").and_then(Value::as_str) == Some("bench") {
-            run_bench(
-                &env.bench,
-                env.broker.pending().len(),
-                &v,
-                &mut lines,
-                &mut w,
-            )
-            .await;
-            continue;
-        }
         let reply = match v.get("ctl").and_then(Value::as_str) {
             Some("status") => Some(status()),
             Some("graph") => Some(graph_reply(registry, &v)),
-            Some("ble_seen") => Some(crate::ble::seen::json()),
-            Some("ble_pair") => Some(crate::ble::seen::want(crate::ble::seen::Want {
-                name: v["name"].as_str().map(str::to_owned),
-                addr: v["addr"].as_str().map(str::to_owned),
-            })),
             Some("remote_attach") => {
                 let (reply, guard) = remote::open_attach(&env, &v);
                 attach_guard = guard.or(attach_guard); // dropping the old guard closes it
                 Some(reply)
             }
-            _ => None,
+            // a device module's request (`ota`, `bench`, `ble_seen`, `ble_pair`, …)
+            Some(name) => match env.modules.ctl(name, &v) {
+                Some(Ctl::Reply(reply)) => Some(reply),
+                Some(Ctl::Stream(start)) => {
+                    stream_run(start, &mut lines, &mut w).await;
+                    continue;
+                }
+                None => None,
+            },
+            None => None,
         };
         if let Some(reply) = reply {
             let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
@@ -344,43 +333,6 @@ fn graph_reply(registry: &Registry, v: &Value) -> Value {
         Some(g) => serde_json::to_value(g).unwrap_or_default(),
         None => json!({"error": "unknown session"}),
     }
-}
-
-/// `{"ctl":"ota"}`: the update runs while this connection stays open, one progress line per event.
-/// Closing the connection stops it (the update sends the stop itself before it ends).
-async fn run_ota<R, W>(ota: &crate::ota::Ota, v: &Value, lines: &mut tokio::io::Lines<R>, w: &mut W)
-where
-    R: tokio::io::AsyncBufRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    let Some(req) = crate::ota::Request::from_json(v) else {
-        let _ = w
-            .write_all(b"{\"ota\":\"error\",\"msg\":\"missing path\"}\n")
-            .await;
-        return;
-    };
-    stream_run(|tx| ota.run(req, tx), lines, w).await;
-}
-
-/// `{"ctl":"bench"}` (BENCH.md §4): one task run on the watch while this connection stays open, one line per
-/// event; closing the connection stops it and gives the link back.
-async fn run_bench<R, W>(
-    bench: &crate::bench::Bench,
-    pending: usize,
-    v: &Value,
-    lines: &mut tokio::io::Lines<R>,
-    w: &mut W,
-) where
-    R: tokio::io::AsyncBufRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    let Some(req) = crate::bench::Request::from_json(v) else {
-        let _ = w
-            .write_all(b"{\"bench\":\"error\",\"msg\":\"missing script\"}\n")
-            .await;
-        return;
-    };
-    stream_run(|tx| bench.run(req, pending, tx), lines, w).await;
 }
 
 /// Runs `start`'s future while the connection stays open, writing each line it sends; the client's EOF

@@ -5,15 +5,15 @@
 //! broker, and hands every command the watch sends to the run, which answers `result ok`: a test approval
 //! never reaches an agent. When the run ends the link resynchronises, as after a lagged update.
 
-use crate::registry::now_unix;
-use crate::trace::Trace;
+use crate::now_unix;
+use agentlink_core::{Host, LinkTx, ToLink};
 use agentlink_proto::{
     Action, Agent, AttKind, Attention, BenchOp, Cmd, CmdOp, DbgBench, DbgFrames, DbgInjectInput,
     DbgTouch, DbgUiState, Empty, InputEvent, InputSub, Message, SessState, Session, Snapshot,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
@@ -27,14 +27,6 @@ const UI_STATE_TIMEOUT: Duration = Duration::from_secs(3);
 const DUMP_TIMEOUT: Duration = Duration::from_secs(60);
 /// Time for the watch to draw the emptied screen before the timeline starts, and the last animation after.
 const SETTLE: Duration = Duration::from_millis(400);
-
-/// From the run to the link task.
-#[derive(Debug)]
-pub enum ToLink {
-    Send(Box<Message>),
-    /// Hold the link for the bench (true), or give it back and resynchronise (false).
-    Hold(bool),
-}
 
 /// From the link task to the run.
 #[derive(Debug)]
@@ -56,13 +48,13 @@ struct Dev {
 #[derive(Default)]
 struct Inner {
     devs: HashMap<u64, Dev>,
-    txs: HashMap<u64, UnboundedSender<ToLink>>,
+    txs: HashMap<u64, LinkTx>,
     active: Option<(u64, UnboundedSender<Event>)>,
 }
 
 pub struct Bench {
     inner: Mutex<Inner>,
-    trace: Trace,
+    host: Arc<dyn Host>,
 }
 
 /// Gives the link back when a run ends, however it ends.
@@ -99,10 +91,10 @@ impl Request {
 }
 
 impl Bench {
-    pub fn new(trace: Trace) -> Self {
+    pub fn new(host: Arc<dyn Host>) -> Self {
         Bench {
             inner: Mutex::default(),
-            trace,
+            host,
         }
     }
 
@@ -129,7 +121,7 @@ impl Bench {
         );
     }
 
-    pub fn attach(&self, link_id: u64, tx: UnboundedSender<ToLink>) {
+    pub fn attach(&self, link_id: u64, tx: LinkTx) {
         self.inner.lock().unwrap().txs.insert(link_id, tx);
     }
 
@@ -197,7 +189,7 @@ impl Bench {
             Ok(v) => v,
             Err(msg) => json!({"bench": "error", "name": req.name, "msg": msg}),
         };
-        self.trace.audit(
+        self.host.audit(
             "bench_end",
             None,
             None,
@@ -228,7 +220,7 @@ impl Bench {
             g.active = Some((link, tx));
             Hold(self)
         };
-        self.trace.audit(
+        self.host.audit(
             "bench_start",
             None,
             None,

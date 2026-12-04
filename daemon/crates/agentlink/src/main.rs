@@ -2,13 +2,18 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "stopwatch")]
 mod bench;
+#[cfg(feature = "stopwatch")]
 mod devices;
 mod graph;
 mod hooks;
 mod notify;
+#[cfg(feature = "stopwatch")]
 mod ota;
+#[cfg(feature = "stopwatch")]
 mod pair;
+#[cfg(feature = "stopwatch")]
 mod power;
 mod remote;
 mod remotes;
@@ -34,6 +39,7 @@ struct Cli {
     cmd: Cmd,
 }
 
+#[cfg(feature = "stopwatch")]
 #[derive(Subcommand)]
 enum DevicesCmd {
     /// Serve this watch over Bluetooth (its uid, as `agentlink status` shows it).
@@ -46,6 +52,7 @@ enum DevicesCmd {
 enum Cmd {
     /// Ask the running daemon for its status.
     Status,
+    #[cfg(feature = "stopwatch")]
     /// Pair the watch over Bluetooth: type the 6 digits it shows, and it is bonded, trusted and
     /// linked (PROTOCOL.md §8).
     Pair {
@@ -56,6 +63,7 @@ enum Cmd {
         #[arg(long)]
         address: Option<String>,
     },
+    #[cfg(feature = "stopwatch")]
     /// The watches served over Bluetooth (PROTOCOL.md §8); with no subcommand, list them.
     Devices {
         #[command(subcommand)]
@@ -110,6 +118,7 @@ enum Cmd {
         /// zsh or bash.
         shell: String,
     },
+    #[cfg(feature = "stopwatch")]
     /// Send a signed firmware image to the connected watch over the air (PROTOCOL §6c).
     /// When ~/.agentlink/fw holds the image the watch runs, only a patch against it is sent.
     Ota {
@@ -122,6 +131,7 @@ enum Cmd {
         #[arg(long)]
         device: Option<String>,
     },
+    #[cfg(feature = "stopwatch")]
     /// Analyse the watch's power-report log: battery drain overall and per power state.
     Power {
         /// The report log (default: ~/.agentlink/power-reports.csv).
@@ -147,11 +157,13 @@ enum Cmd {
         #[arg(value_enum)]
         mode: Option<notify::Mode>,
     },
+    #[cfg(feature = "stopwatch")]
     /// Inspect or drive the connected device.
     Device {
         #[command(subcommand)]
         cmd: DeviceCmd,
     },
+    #[cfg(feature = "stopwatch")]
     /// Play task scripts on the watch as a finger and report frame times and task times (BENCH.md).
     Bench {
         #[command(subcommand)]
@@ -159,6 +171,7 @@ enum Cmd {
     },
 }
 
+#[cfg(feature = "stopwatch")]
 #[derive(Subcommand)]
 enum BenchCmd {
     /// Run task scripts (bench/tasks/*.txt) on the connected watch. The watch shows only the script's
@@ -266,6 +279,7 @@ struct SetupOpts {
     key: Option<std::path::PathBuf>,
 }
 
+#[cfg(feature = "stopwatch")]
 #[derive(Subcommand)]
 enum DeviceCmd {
     /// Report the device's UI state.
@@ -282,7 +296,9 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Status => status::run(cli.json),
+        #[cfg(feature = "stopwatch")]
         Cmd::Pair { name, address } => pair::run(cli.json, &pair::Opts { name, address }),
+        #[cfg(feature = "stopwatch")]
         Cmd::Devices { cmd } => match cmd {
             None => {
                 devices::list(cli.json);
@@ -336,11 +352,13 @@ fn main() -> Result<()> {
             None => ssh::run(port.unwrap_or(remotes::DEFAULT_PORT), &dest, &[], &args),
         },
         Cmd::ShellInit { shell } => shell_init::run(&shell),
+        #[cfg(feature = "stopwatch")]
         Cmd::Ota {
             image,
             unsigned,
             device,
         } => ota::run(cli.json, &image, unsigned, device),
+        #[cfg(feature = "stopwatch")]
         Cmd::Power {
             csv,
             device,
@@ -357,6 +375,7 @@ fn main() -> Result<()> {
                 capacity_mah,
             },
         ),
+        #[cfg(feature = "stopwatch")]
         Cmd::Bench { cmd } => match cmd {
             BenchCmd::Run {
                 tasks,
@@ -376,6 +395,7 @@ fn main() -> Result<()> {
             ),
             BenchCmd::Report { files } => bench::report(cli.json, &files),
         },
+        #[cfg(feature = "stopwatch")]
         Cmd::Device { cmd } => {
             let name = match cmd {
                 DeviceCmd::State => "state",

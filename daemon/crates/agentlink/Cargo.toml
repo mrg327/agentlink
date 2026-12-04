@@ -8,6 +8,11 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The StopWatch's commands: pair, devices, ota, power, bench, device (docs/design/SPLIT.md D3).
+default = ["stopwatch"]
+stopwatch = ["dep:dbus"]
+
 [dependencies]
 agentlink-proto.workspace = true
 anyhow.workspace = true
@@ -19,4 +24,4 @@ serde_json.workspace = true
 
 # `agentlink pair` drives BlueZ over D-Bus; the same crate btleplug already links on Linux.
 [target.'cfg(target_os = "linux")'.dependencies]
-dbus = "0.9"
+dbus = { version = "0.9", optional = true }

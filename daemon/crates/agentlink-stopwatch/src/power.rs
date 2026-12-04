@@ -26,8 +26,8 @@ pub struct PowerLog {
 
 impl PowerLog {
     /// The log under the agentlink home (`AGENTLINK_HOME` or `~/.agentlink`).
-    pub fn new() -> Self {
-        Self::at(crate::paths::home().join(POWER_CSV))
+    pub fn new(home: &Path) -> Self {
+        Self::at(home.join(POWER_CSV))
     }
 
     pub fn at(path: PathBuf) -> Self {
@@ -63,12 +63,6 @@ impl PowerLog {
         let mut v: Vec<Value> = self.last.lock().unwrap().values().cloned().collect();
         v.sort_by_key(|r| std::cmp::Reverse(r["at"].as_u64().unwrap_or(0)));
         Value::Array(v)
-    }
-}
-
-impl Default for PowerLog {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

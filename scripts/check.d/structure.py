@@ -210,7 +210,7 @@ CRATE_EDGES = {
     "agentlink-delta": set(),
     # Core agentlink as a library (docs/design/SPLIT.md §3.2): the daemon's logic and the device
     # seam (DeviceModule, Transport, Link) that device modules build on.
-    "agentlink-core": {"agentlink-proto", "agentlink-keys", "agentlink-delta"},
+    "agentlink-core": {"agentlink-proto", "agentlink-keys"},
     # A device module: core's public API only, so it can live in its own repository.
     "agentlink-stopwatch": {"agentlink-core", "agentlink-proto", "agentlink-delta"},
 }

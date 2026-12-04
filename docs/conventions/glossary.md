@@ -64,7 +64,7 @@ Avoid also: **Glance** (DESIGN.md's first screen, now HOME), **Deck** for HOME o
 | Audit log | Every grant and answer, as JSONL | `~/.agentlink/audit.jsonl` | README.md |
 | Away events | What happened while the device was not linked, sent in the snapshot | wire `snapshot.away`, `away_event` | PROTOCOL.md §4 |
 | Badge mode | Showing the device off; deferred | wire `feature_badge` | DESIGN.md §8 |
-| Bench | Drives the real watch as a finger and records a frame timeline | `agentlink bench`; wire `dbg_touch`, `dbg_bench`, `dbg_frames`; C `bench.c`; Rust `agentlink-core/src/bench.rs` | BENCH.md |
+| Bench | Drives the real watch as a finger and records a frame timeline | `agentlink bench`; wire `dbg_touch`, `dbg_bench`, `dbg_frames`; C `bench.c`; Rust `agentlink-stopwatch/src/bench.rs` | BENCH.md |
 | Board | One hardware target implementing the HAL | `firmware/boards/<name>/`; C `hal_board_info_t` | FIRMWARE.md §2 |
 | Broker | Daemon part that holds a blocking hook until the watch or terminal answers | Rust `broker.rs`: `Broker`, `Request`, `Decision` | DESIGN.md §6a |
 | Burst | A result (approved, sent) as one hero glyph, then the screen moves on | C `ui_burst` | GLYPHS.md §3.7 |
