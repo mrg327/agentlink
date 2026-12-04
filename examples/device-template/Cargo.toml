@@ -1,0 +1,26 @@
+[package]
+name = "agentlink-device-template"
+description = "A device template for agentlink: a DeviceModule on core's public API, with a fake transport"
+# A member of core's workspace, so core's checks build and test it. In your device's repository,
+# drop this line and make the crate a member of your own workspace (README.md).
+workspace = "../../daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+# Your device's daemon: core agentlink with your module. Name it `agentlinkd` in your repository.
+name = "agentlinkd-template"
+path = "src/main.rs"
+
+[dependencies]
+agentlink-core.workspace = true
+agentlink-proto.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing-subscriber.workspace = true

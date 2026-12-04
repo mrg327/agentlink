@@ -7,6 +7,8 @@ members = [
     "crates/agentlink",
     "crates/agentlink-keys",
     "crates/agentlink-core",
+    # A device template (docs/guide/build-a-device.md): a DeviceModule crate on core's public API
+    "../examples/device-template",
 ]
 
 [workspace.package]
