@@ -20,6 +20,7 @@ the detail (what is not yet verified on the device, for example).
 | Doc | What it covers | Status | Issue | Reviewed |
 |---|---|---|---|---|
 | [DESIGN.md](DESIGN.md) | The overall design: requirements, architecture, decisions | accepted | – | 2026-11-22 |
+| [SPLIT.md](SPLIT.md) | Core agentlink and per-device modules, split in stages that keep every check green | draft | [70c6](../../issues/20261204-70c6-split-core-agentlink-from-per-device-modules.md) | 2026-12-04 |
 
 ### Protocol
 

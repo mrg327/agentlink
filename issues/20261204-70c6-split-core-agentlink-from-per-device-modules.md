@@ -47,3 +47,4 @@ contract every device speaks) or per device.
 ## Log
 
 - 2026-12-04T17:34:45Z · copilot-app/opus@mac-work · macos-arm64 · 3c468f8: filed
+- 2026-12-04T17:57:47Z · claude-code/cloud@cloud · linux-x86_64 · 5f268a3+dirty: Plan: docs/design/SPLIT.md. Five stages (untangle, daemon seam, protocol contract, in-repo boundary under devices/stopwatch, repo split on a trigger); decisions D1-D7 await the owner.
