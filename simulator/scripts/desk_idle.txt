@@ -1,3 +1,0 @@
-# Desk mode (decision 2026-11-25): with the device's default 60 s display timeout, USB power keeps the
-# display on for 10 minutes; on battery it goes off at 60 s. The command line picks the supply.
-wait 70000

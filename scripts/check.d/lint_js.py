@@ -40,7 +40,7 @@ HERE = Path(__file__).resolve().parent
 BASELINE = HERE / "baselines" / "lint_js.txt"
 TOOLS = Path("tools") / "lint"
 STAMP = ".agentlink-lock.sha256"
-TSCONFIGS = ("tsconfig.json", "daemon/integrations/pi/tsconfig.json")
+TSCONFIGS = ("daemon/integrations/pi/tsconfig.json",)
 TSC_LINE_RE = re.compile(
     r"^(?P<path>[^()\n]+)\((?P<line>\d+),(?P<col>\d+)\): error (?P<code>TS\d+): (?P<msg>.*)$"
 )

@@ -11,7 +11,7 @@ summary: Plan usage and context on the watch (protocol 0.10)
 > Status: built on branch `next` (issue 20261112-2777). Protocol 0.10. Not yet run on the device.
 >
 > On glass these are arcs and glyphs since Sigil (issue 20261114-8c3d): see
-> [glyphs/WATCH-GAUGES-DONE.md](glyphs/WATCH-GAUGES-DONE.md) §2. The data, the rules and the report's words below
+> [glyphs/WATCH-GAUGES-DONE.md](https://github.com/mrg327/m5-stopwatch-agentlink/blob/main/docs/design/glyphs/WATCH-GAUGES-DONE.md) §2. The data, the rules and the report's words below
 > are unchanged; where §1 and §5 describe a capsule, a figure or a line of words, read that section instead.
 
 The watch knew what each agent was doing but nothing about what it costs. Two numbers decide whether a

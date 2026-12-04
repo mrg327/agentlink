@@ -7,6 +7,9 @@ last_reviewed: 2026-11-22
 
 # Changes: issues, branches, commits, merges
 
+Paths here under the StopWatch's `firmware/`, `simulator/`, `atlas/`, `bench/`, `design/` and
+`tools/board/` are in its own repository, [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink).
+
 How a change gets from an idea to `main`. Issue 20261122-db53 (phase 0). The rules borrow Google's
 review practice ([small CLs](https://google.github.io/eng-practices/review/developer/small-cls.html),
 [CL descriptions](https://google.github.io/eng-practices/review/developer/cl-descriptions.html)) and
@@ -66,13 +69,12 @@ commit, or the next agent's check fails on a change it did not make.
 
 | Source changed | Regenerate | Commit |
 |---|---|---|
-| firmware C read by the Atlas (`nav.c`, screens, gestures, palette) | `python3 atlas/tools/extract.py` | `atlas/data/facts.json` |
-| firmware UI that the Atlas watch runs | `atlas/wasm/build.sh` | `atlas/vendor/watch.*` |
-| `design/mote/mote.toml` or `gen.py` (the Mote's look) | `python3 design/mote/gen.py` | the files it lists (`design/mote/README.md`) |
+| `protocol/agentlink.cddl` or `protocol/ext/*.cddl` | `python3 protocol/tools/gen_names.py` | the names it lists (`enums.rs`, `messages.rs`, the `MT` region of `gen_vectors.py`) |
 | `protocol/agentlink.cddl` or the vector generator | `uv run protocol/tools/gen_vectors.py` | `protocol/vectors/*.json` |
 
-The verify side of each is `python3 atlas/tools/extract.py --check`,
-`python3 design/mote/gen.py --check` and `git diff --exit-code protocol/vectors` (see [issues/README.md](../../issues/README.md#checks-to-run-before-closing)).
+The verify side of each is `python3 protocol/tools/gen_names.py --check` and
+`git diff --exit-code protocol/vectors`; a device's repository lists its own (the Atlas facts, the
+Mote's look) (see [issues/README.md](../../issues/README.md#checks-to-run-before-closing)).
 Marking generated files with a header and `linguist-generated` is in [structure.md](structure.md).
 `planned: phase 2`
 
@@ -152,11 +154,12 @@ history at 2026-11-22):
 | `watch` | 9 | `firmware/sim/atlas`, `agentlink-hook/cli` | 1 each |
 | `voice`, `board` | 5 each | | |
 
-- **CHG-23. Pick from these areas.** Top-level components: `firmware`, `sim`, `daemon`, `protocol`,
-  `atlas`, `bench`, `board`, `tools`, `scripts`, `docs`, `ci`, `issue`. Inside a component, a module
-  or crate name is fine when the change stays in it: `ui`, `nav`, `power`, `ble`, `ota`, `voice`,
-  `jobs`, `keys`, `core` (firmware); `agentlinkd`, `agentlink`, `hook` (daemon). Spell each one
-  one way: `issue` not `issues`, `protocol` not `proto`, `sim` not `simulator`. `review`;
+- **CHG-23. Pick from these areas.** Top-level components: `daemon`, `protocol`, `examples`,
+  `tools`, `scripts`, `docs`, `ci`, `issue`. Inside a component, a module or crate name is fine
+  when the change stays in it: `agentlinkd`, `agentlink`, `hook`, `core`, `jobs`, `keys` (daemon).
+  A device's areas (`firmware`, `sim`, `atlas`, `bench`, `board`, `stopwatch`, ...) are used in
+  its own repository; core's history before the split has them too. Spell each one one way:
+  `issue` not `issues`, `protocol` not `proto`, `sim` not `simulator`. `review`;
   `checked: scripts/check commits` (scripts/check.d/commit_msg.py) fails on `issues`, `proto`,
   `simulator` and `hooks`, and warns on an area not in this list
 - **CHG-24. A change across two areas** names both, comma-separated: `docs, protocol: …`. Three or

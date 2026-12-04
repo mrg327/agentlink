@@ -1,5 +1,5 @@
 <!-- markdownlint-disable-next-line MD033 -- the Mote mark: Markdown images cannot set a size -->
-# <img src="atlas/img/favicon-96.svg" width="44" height="44" alt=""> m5-agent-link
+# <img src="https://raw.githubusercontent.com/mrg327/m5-stopwatch-agentlink/main/atlas/img/favicon-96.svg" width="44" height="44" alt=""> m5-agent-link
 
 A wearable control surface for AI coding agents. A small device (initially the
 **M5Stack StopWatch**) shows the state of your GitHub Copilot CLI, Copilot cloud
@@ -13,32 +13,29 @@ to the front on your PC.
                    ~/.agentlink/trace (JSONL)                    `#` debug lines over USB
 ```
 
-**New here? Open the Atlas.** It is an interactive, visual guide to how the watch works:
-what it shows, how data travels, how gestures are read and how haptics feel. The watch on
-the page runs the real firmware, compiled to WebAssembly.
+This repository is **core agentlink**: the protocol, the daemon and its `agentlink-core` library,
+the hooks and the CLI. It has no device of its own.
 
-```sh
-scripts/atlas --open        # serves index.html at http://localhost:8700/
-```
+- **The StopWatch** (firmware, simulator, the Atlas, its USB and BLE daemon) lives in
+  [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink), with core as a submodule. Start there to run one; its Atlas is
+  an interactive, visual guide to how the watch works.
+- **Your own device:** [Build a device](docs/guide/build-a-device.md), from a reference device over
+  WebSocket ([`examples/device-ws`](examples/device-ws/README.md)) or a Rust module on core's API
+  ([`examples/device-template`](examples/device-template/README.md)).
 
 ## Repository map
 
 | Path | What it is |
 |---|---|
-| `index.html`, `atlas/` | **The Atlas**, the living visual guide (facts generated from source; see `atlas/CONTRACT.md`) |
-| `docs/design/` | **Start here.** `DESIGN.md`, `PROTOCOL.md`, `FIRMWARE.md` |
+| `docs/design/` | **Start here.** `DESIGN.md`, `PROTOCOL.md` ([index](docs/design/README.md)); the StopWatch's own are in its repository |
 | `docs/conventions/` | How code, names, docs and commits are written, and how `scripts/check` verifies them |
-| `docs/research/` | Background research: similar products, use cases, host integration, UI |
-| `docs/` (rest) | Vendor documentation for the StopWatch (`uv run scripts/fetch_docs.py`) |
-| `protocol/` | Normative CDDL schema plus shared test vectors |
-| `daemon/` | Rust workspace: `agentlinkd`, `agentlink-hook`, `agentlink` CLI |
-| `firmware/` | ESP-IDF project: portable `core` + `hal` contract + `boards/<name>` |
-| `simulator/` | The same firmware core on SDL2, linked to the daemon over WebSocket |
-| `bench/` | Task scripts the bench plays on the real watch as a finger (`agentlink bench`, `docs/design/BENCH.md`) |
+| `docs/` (rest) | `research/` (similar products, use cases, host integration) and `guide/build-a-device.md` (how to build your own device for agentlink) |
+| `protocol/` | Normative CDDL schema plus shared test vectors; `conformance/` checks a device against it |
+| `examples/` | Starting points for your own device: `device-ws/`, a reference device over WebSocket, and `device-template/`, a Rust device module ([build a device](docs/guide/build-a-device.md)) |
+| `daemon/` | Rust workspace: `agentlinkd` (core with no device module), `agentlink-hook`, `agentlink` CLI, `agentlink-core` |
 | `issues/` | The shared work log: one Markdown file per issue (`scripts/issue`, `issues/README.md`) |
-| `scripts/` | `check` (every check, `docs/conventions/`), `issue`, `atlas`, `fetch_docs.py` |
-| `tools/` | Host helpers: `board/` (the design board), `linux/` (a Bluetooth driver fix for one Linux laptop chipset) |
-| `design/` | Design board sources (`design/board/`); the Mote's look profile and generator (`design/mote/`) |
+| `scripts/` | `check` (every check, `docs/conventions/`), `issue` |
+| `tools/` | Host helpers: `lint/` (the JS lint tools), `linux/` (a Bluetooth driver fix for one Linux laptop chipset) |
 
 ## Principles
 
@@ -50,30 +47,14 @@ scripts/atlas --open        # serves index.html at http://localhost:8700/
 4. **Glyphs over words.** We should use the least amount of text possible and represent
    information via an image or glyph whenever possible. A new screen starts as glyphs,
    colours and shapes. Text is added only when a glyph can't carry the meaning
-   ([UI-V3](docs/design/UI-V3.md) §1, principle 7).
+   ([UI-V3](https://github.com/mrg327/m5-stopwatch-agentlink/blob/main/docs/design/UI-V3.md) §1, principle 7).
 
 ## Setup (user)
 
-Run the daemon (`cargo run -p agentlinkd` in `daemon/`; see `daemon/README.md`). It serves USB, BLE and a WebSocket simulator link at once. On macOS, `daemon/tools/launchd.sh install` runs it as a launchd agent that starts at login (see `daemon/README.md`).
+Run the daemon (`cargo run -p agentlinkd` in `daemon/`; see `daemon/README.md`). Core's `agentlinkd` serves devices over WebSocket; a device with its own transport ships its own `agentlinkd`, core plus its module: the StopWatch's serves USB and BLE too ([install it](https://github.com/mrg327/m5-stopwatch-agentlink#readme)). On macOS, `daemon/tools/launchd.sh install` runs it as a launchd agent that starts at login (see `daemon/README.md`).
 
-**Desk or wrist.** The StopWatch ships without a strap (52 × 52 × 15.5 mm, 39 g). Two ways to use it:
-
-- **Desk:** plug it into the PC with a USB-C data cable and stand it on its magnetic back (a steel plate
-  or a monitor bezel). USB is the preferred link, so it needs no Bluetooth and the battery stays full.
-  On USB the display stays on for 10 minutes without input (60 s on battery), then goes off so the
-  AMOLED does not burn in; a button, a tap or any request wakes it.
-- **Wrist or lanyard:** on battery over Bluetooth, with your own band through the strap
-  holes. Battery life depends on the power work in issues 20261123-d569 and 20261117-0d15.
-
-**Pairing over Bluetooth.** With the daemon running, run `agentlink pair` (add `--name AgentLink-XXXX` when
-several watches are near). The watch shows a six-digit passkey; on Linux type it into the terminal, on macOS
-and Windows into the prompt your computer shows. `agentlink pair` then bonds the watch, trusts it and waits
-until the daemon links it; after that the two reconnect on their own. By hand instead: on Linux, run
-`bluetoothctl`, then `agent KeyboardOnly`, `default-agent`, `pair ADDRESS` (type the digits), `trust ADDRESS`;
-on Windows, Settings › Bluetooth & devices › Add device; on macOS, type the digits into the "Bluetooth
-Pairing Request" dialog that shows when the daemon connects. The daemon serves only watches it trusts: one on
-USB, the first over Bluetooth, or one `agentlink pair` added; add another with `agentlink devices trust UID`,
-and `agentlink devices forget UID` drops it and its bond (`daemon/README.md`).
+**The StopWatch:** how to wear it, pair it over Bluetooth and update its firmware is in
+[its README](https://github.com/mrg327/m5-stopwatch-agentlink#readme).
 
 **macOS permissions**
 
@@ -115,12 +96,12 @@ remove a rule with `/permissions` in Claude Code.
 
 | Variable | Effect |
 |---|---|
-| `AGENTLINK_USB=0` / `AGENTLINK_BLE=0` | Disable that transport (`0`, `false` or `off`) |
+| `AGENTLINK_USB=0` / `AGENTLINK_BLE=0` | The StopWatch's daemon: disable that transport (`0`, `false` or `off`) |
 | `AGENTLINK_HOME` | State directory (default `~/.agentlink`: hook socket, trace, audit log) |
 | `AGENTLINK_WS_ADDR` | WebSocket listen address (default `127.0.0.1:7878`) |
-| `AGENTLINK_USB_PORT` | Serial port to use instead of auto-discovery (VID 0x303A, PID 0x1001) |
-| `AGENTLINK_BLE_NAME` | Connect only to the device advertising this name (`AgentLink-XXXX`) |
-| `AGENTLINK_BLE_WRITE_LEN` | BLE write size in bytes (default 20) |
+| `AGENTLINK_USB_PORT` | The StopWatch's daemon: serial port to use instead of auto-discovery (VID 0x303A, PID 0x1001) |
+| `AGENTLINK_BLE_NAME` | The StopWatch's daemon: connect only to the device advertising this name (`AgentLink-XXXX`) |
+| `AGENTLINK_BLE_WRITE_LEN` | The StopWatch's daemon: BLE write size in bytes (default 20) |
 | `AGENTLINK_PIPE` | Windows only: hook named-pipe name override |
 | `AGENTLINK_REMOTE` | Hook on a remote machine: `tcp:127.0.0.1:<port>`, the loopback end of an SSH tunnel to the daemon (REMOTE.md) |
 | `AGENTLINK_SSH` | ssh binary used by `agentlink ssh` (default `ssh` on PATH) |

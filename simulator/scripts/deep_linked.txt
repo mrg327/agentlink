@@ -1,3 +1,0 @@
-# A linked device never goes DEEP, even on battery (run with --battery --idle-off 1 --deep-after 1).
-connect
-wait 3500

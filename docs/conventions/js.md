@@ -7,6 +7,9 @@ last_reviewed: 2026-11-22
 
 # JavaScript
 
+Paths here under the StopWatch's `firmware/`, `simulator/`, `atlas/`, `bench/`, `design/` and
+`tools/board/` are in its own repository, [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink).
+
 JavaScript here is the Atlas (a browser app with Node tests), the design board's Node server, the
 font generator, and the pi extension (TypeScript). The Google JS guide is
 [no longer updated](https://google.github.io/styleguide/jsguide.html) and Airbnb's config has no
@@ -118,9 +121,9 @@ The config file is the one place a default export is allowed outside pi: ESLint 
 TypeScript files are left to `tsc` and Prettier; linting them would need `typescript-eslint`, which
 we add only if more TypeScript arrives.
 
-### `tsconfig.json` (repository root) and `daemon/integrations/pi/tsconfig.json`
+### `tsconfig.json` (a device's root) and `daemon/integrations/pi/tsconfig.json`
 
-The root [`tsconfig.json`](../../tsconfig.json) is `allowJs`, `checkJs`, `strict`, `noEmit`,
+The StopWatch's root `tsconfig.json`, in its repository, is `allowJs`, `checkJs`, `strict`, `noEmit`,
 `module`/`moduleResolution` `nodenext`, `lib` es2023 + DOM, `types: ["node"]` (from
 `tools/lint/node_modules/@types` through `typeRoots`), `skipLibCheck`, over `atlas/js`, `atlas/test`,
 `atlas/tools`, `tools/board` and `firmware/tools/fonts/*.mjs`.

@@ -2,19 +2,18 @@
 # scripts/check: the one entry point for the repository's checks.
 #
 # Humans, git hooks, agents and CI all run this same script, so "it passed for me" means the same
-# thing everywhere. The workflows in .github/workflows/ call `scripts/check AREA` (firmware
-# excepted: its ESP-IDF action runs the same two commands as the firmware area here), and the
-# "Checks to run before closing" table in issues/README.md names the same areas.
+# thing everywhere. The workflows in .github/workflows/ call `scripts/check AREA`, and the
+# "Checks to run before closing" table in issues/README.md names the same areas. Core has no
+# device: a device's firmware, simulator and Atlas are checked in its own repository.
 #
 # Usage: scripts/check [AREA...] [--changed] [--list] [--fail-fast]
-#   AREA         one or more of: format structure commits docs lint protocol atlas daemon sim
-#                firmware (default: all)
+#   AREA         one or more of: format structure commits docs lint protocol daemon (default: all)
 #   --changed    pick areas from files changed against main (commits, staged, unstaged, untracked)
 #   --list       print each area and the commands it runs, then exit
 #   --fail-fast  stop after the first failing area (default: run every area, then report)
 #   --keep-going accepted for clarity; it is the default
 #
-# A missing tool (cargo, uv, node, cmake, ninja, idf.py) makes its step SKIP, not FAIL. A step that
+# A missing tool (cargo, uv, node, npm) makes its step SKIP, not FAIL. A step that
 # exits 77 is also a SKIP (scripts/check.d/*.sh use it). Skipped is not passed: the summary says
 # so, and CI must have every tool installed.
 # Exit status: 0 when nothing failed, 1 when any step failed, 2 on a usage error. In CI (CI set,
@@ -27,9 +26,9 @@ set -euo pipefail
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 cd "$ROOT"
 
-ALL_AREAS="format structure commits lint sim daemon protocol atlas firmware docs"
+ALL_AREAS="format structure commits lint daemon protocol docs"
 # Fast areas first, so a quick failure shows up before the long builds.
-RUN_ORDER="format structure commits docs lint protocol atlas daemon sim firmware"
+RUN_ORDER="format structure commits docs lint protocol daemon"
 
 # area_steps AREA: one step per line, fields separated by '|':
 #   mode|dir|tools|command
@@ -43,41 +42,28 @@ area_steps() {
         # Every language, Rust included, so the daemon area does not run cargo fmt itself.
         echo "step|.||scripts/check.d/format.sh"
         ;;
-    sim)
-        echo "step|.|cmake ninja|cmake -S simulator -B build/sim -G Ninja"
-        echo "then|.|cmake ninja|cmake --build build/sim"
-        echo "then|.|ctest|ctest --test-dir build/sim -j 16 --output-on-failure"
-        ;;
     daemon)
         # clippy with the workspace lint table, all three OS targets, against its baseline
         echo "step|.|cargo|python3 scripts/check.d/lint_rust.py"
+        # The workspace, with the device template (examples/device-template) as a member
         echo "step|daemon|cargo|cargo test --workspace"
+        # The reference device (examples/device-ws) and the conformance runner against agentlinkd
+        echo "step|.|cargo uv python3|python3 daemon/tools/device_ws_e2e.py"
         echo "step|.|node|node --test daemon/integrations/pi/*.test.ts"
         ;;
     protocol)
+        echo "step|.|python3|python3 protocol/tools/gen_names.py --check"
         echo "step|.|uv|uv run protocol/tools/validate_vectors.py"
         echo "then|.|uv|uv run protocol/tools/gen_vectors.py"
         echo "then|.|git|git diff --exit-code protocol/vectors"
-        echo "step|.|uv|firmware/components/agentlink_proto/regen.sh --check"
-        ;;
-    atlas)
-        echo "step|.|python3|python3 atlas/tools/extract.py --check"
-        echo "step|.|node|node --test atlas/test/*.test.mjs"
-        ;;
-    firmware)
-        echo "step|.|idf.py python3|idf.py -C firmware build"
-        echo "then|.|python3|python3 firmware/tools/check_dram.py"
         ;;
     lint)
         # Linters with baselines that only shrink (docs/conventions/README.md).
         echo "step|.|uv|python3 scripts/check.d/lint_py.py"
         echo "step|.|npm|python3 scripts/check.d/lint_js.py"
-        echo "step|.|uv cmake ninja nm|python3 scripts/check.d/lint_c.py"
         ;;
     structure)
         echo "step|.|python3|python3 scripts/check.d/structure.py"
-        # Generated files whose source is not one area's: the Mote look (design/mote/README.md)
-        echo "step|.|python3|python3 design/mote/gen.py --check"
         ;;
     commits)
         echo "step|.|python3 git|python3 scripts/check.d/commit_msg.py"
@@ -95,19 +81,12 @@ area_steps() {
 areas_for_path() {
     case "$1" in
     .github/workflows/checks.yml | scripts/check) echo "format structure commits docs" ;;
-    .github/workflows/simulator.yml) echo "sim" ;;
     .github/workflows/daemon.yml) echo "daemon" ;;
     .github/workflows/protocol.yml) echo "protocol" ;;
-    .github/workflows/atlas.yml) echo "atlas" ;;
-    .github/workflows/firmware.yml) echo "firmware" ;;
     esac
     case "$1" in
-    firmware/*) echo "sim firmware atlas" ;;
-    simulator/*) echo "sim" ;;
-    daemon/crates/agentlinkd/src/*) echo "daemon atlas" ;;
-    daemon/*) echo "daemon" ;;
-    protocol/*) echo "protocol daemon sim firmware atlas" ;;
-    atlas/* | index.html) echo "atlas" ;;
+    daemon/* | examples/*) echo "daemon" ;;
+    protocol/*) echo "protocol daemon" ;;
     esac
     case "$1" in
     docs/* | *.md | _typos.toml | .markdownlint-cli2.jsonc) echo "docs" ;;
@@ -120,8 +99,8 @@ areas_for_path() {
     case "$1" in
     *.c | *.h | *.cpp | *.hpp | *.py | *.js | *.mjs | *.ts | *.rs) echo "format lint" ;;
     ruff.toml | scripts/check.d/lint_*.py | scripts/check.d/baselines/lint_*) echo "lint" ;;
-    .clang-tidy | eslint.config.mjs | tsconfig.json | */tsconfig.json | tools/lint/*) echo "lint" ;;
-    .clang-format | .clang-format-ignore | ruff.toml | rustfmt.toml) echo "format" ;;
+    eslint.config.mjs | */tsconfig.json | tools/lint/*) echo "lint" ;;
+    .clang-format | ruff.toml | rustfmt.toml) echo "format" ;;
     .prettierrc.json | .prettierignore | scripts/check.d/format.sh) echo "format" ;;
     esac
 }
@@ -144,23 +123,12 @@ need_ok() {
         echo "${1#./} does not exist yet"
         return 1
         ;;
-    idf.py)
-        command -v idf.py >/dev/null 2>&1 && return 0
-        if [ -n "${IDF_PATH:-}" ]; then
-            echo "idf.py not on PATH; run '. \"\$IDF_PATH/export.sh\"' in this shell first"
-        else
-            echo "idf.py not on PATH; install ESP-IDF v5.5 and run its export.sh in this shell first"
-        fi
-        return 1
-        ;;
     esac
     command -v "$1" >/dev/null 2>&1 && return 0
     case "$1" in
     cargo) echo "cargo not found; install Rust with rustup (stable, with rustfmt and clippy)" ;;
     uv) echo "uv not found; install it from https://docs.astral.sh/uv/" ;;
     node) echo "node not found; install Node.js 22.18 or newer (runs .ts without flags)" ;;
-    cmake | ctest) echo "$1 not found; install CMake (and SDL2 headers for the simulator)" ;;
-    ninja) echo "ninja not found; install ninja-build" ;;
     *) echo "$1 not found" ;;
     esac
     return 1
@@ -183,11 +151,9 @@ list_areas() {
     echo "(scripts/check.d/format.sh --fix writes); it covers Rust, so the daemon area leaves"
     echo "cargo fmt out."
     echo
-    echo "--changed maps paths to areas: firmware/ -> sim firmware atlas; simulator/ -> sim;"
-    echo "daemon/ -> daemon (agentlinkd/src also atlas); protocol/ -> protocol daemon sim firmware"
-    echo "atlas; atlas/ and index.html -> atlas; docs/ and *.md -> docs; any C, C++, Python,"
-    echo "JS/TS or Rust file or formatter config -> format; a workflow -> its area (checks.yml ->"
-    echo "format docs)."
+    echo "--changed maps paths to areas: daemon/ and examples/ -> daemon; protocol/ -> protocol"
+    echo "daemon; docs/ and *.md -> docs; any C, C++, Python, JS/TS or Rust file or formatter"
+    echo "config -> format; a workflow -> its area (checks.yml -> format docs)."
 }
 
 changed_files() {

@@ -1,9 +1,0 @@
-{
-  "mcpServers": {
-    "board": {
-      "command": "node",
-      "args": ["tools/board/board.mjs"],
-      "env": { "BOARD_TAILSCALE": "1" }
-    }
-  }
-}

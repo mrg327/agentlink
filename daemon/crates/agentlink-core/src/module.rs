@@ -1,0 +1,205 @@
+//! The seam between the agentlink daemon (core) and a device module (docs/design/SPLIT.md §3.2).
+//!
+//! Core's protocol host speaks to every link: handshake, privacy and version filtering, deltas and
+//! the closed command set. A device module adds what one device needs through [`DeviceModule`]: its
+//! transports, who is admitted, messages of its own, an edit of everything sent, control requests
+//! and status. A module never writes to a link itself; it hands messages to the host ([`ToLink`]),
+//! so filtering and tracing apply to all of them.
+//!
+//! ```
+//! use agentlink_core::{Admit, DeviceModule, LinkInfo};
+//! use agentlink_proto::Hello;
+//!
+//! /// Serves only links on its own transport.
+//! struct Picky;
+//! impl DeviceModule for Picky {
+//!     fn name(&self) -> &'static str {
+//!         "picky"
+//!     }
+//!     fn admit(&self, link: &LinkInfo, _hello: &Hello) -> Admit {
+//!         if link.transport == "picky" { Admit::Serve } else { Admit::Refuse }
+//!     }
+//! }
+//! let module: Box<dyn DeviceModule> = Box::new(Picky);
+//! assert_eq!(module.name(), "picky");
+//! assert!(module.transports().is_empty(), "no transports of its own: WebSocket only");
+//! ```
+
+use crate::transport::Transport;
+use agentlink_proto::{Feature, Hello, Message};
+use serde_json::{Map, Value};
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::time::Duration;
+use tokio::sync::mpsc::UnboundedSender;
+
+/// The protocol minor from which a device's optional groups follow its feature flags.
+///
+/// From it (`caps.feats`, PROTOCOL.md §1): a device at this minor or later that does not claim a group gets
+/// nothing of it. An older device is taken to have every group its minor knows, as before.
+pub const CAPS_MINOR: u64 = 26;
+
+/// Whether the device that sent `hello` claims the optional group `f` (see [`CAPS_MINOR`]). The
+/// group's own minor is checked apart.
+pub(crate) fn claims(hello: &Hello, f: Feature) -> bool {
+    hello.proto.1 < CAPS_MINOR || hello.caps.feats.contains(&f)
+}
+
+/// A link as the host knows it before the device is admitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkInfo {
+    /// The transport's name: `usb`, `ble`, `ws`, …
+    pub transport: &'static str,
+    /// The peer, for logs and status.
+    pub peer: String,
+}
+
+/// An admitted, handshaken device on a link.
+#[derive(Debug, Clone, Copy)]
+pub struct Device<'a> {
+    /// The host's id for the link, unique while the daemon runs.
+    pub id: u64,
+    /// The link it came in on.
+    pub link: &'a LinkInfo,
+    /// Its last hello.
+    pub hello: &'a Hello,
+    /// A module holds the link ([`ToLink::Hold`]): commands go to the module, not to core.
+    pub held: bool,
+}
+
+impl Device<'_> {
+    /// Whether the device claims the optional group `f`: from [`CAPS_MINOR`] by its feature flags;
+    /// an older device is taken to have every group (its minor still gates each one).
+    pub fn claims(&self, f: Feature) -> bool {
+        claims(self.hello, f)
+    }
+}
+
+/// What happens before a link's hello, for a module that watches silent links.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreHello {
+    /// [`DeviceModule::hello_timeout`] passed with no hello; the host keeps waiting.
+    Late,
+    /// The hello arrived.
+    Hello,
+    /// The link ended, or failed, before its hello.
+    Ended,
+}
+
+/// Whether the host serves a device that sent its hello.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admit {
+    /// Welcome, snapshot and everything after.
+    Serve,
+    /// Nothing: the host keeps the link open and silent, lists it as not trusted, and asks
+    /// [`DeviceModule::readmit`] every few seconds.
+    Refuse,
+}
+
+/// From a module to one link's host task.
+#[derive(Debug)]
+pub enum ToLink {
+    /// Send a message (filtered and traced like any other).
+    Send(Box<Message>),
+    /// Hold the link (true): registry updates are dropped and commands go to the module. Giving it
+    /// back (false) sends the device a full replacement.
+    Hold(bool),
+}
+
+/// A link task's inbox for a module.
+pub type LinkTx = UnboundedSender<ToLink>;
+
+/// A control request that runs while the client's connection stays open.
+pub type Stream = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// A module's answer to a control request from the CLI (`{"ctl": name, …}`).
+pub enum Ctl {
+    /// One line.
+    Reply(Value),
+    /// A run that writes one line per value it sends; the client closing its end drops the receiver,
+    /// which the run takes as a cancel.
+    Stream(Box<dyn FnOnce(UnboundedSender<Value>) -> Stream + Send>),
+}
+
+impl std::fmt::Debug for Ctl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Ctl::Reply(v) => f.debug_tuple("Reply").field(v).finish(),
+            Ctl::Stream(_) => f.write_str("Stream"),
+        }
+    }
+}
+
+/// What core gives a module: where its files go, the trace, and how many requests wait.
+pub trait Host: Send + Sync {
+    /// The daemon's home (`~/.agentlink`, or `AGENTLINK_HOME`).
+    fn home(&self) -> PathBuf;
+    /// One line in the audit log (and the trace).
+    fn audit(&self, kind: &str, sid: Option<u64>, rid: Option<u64>, msg: Value);
+    /// One internal event in the trace, from `src` (a transport's name).
+    fn note(&self, src: &str, kind: &str, msg: Value);
+    /// Requests waiting for an answer from a device.
+    fn pending(&self) -> usize;
+}
+
+/// One device's part of the daemon, registered at start-up. Every hook has a default that does
+/// nothing, so a module implements only what its device needs.
+pub trait DeviceModule: Send + Sync {
+    /// A short name for logs.
+    fn name(&self) -> &'static str;
+
+    /// The transports the host accepts links on, beside core's WebSocket.
+    fn transports(&self) -> Vec<Box<dyn Transport>> {
+        Vec::new()
+    }
+
+    /// How long a link may stay silent before [`PreHello::Late`], or `None` to not watch it.
+    fn hello_timeout(&self, _link: &LinkInfo) -> Option<Duration> {
+        None
+    }
+
+    /// Before the hello: it arrived, is late, or never came.
+    fn pre_hello(&self, _link: &LinkInfo, _ev: PreHello) {}
+
+    /// Whether to serve the device that sent `hello`, asked before any session data reaches the
+    /// link, and again on each new hello on a live link.
+    fn admit(&self, _link: &LinkInfo, _hello: &Hello) -> Admit {
+        Admit::Serve
+    }
+
+    /// Whether a device this module refused may be served now; asked every few seconds while the
+    /// link stays open. By default a refused device stays refused.
+    fn readmit(&self, _link: &LinkInfo, _hello: &Hello) -> bool {
+        false
+    }
+
+    /// After each handshake (welcome and snapshot sent).
+    fn on_hello(&self, _dev: &Device<'_>) {}
+
+    /// Once a link is served: the inbox a module sends its messages to.
+    fn on_link(&self, _id: u64, _tx: LinkTx) {}
+
+    /// A message from the device. Return it to let core handle it, or `None` when the module took
+    /// it. While the link is held, every command comes here first and core only acknowledges it.
+    fn on_message(&self, _dev: &Device<'_>, msg: Message) -> Option<Message> {
+        Some(msg)
+    }
+
+    /// The link is gone.
+    fn link_down(&self, _id: u64) {}
+
+    /// Every message on its way to any device, after core's own filtering: what the device can show.
+    fn outbound(&self, _msg: &mut Message) {}
+
+    /// A control request named `name` (`req` is the whole line), or `None` when it is not this
+    /// module's.
+    fn ctl(&self, _name: &str, _req: &Value) -> Option<Ctl> {
+        None
+    }
+
+    /// Keys for `agentlink status`, after `devices`.
+    fn status(&self) -> Map<String, Value> {
+        Map::new()
+    }
+}

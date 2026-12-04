@@ -12,7 +12,7 @@ summary: What the turn did, at a glance (protocol 0.14)
 > device or against a live Claude Code session.
 >
 > On glass the summary is a row of marks since Sigil (issue 20261114-8c3d): see
-> [glyphs/WATCH-GAUGES-DONE.md](glyphs/WATCH-GAUGES-DONE.md) §3. The data, what gives way and the report's words
+> [glyphs/WATCH-GAUGES-DONE.md](https://github.com/mrg327/m5-stopwatch-agentlink/blob/main/docs/design/glyphs/WATCH-GAUGES-DONE.md) §3. The data, what gives way and the report's words
 > below are unchanged; where §4 describes a line of words, read that section instead.
 
 A finished agent card said little more than that it finished. It now says what the turn did: how many files it
@@ -30,7 +30,7 @@ tallied).
 
 ## 1. Data sources, and what each figure means and misses
 
-All of it is tallied by the daemon (`agentlinkd/src/turn.rs`) from the hook payloads of the session
+All of it is tallied by the daemon (`agentlink-core/src/turn.rs`) from the hook payloads of the session
 ([hooks](https://code.claude.com/docs/en/hooks), checked 2026-11-12). The status line's cumulative
 `cost.total_lines_added` / `total_lines_removed` are **not** used (see "Why not the status line"). The tally
 starts at `UserPromptSubmit` and the summary is taken at `Stop` (or `StopFailure`, or a `Notification` that

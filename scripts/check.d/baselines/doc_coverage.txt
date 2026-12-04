@@ -1,80 +1,5 @@
 # Undocumented items held by scripts/check.d/doc_coverage.py: may only shrink.
 # One per line: lang path [kind] symbol. Regenerate with --update-baseline.
-c firmware/boards/stopwatch/sw_power/include/sw_power.h undocumented sw_ioe_ok
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_audio_play
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_battery_mv
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_battery_read
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_board_info
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_link_start
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_motion_set_callback
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_ota_error
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_pref_set
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_retained_set
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_retained_words
-c firmware/components/agentlink_hal/include/hal.h undocumented hal_rtc_set_unix
-c firmware/components/core/include/core.h undocumented core_ui_has_label
-js atlas/js/bus.js createBus
-js atlas/js/flow/chapter.js mount
-js atlas/js/flow/chapter.js onEnter
-js atlas/js/flow/chapter.js onLeave
-js atlas/js/flow/diagram.js createDiagram
-js atlas/js/flow/inspector.js createInspector
-js atlas/js/gestures/actions.js rowColor
-js atlas/js/gestures/chapter.js mount
-js atlas/js/gestures/chapter.js onEnter
-js atlas/js/gestures/chapter.js onLeave
-js atlas/js/gestures/dom.js bodySlot
-js atlas/js/gestures/dom.js clamp
-js atlas/js/gestures/dom.js cssVar
-js atlas/js/gestures/dom.js fitCanvas
-js atlas/js/gestures/dom.js h
-js atlas/js/gestures/dom.js hexA
-js atlas/js/gestures/dom.js svg
-js atlas/js/gestures/haptics.js createSeismograph
-js atlas/js/gestures/lab.js createLab
-js atlas/js/gestures/matrix.js createMatrix
-js atlas/js/proto/blefrag.js Reassembler
-js atlas/js/proto/blefrag.js parseHeader
-js atlas/js/proto/cbor.js decodeAt
-js atlas/js/proto/cbor.js encode
-js atlas/js/proto/cobs.js cobsEncode
-js atlas/js/proto/crc16.js crc16
-js atlas/js/proto/messages.js attention
-js atlas/js/proto/messages.js clear
-js atlas/js/proto/messages.js cmd
-js atlas/js/proto/messages.js gone
-js atlas/js/proto/messages.js hello
-js atlas/js/proto/messages.js ping
-js atlas/js/proto/messages.js pong
-js atlas/js/proto/messages.js result
-js atlas/js/proto/messages.js sessionUpd
-js atlas/js/proto/messages.js snapshot
-js atlas/js/proto/messages.js welcome
-js atlas/js/proto/mock-daemon.js createMockDaemon
-js atlas/js/replay/chapter.js mount
-js atlas/js/replay/chapter.js onLeave
-js atlas/js/replay/trace.js basename
-js atlas/js/replay/trace.js buildTimeline
-js atlas/js/replay/trace.js parseTrace
-js atlas/js/replay/trace.js stateAt
-js atlas/js/sound/chapter.js mount
-js atlas/js/sound/chapter.js onLeave
-js atlas/js/sound/synth.js durationMs
-js atlas/js/sound/synth.js hold
-js atlas/js/sound/synth.js midiHz
-js atlas/js/sound/synth.js render
-js atlas/js/sound/synth.js repeat
-js atlas/js/stage/art.js deviceHTML
-js atlas/js/stage/art.js faceSVG
-js atlas/js/stage/art.js glassSVG
-js atlas/js/stage/art.js slabsHTML
-js atlas/js/stage/art.js usbHTML
-js atlas/js/stage/chapters/glance.js mount
-js atlas/js/stage/chapters/glance.js onLeave
-js atlas/js/stage/fx.js createFx
-js atlas/js/stage/stage.js createStage
-js atlas/js/stage/stub-watch.js createStubWatch
-js atlas/js/watch-runtime.js createWatch
 js daemon/integrations/pi/agentlink.ts createSender
 js daemon/integrations/pi/agentlink.ts default
 js daemon/integrations/pi/agentlink.ts endLine
@@ -82,29 +7,9 @@ js daemon/integrations/pi/agentlink.ts failureText
 js daemon/integrations/pi/agentlink.ts lastAssistant
 js daemon/integrations/pi/agentlink.ts resultText
 js daemon/integrations/pi/agentlink.ts stopLine
-js tools/board/render.mjs uiSha
-py atlas/tools/extract.py Drift
-py atlas/tools/extract.py build
-py atlas/tools/extract.py css
-py atlas/tools/extract.py extract_ble
-py atlas/tools/extract.py extract_display
-py atlas/tools/extract.py extract_gesture
-py atlas/tools/extract.py extract_gesture_map
-py atlas/tools/extract.py extract_haptics
-py atlas/tools/extract.py extract_link
-py atlas/tools/extract.py extract_messages
-py atlas/tools/extract.py extract_palette
-py atlas/tools/extract.py extract_ring
-py atlas/tools/extract.py extract_sounds
-py atlas/tools/extract.py extract_states
-py atlas/tools/extract.py extract_usb
-py atlas/tools/extract.py find_all
-py atlas/tools/extract.py line_of
-py atlas/tools/extract.py main
-py atlas/tools/extract.py text
+py daemon/crates/agentlink-core/src/focus/kitty_wheel.py handle_result
+py daemon/crates/agentlink-core/src/focus/kitty_wheel.py main
 py daemon/crates/agentlink-keys/data/build_lexicon.py add
-py daemon/crates/agentlinkd/src/focus/kitty_wheel.py handle_result
-py daemon/crates/agentlinkd/src/focus/kitty_wheel.py main
 py daemon/tools/answer_window_e2e.py <module>
 py daemon/tools/answer_window_e2e.py Dev
 py daemon/tools/answer_window_e2e.py Dev.cmd
@@ -143,29 +48,6 @@ py daemon/tools/last_message_e2e.py check
 py daemon/tools/last_message_e2e.py clear_of
 py daemon/tools/last_message_e2e.py main
 py daemon/tools/last_message_e2e.py upd_with
-py daemon/tools/ota_e2e.py <module>
-py daemon/tools/ota_e2e.py Watch.ack
-py daemon/tools/ota_e2e.py check
-py daemon/tools/ota_e2e.py cli
-py daemon/tools/ota_e2e.py connect
-py daemon/tools/ota_e2e.py finish
-py daemon/tools/ota_e2e.py hello
-py daemon/tools/ota_e2e.py main
-py daemon/tools/ota_e2e.py make_image
-py daemon/tools/power_e2e.py <module>
-py daemon/tools/power_e2e.py Ws
-py daemon/tools/power_e2e.py Ws.close
-py daemon/tools/power_e2e.py Ws.drain
-py daemon/tools/power_e2e.py Ws.recv
-py daemon/tools/power_e2e.py Ws.send
-py daemon/tools/power_e2e.py cbor_dec
-py daemon/tools/power_e2e.py cbor_enc
-py daemon/tools/power_e2e.py check
-py daemon/tools/power_e2e.py connect
-py daemon/tools/power_e2e.py hello
-py daemon/tools/power_e2e.py mv_of
-py daemon/tools/power_e2e.py power
-py daemon/tools/power_e2e.py run
 py daemon/tools/presence_e2e.py <module>
 py daemon/tools/presence_e2e.py Dev
 py daemon/tools/presence_e2e.py Dev.cmd
@@ -209,31 +91,6 @@ py daemon/tools/summary_e2e.py done_delta
 py daemon/tools/summary_e2e.py edit
 py daemon/tools/summary_e2e.py hook
 py daemon/tools/summary_e2e.py main
-py docs/design/glyphs/mock.py <module>
-py docs/design/glyphs/mock.py Scr
-py docs/design/glyphs/mock.py Scr.arc
-py docs/design/glyphs/mock.py Scr.disc
-py docs/design/glyphs/mock.py Scr.glyph
-py docs/design/glyphs/mock.py Scr.keys
-py docs/design/glyphs/mock.py Scr.minutes
-py docs/design/glyphs/mock.py Scr.out
-py docs/design/glyphs/mock.py Scr.pill
-py docs/design/glyphs/mock.py Scr.ring
-py docs/design/glyphs/mock.py Scr.text
-py docs/design/glyphs/mock.py a_ask
-py docs/design/glyphs/mock.py a_home
-py docs/design/glyphs/mock.py a_menu
-py docs/design/glyphs/mock.py b_ask
-py docs/design/glyphs/mock.py b_home
-py docs/design/glyphs/mock.py b_menu
-py docs/design/glyphs/mock.py c_ask
-py docs/design/glyphs/mock.py c_home
-py docs/design/glyphs/mock.py c_menu
-py docs/design/glyphs/mock.py dim
-py docs/design/glyphs/mock.py fig
-py docs/design/glyphs/mock.py ph
-py docs/design/glyphs/mock.py summary
-py protocol/fixtures/ota/gen.py blob
 py protocol/tools/gen_vectors.py env
 py protocol/tools/gen_vectors.py main
 py protocol/tools/validate_vectors.py main
@@ -242,26 +99,12 @@ py scripts/check.d/links.py main
 py scripts/check.d/structure.py Finding
 py scripts/check.d/structure.py Finding.baseline_key
 py scripts/check.d/structure.py check_attributes
-py scripts/check.d/structure.py check_core_srcs
 py scripts/check.d/structure.py check_crates
-py scripts/check.d/structure.py check_hal
-py scripts/check.d/structure.py check_includes
 py scripts/check.d/structure.py check_maps
-py scripts/check.d/structure.py check_tier
-py scripts/check.d/structure.py family
 py scripts/check.d/structure.py git
-py scripts/check.d/structure.py hal_decls
 py scripts/check.d/structure.py main
 py scripts/check.d/structure.py read
-py scripts/check.d/structure.py tier_of
 py scripts/check.d/structure.py top_dirs
-py scripts/check.d/structure.py unit_of
-py scripts/fetch_docs.py fetch_page
-py scripts/fetch_docs.py get
-py scripts/fetch_docs.py main
-py scripts/fetch_docs.py write_bytes
-py scripts/fetch_docs.py write_text
-rust daemon/crates/agentlink-delta/src/lib.rs LOOKAHEAD_SZ2
 rust daemon/crates/agentlink-keys/src/decode.rs Candidate.score
 rust daemon/crates/agentlink-keys/src/decode.rs Candidate.word
 rust daemon/crates/agentlink-keys/src/decode.rs Decoder::layout

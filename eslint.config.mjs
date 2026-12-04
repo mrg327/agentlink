@@ -12,13 +12,7 @@ const globals = require('globals');
 // ESLint requires a default export here (JS-7 exception).
 export default [
   {
-    ignores: [
-      'atlas/vendor/**',
-      '**/node_modules/**',
-      '**/build/**',
-      'firmware/managed_components/**',
-      'daemon/integrations/pi/**',
-    ],
+    ignores: ['**/node_modules/**', '**/build/**', 'daemon/integrations/pi/**'],
   },
   { files: ['**/*.js', '**/*.mjs'], ...js.configs.recommended },
   { files: ['**/*.js', '**/*.mjs'], ...jsdoc.configs['flat/recommended-typescript-flavor-error'] },
@@ -44,15 +38,8 @@ export default [
       'jsdoc/require-jsdoc': ['error', { publicOnly: true }],
     },
   },
-  { files: ['atlas/js/**'], languageOptions: { globals: globals.browser } },
   {
-    files: [
-      'atlas/test/**',
-      'atlas/tools/**',
-      'tools/**',
-      'firmware/tools/**',
-      'eslint.config.mjs',
-    ],
+    files: ['tools/**', 'eslint.config.mjs'],
     languageOptions: { globals: globals.node },
   },
   { files: ['eslint.config.mjs'], rules: { 'no-restricted-syntax': 'off' } },

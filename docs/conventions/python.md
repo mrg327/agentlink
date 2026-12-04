@@ -7,6 +7,9 @@ last_reviewed: 2026-11-22
 
 # Python
 
+Paths here under the StopWatch's `firmware/`, `simulator/`, `atlas/`, `bench/`, `design/` and
+`tools/board/` are in its own repository, [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink).
+
 Python here is tooling: code generators, vector validators, end-to-end tests that drive the daemon,
 build checks and mock-ups. There is no Python package and no `pyproject.toml`; every file is a
 standalone script. Base style is the [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html).
@@ -26,7 +29,7 @@ This page lists only our deltas and choices, and how each one is checked.
 | `firmware/tools/` | `check_dram.py`, `fonts/tabular.py` | `python` inside the ESP-IDF environment (CI `firmware.yml`) |
 | `simulator/tools/` | `ram_budget.py` | `python3` from ctest; exit 77 means skipped |
 | `daemon/crates/agentlink-keys/data/` | `build_lexicon.py` | `python3`, by hand, to rebuild the lexicon |
-| `daemon/crates/agentlinkd/src/focus/` | `kitty_wheel.py` | kitty's own Python (`kitten @ kitten …`); the daemon writes it out |
+| `daemon/crates/agentlink-core/src/focus/` | `kitty_wheel.py` | kitty's own Python (`kitten @ kitten …`); the daemon writes it out |
 | `docs/design/glyphs/` | `mock.py` | `python3` with Pillow, by hand |
 
 None of them uses `argparse` yet; they read `sys.argv` directly. No Ruff or mypy config exists.

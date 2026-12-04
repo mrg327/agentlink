@@ -36,7 +36,7 @@ keep awake: held (setting ac, work running, on AC power, via systemd-inhibit)
 
 ## 2. The table
 
-`presence::cell(event, here)` in `daemon/crates/agentlinkd/src/presence.rs` is the only place these are
+`presence::cell(event, here)` in `daemon/crates/agentlink-core/src/presence.rs` is the only place these are
 decided; every cell has a test. `here` is `Focused` (present and the session's terminal is the focused window),
 `AtKeyboard` (present, anything else, including "cannot tell which window") or `Away` (away, locked, unknown,
 or presence switched off).

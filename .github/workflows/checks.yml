@@ -32,7 +32,5 @@ jobs:
           components: rustfmt
       - name: Formatting, structure, commit messages and docs
         run: scripts/check format structure commits docs
-      - name: Install simulator dependencies (clang-tidy reads its compile database)
-        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev ninja-build
-      - name: C, Python and JS linters against their baselines
+      - name: Python and JS linters against their baselines
         run: scripts/check lint

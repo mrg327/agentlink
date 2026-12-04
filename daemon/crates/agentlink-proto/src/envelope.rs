@@ -53,18 +53,8 @@ macro_rules! messages {
     };
 }
 
-messages! {
-    1 Hello(Hello), 2 Welcome(Welcome), 3 Snapshot(Snapshot), 4 SessionUpd(Session),
-    5 Gone(Gone), 6 Attention(Attention), 7 Clear(Clear), 8 Cmd(Cmd), 9 Result(CmdResult),
-    10 Detail(Detail), 11 Cfg(DeviceCfg), 12 Batt(Batt), 13 Ping(Empty), 14 Pong(Empty),
-    15 Log(Log), 16 AudioStart(AudioStart), 17 Audio(Audio), 18 AudioEnd(AudioEnd),
-    19 Transcript(Transcript), 20 KbStart(KbStart), 21 KbStroke(KbStroke), 22 KbCands(KbCands), 23 Usage(Usage),
-    24 FwBegin(FwBegin), 25 FwChunk(FwChunk), 26 FwAck(FwAck), 27 Power(Power), 28 Graph(Graph),
-    64 DbgUiStateReq(Empty), 65 DbgUiState(DbgUiState),
-    66 DbgScreenshotReq(Empty), 67 DbgScreenshotChunk(DbgScreenshotChunk),
-    68 DbgInjectInput(DbgInjectInput), 69 DbgSetLogLevel(DbgSetLogLevel),
-    70 DbgTouch(DbgTouch), 71 DbgBench(DbgBench), 72 DbgFrames(DbgFrames),
-}
+// The table itself is generated from the CDDL (protocol/tools/gen_names.py, PROTO-27).
+include!("messages.rs");
 
 /// One protocol message on the wire.
 #[derive(Debug, Clone, PartialEq, Serialize)]

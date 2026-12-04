@@ -7,6 +7,9 @@ last_reviewed: 2026-11-22
 
 # Tooling experiments
 
+Paths here under the StopWatch's `firmware/`, `simulator/`, `atlas/`, `bench/`, `design/` and
+`tools/board/` are in its own repository, [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink).
+
 What we measured before choosing the C checkers, so phase 1 and phase 3 start from facts. Issue
 20261122-db53, measured 2026-11-22 on the simulator build and the ESP32-S3 firmware build. Numbers are
 for first-party hand-written C (103 files, about 23,400 lines; fonts, `third_party/`, zcbor and the

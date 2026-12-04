@@ -5,7 +5,8 @@ Usage: python3 scripts/check.d/doc_coverage.py [--update-baseline] [--list] [--l
 
 What counts as documented (a text scan, not a compiler; keys are `lang path [kind] symbol`):
   c     C-DOC-02  every function declared in a public header (firmware/components/*/include,
-                  firmware/boards/*/*/include; generated zcbor_* and agentlink_codec_* excluded)
+                  firmware/boards/*/*/include; generated zcbor_*, agentlink_codec_* and
+                  agentlink_names.h excluded)
                   has a comment directly above it or trailing on its line. Two levels: no comment
                   at all is `undocumented` and is held to the baseline; a plain /* */ or // comment
                   instead of a Doxygen /** */ block is reported as info only, until phase 4.
@@ -36,8 +37,16 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BASELINE = HERE / "baselines" / "doc_coverage.txt"
 RULES = {"c": "C-DOC-02", "rust": "RS-31", "py": "PY-21", "js": "JS-15"}
-RUST_CRATES = ("agentlink-proto", "agentlink-keys", "agentlink-delta")
-JS_ROOTS = ("atlas/js/", "atlas/tools/", "tools/", "firmware/tools/", "daemon/integrations/")
+
+
+RUST_CRATES = (
+    "daemon/crates/agentlink-proto",
+    "daemon/crates/agentlink-keys",
+)
+JS_ROOTS = (
+    "tools/",
+    "daemon/integrations/",
+)
 
 
 @dataclass
@@ -83,7 +92,7 @@ def repo_files(root: Path) -> list[str]:
 C_HEADER_RE = re.compile(
     r"^firmware/(components/[^/]+/include|boards/[^/]+/[^/]+/include)/[^/]+\.h$"
 )
-C_EXCLUDE_RE = re.compile(r"/(zcbor_|agentlink_codec_)[^/]*\.h$")
+C_EXCLUDE_RE = re.compile(r"/(zcbor_|agentlink_codec_|agentlink_names)[^/]*\.h$")
 
 
 def c_strip_strings(line: str) -> str:
@@ -339,7 +348,7 @@ def scan_rust(root: Path, files: list[str]) -> list[Item]:
     """Undocumented public items in the library crates."""
     items = []
     for crate in RUST_CRATES:
-        pre = f"daemon/crates/{crate}/src/"
+        pre = f"{crate}/src/"
         for p in files:
             if p.startswith(pre) and p.endswith(".rs"):
                 text = (root / p).read_text(encoding="utf-8", errors="replace")

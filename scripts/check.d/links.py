@@ -23,16 +23,9 @@ import subprocess
 import sys
 import urllib.parse
 
-# Vendored mirrors written by scripts/fetch_docs.py (DOC-4): not edited by hand, so not checked.
-VENDORED = (
-    "docs/StopWatch.md",
-    "docs/arduino/",
-    "docs/esp_idf/",
-    "docs/github/",
-    "docs/guide/",
-    "docs/tools/",
-    "docs/uiflow2/",
-)
+# Vendored mirrors (DOC-4): not edited by hand, so not checked. Core has none; a device's
+# repository lists its own.
+VENDORED: tuple[str, ...] = ()
 
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 CODE_SPAN_RE = re.compile(r"(`+)(?:(?!\1).)+?\1")

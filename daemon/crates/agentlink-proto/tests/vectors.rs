@@ -1,22 +1,28 @@
 //! Every shared vector must decode, re-encode byte-identically, and match its symbolic JSON.
+//! The daemon claims every extension, so it runs `vectors/base` and every `vectors/ext/<ns>`.
 
 use agentlink_proto::Envelope;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+fn collect(dir: &Path, out: &mut Vec<(String, serde_json::Value)>) {
+    for e in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            collect(&p, out);
+        } else if p.extension().is_some_and(|x| x == "json") {
+            let name = p.file_stem().unwrap().to_string_lossy().into_owned();
+            out.push((
+                name,
+                serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap(),
+            ));
+        }
+    }
+}
 
 fn vectors() -> Vec<(String, serde_json::Value)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../protocol/vectors");
-    let mut out: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .map(|p| {
-            let name = p.file_stem().unwrap().to_string_lossy().into_owned();
-            (
-                name,
-                serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap(),
-            )
-        })
-        .collect();
+    let mut out = Vec::new();
+    collect(&dir, &mut out);
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
 }
@@ -40,6 +46,26 @@ fn all_vectors_round_trip() {
             "{name}: symbolic JSON differs"
         );
     }
+}
+
+#[test]
+fn unknown_feature_flags_are_ignored_but_kept() {
+    use agentlink_proto::{Feature, Message};
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../protocol/vectors/base");
+    let v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("hello_feats_open.json")).unwrap()).unwrap();
+    let bytes = hex::decode(v["cbor_hex"].as_str().unwrap()).unwrap();
+    let Message::Hello(h) = Envelope::from_bytes(&bytes).unwrap().msg else {
+        panic!("not a hello");
+    };
+    assert!(h.caps.feats.contains(&Feature::Usage));
+    assert_eq!(h.caps.feats.len(), 13, "flag 40 is not a Feature");
+    assert_eq!(
+        h.caps.feats.wire_more().and_then(|m| m.last()),
+        Some(&40),
+        "but it is kept for re-encoding"
+    );
+    assert_eq!(h.caps.ext.unwrap()["voice"], 25);
 }
 
 #[test]

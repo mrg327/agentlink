@@ -1,8 +1,0 @@
-dependencies:
-  idf: ">=5.5"
-  m5stack/M5PM1:
-    git: https://github.com/m5stack/M5PM1.git
-    version: "1.0.6"
-  m5stack/M5IOE1:
-    git: https://github.com/m5stack/M5IOE1.git
-    version: "1.0.8"

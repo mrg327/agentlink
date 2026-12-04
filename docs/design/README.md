@@ -3,7 +3,9 @@
 One doc per feature or subsystem, written before or with the code and kept true after it ships
 ([docs.md](../conventions/docs.md) §2). A new one starts from
 [templates/design-doc.md](../conventions/templates/design-doc.md) and is named `<NAME>.md` in upper case
-with hyphens (structure.md S-NEW-07). Background research is in `docs/research/`.
+with hyphens (structure.md S-NEW-07). Background research is in `docs/research/`. A device's own
+design docs live with it: the StopWatch's firmware, screens, glyphs, motion, bench and board are in
+[m5-stopwatch-agentlink's docs/design/](https://github.com/mrg327/m5-stopwatch-agentlink/blob/main/docs/design/README.md).
 
 The index below is generated from each doc's front matter (status, owner role, issue,
 `last_reviewed`, `summary`) by `python3 scripts/check.d/doc_meta.py --write`; `scripts/check docs`
@@ -20,6 +22,7 @@ the detail (what is not yet verified on the device, for example).
 | Doc | What it covers | Status | Issue | Reviewed |
 |---|---|---|---|---|
 | [DESIGN.md](DESIGN.md) | The overall design: requirements, architecture, decisions | accepted | – | 2026-11-22 |
+| [SPLIT.md](SPLIT.md) | Core agentlink and per-device modules, split in stages that keep every check green | implemented | [70c6](../../issues/20261204-70c6-split-core-agentlink-from-per-device-modules.md) | 2026-12-04 |
 
 ### Protocol
 
@@ -31,8 +34,6 @@ the detail (what is not yet verified on the device, for example).
 
 | Doc | What it covers | Status | Issue | Reviewed |
 |---|---|---|---|---|
-| [FIRMWARE.md](FIRMWARE.md) | Firmware architecture, the HAL, boards, OTA (§9), StopWatch gotchas (§12) | accepted | – | 2026-11-22 |
-| [MOTION.md](MOTION.md) | Raise to wake, face-down silence, orientation, palm cover, tones | implemented | [fe29](../../issues/20261112-fe29-motion-sensor-raise-to-wake-face-down-silence-or.md) | 2026-11-22 |
 | [POWER.md](POWER.md) | Power report: where the battery goes | implemented | [ee04](../../issues/20261113-ee04-power-report-measure-the-watch-s-battery-drain-p.md) | 2026-11-22 |
 
 ### Daemon and host
@@ -43,7 +44,7 @@ the detail (what is not yet verified on the device, for example).
 | [GAUGES.md](GAUGES.md) | Plan usage and context on the watch (protocol 0.10) | implemented | [2777](../../issues/20261112-2777-usage-and-context-gauges-on-the-watch-plan-limit.md) | 2026-11-22 |
 | [JOBS.md](JOBS.md) | Terminal commands on the watch (protocol 0.9) | implemented | [2e5f](../../issues/20261111-2e5f-jobs-long-running-terminal-commands-on-the-watch.md) | 2026-11-22 |
 | [LAST-MESSAGE.md](LAST-MESSAGE.md) | Read what the agent said, answer what it asks (protocol 0.18) | implemented | [da11](../../issues/20261113-da11-read-the-agent-s-last-message-on-the-watch-then.md), [bcd9](../../issues/20261113-bcd9-answer-an-agent-s-multiple-choice-question-askus.md) | 2026-11-13 |
-| [MULTI-LINK.md](MULTI-LINK.md) | One watch, several machines | accepted | [101b](../../issues/20261114-101b-ble-links-to-several-machines-at-once-one-watch.md) | 2026-11-22 |
+| [MULTI-LINK.md](MULTI-LINK.md) | One watch, several machines | accepted | – | 2026-11-22 |
 | [PI.md](PI.md) | The pi coding agent extension | implemented | [f705](../../issues/20261116-f705-support-the-pi-coding-agent-sessions-steps-done.md) | 2026-11-16 |
 | [PRESENCE.md](PRESENCE.md) | Buzz when you are away, stay awake while work runs (protocol 0.12) | implemented | [fe75](../../issues/20261112-fe75-presence-aware-alerts-and-keep-awake-in-the-daem.md) | 2026-11-22 |
 | [REMOTE.md](REMOTE.md) | Remote sessions over SSH | implemented | [371b](../../issues/20261109-371b-remote-sessions-over-ssh-from-windows-machines-r.md), [e9b2](../../issues/20261109-e9b2-remote-sessions-live-test-from-windows-11-over-w.md) | 2026-11-22 |
@@ -54,24 +55,6 @@ the detail (what is not yet verified on the device, for example).
 | Doc | What it covers | Status | Issue | Reviewed |
 |---|---|---|---|---|
 | [DONE-SUMMARY.md](DONE-SUMMARY.md) | What the turn did, at a glance (protocol 0.14) | implemented | [d01e](../../issues/20261112-d01e-done-summary-on-the-finished-card-files-changed.md) | 2026-11-22 |
-| [EXPERIMENTS.md](EXPERIMENTS.md) | LABS, the Trackpad, the Personality switches, the toys' groundwork and the decision toys | implemented | [61ce](../../issues/20261113-61ce-experiments-menu-swipe-up-on-home-with-a-trackpa.md) | 2026-11-26 |
-| [GLYPHS.md](GLYPHS.md) | "Sigil": the glyph-first design system | implemented | [8c3d](../../issues/20261114-8c3d-glyph-pass-replace-words-with-glyphs-on-every-wa.md) | 2026-11-26 |
 | [GRAPH.md](GRAPH.md) | The agent graph: tool calls as glyphs on lanes (protocol 0.22) | implemented | [e3d4](../../issues/20261113-e3d4-agent-graph-git-style-graph-of-one-session-s-too.md) | 2026-11-22 |
-| [UI-PROFILE.md](UI-PROFILE.md) | Audit of the watch as it stood before v3 (2026-11-10) | accepted | [7732](../../issues/20261111-7732-ui-v3-full-visual-and-ux-overhaul-of-the-watch-b.md) | 2026-11-10 |
-| [UI-RING.md](UI-RING.md) | "Ring": select a session, act with one gesture | superseded by [UI-V2.md](UI-V2.md) | – | 2026-11-22 |
-| [UI-V2.md](UI-V2.md) | "Deck": switch context, pick from a list, answer from the watch; its interaction and safety rules stand | superseded by [UI-V3.md](UI-V3.md) | – | 2026-11-22 |
-| [UI-V3.md](UI-V3.md) | "Halo": the Apple-style overhaul; its look is replaced by GLYPHS.md, its gestures and safety rules stand | implemented | [7732](../../issues/20261111-7732-ui-v3-full-visual-and-ux-overhaul-of-the-watch-b.md) | 2026-11-26 |
-| [UX-PROFILE.md](UX-PROFILE.md) | The watch as the user meets it: speed, content, interruptions (2026-11-22) | accepted | [761f](../../issues/20261122-761f-ux-profile-every-screen-and-flow-on-the-watch-ed.md) | 2026-11-22 |
-| [glyphs/AGENT-READ.md](glyphs/AGENT-READ.md) | Sigil AGENT and READ screens as built | implemented | [8c3d](../../issues/20261114-8c3d-glyph-pass-replace-words-with-glyphs-on-every-wa.md) | 2026-11-14 |
-| [glyphs/ASK.md](glyphs/ASK.md) | Sigil ASK screen as built | implemented | [8c3d](../../issues/20261114-8c3d-glyph-pass-replace-words-with-glyphs-on-every-wa.md) | 2026-11-14 |
-| [glyphs/STATUS.md](glyphs/STATUS.md) | Sigil STATUS, LABS, TRACKPAD and the update overlay as built | implemented | [8c3d](../../issues/20261114-8c3d-glyph-pass-replace-words-with-glyphs-on-every-wa.md) | 2026-11-14 |
-| [glyphs/WATCH-GAUGES-DONE.md](glyphs/WATCH-GAUGES-DONE.md) | Sigil WATCH, the gauges and the done row as built | implemented | [8c3d](../../issues/20261114-8c3d-glyph-pass-replace-words-with-glyphs-on-every-wa.md) | 2026-11-14 |
-
-### Tools
-
-| Doc | What it covers | Status | Issue | Reviewed |
-|---|---|---|---|---|
-| [BENCH.md](BENCH.md) | Drive the real watch like a finger and measure what the user feels | implemented | [bb2e](../../issues/20261122-bb2e-bench-drive-the-real-watch-like-a-finger-and-mea.md), [59e0](../../issues/20261126-59e0-the-mote-a-light-on-the-idle-ring.md) | 2026-11-26 |
-| [BOARD.md](BOARD.md) | The design board (tools/board) | accepted | – | 2026-11-22 |
 
 <!-- index:end -->

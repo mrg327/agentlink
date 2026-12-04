@@ -9,6 +9,9 @@ summary: 'What it lets the user do, in one line (the index shows it)'
 
 # Feature name: what it lets the user do, in one line
 
+Paths here under the StopWatch's `firmware/`, `simulator/`, `atlas/`, `bench/`, `design/` and
+`tools/board/` are in its own repository, [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink).
+
 Protocol 0.NN (§n) if it changes the wire. Code: `path/to/main/file.c`, `daemon/crates/…/x.rs`.
 Copy this file to `docs/design/FEATURE-NAME.md` and delete the hints in *italics*. Rules:
 [docs.md](../docs.md).

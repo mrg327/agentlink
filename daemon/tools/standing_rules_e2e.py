@@ -43,7 +43,9 @@ for k in list(env):
         "AGENTLINK_ANSWER_WINDOW_S",
     ):
         del env[k]
-hello_vec = bytes.fromhex(json.load(open(f"{REPO}/protocol/vectors/hello_sim.json"))["cbor_hex"])
+hello_vec = bytes.fromhex(
+    json.load(open(f"{REPO}/protocol/vectors/base/hello_sim.json"))["cbor_hex"]
+)
 open(f"{CLAUDE}/settings.json", "w").write(
     json.dumps(
         {

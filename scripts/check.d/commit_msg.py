@@ -58,10 +58,11 @@ MERGE_SUMMARY_RE = re.compile(r"^Merge branch '[^']+': \S.*$")
 
 # CHG-23: top-level components, then the module and crate names the page lists.
 AREAS = {
-    "firmware", "sim", "daemon", "protocol", "atlas", "bench", "board", "tools", "scripts",
-    "docs", "ci", "issue",
-    "ui", "nav", "power", "ble", "ota", "voice", "jobs", "keys", "core",
-    "agentlinkd", "agentlink", "hook",
+    "daemon", "protocol", "examples", "tools", "scripts", "docs", "ci", "issue",
+    "agentlinkd", "agentlink", "hook", "jobs", "keys", "core",
+    # The StopWatch's, for the commits before it moved to its own repository (SPLIT.md stage 4)
+    "stopwatch", "firmware", "sim", "atlas", "bench", "board", "ui", "nav", "power", "ble", "ota",
+    "voice",
 }  # fmt: skip
 # CHG-23: "Spell each one one way."
 AREA_SPELLING = {"issues": "issue", "proto": "protocol", "simulator": "sim", "hooks": "hook"}

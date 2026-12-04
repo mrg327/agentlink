@@ -3,7 +3,7 @@
 The cross-platform PC side of agentlink (Rust, tokio). It collects agent status, pushes it to devices, and records everything it does.
 
 ```text
-agent hooks ─► agentlink-hook ─► ~/.agentlink/hook.sock ─► agentlinkd ─► device (USB / BLE / WebSocket)
+agent hooks ─► agentlink-hook ─► ~/.agentlink/hook.sock ─► agentlinkd ─► device (WebSocket, or a module's transport)
                                                               │
                                                      ~/.agentlink/trace/YYYY-MM-DD.jsonl
 ```
@@ -12,14 +12,16 @@ agent hooks ─► agentlink-hook ─► ~/.agentlink/hook.sock ─► agentlink
 
 | Crate | What |
 |---|---|
-| `crates/agentlink-proto` | Wire types and CBOR codec (`minicbor`, integer keys) mirroring `protocol/agentlink.cddl`; `Envelope::{to_bytes, from_bytes}`; serde JSON (symbolic names) for traces. Tests round-trip every `protocol/vectors/*.json`. |
-| `crates/agentlinkd` | The daemon. `source.rs` (`AgentSource` trait), `hook_source.rs` (hook IPC → events), `registry.rs` (sessions + deltas), `transport.rs` (`Transport`/`Link` traits), `ws.rs` (WebSocket, 127.0.0.1:7878), `ble.rs` (+`ble/frag.rs`), `usb.rs` (+`usb/frame.rs`), `focus/` (`FocusDriver`; kitty, Terminal.app, Windows Terminal, tmux, generic), `broker.rs` (approval broker: `rid` → the hook waiting for a decision; first answer wins), `prompt.rs` (Copilot prompts: cards from the screen, a device answer typed into kitty; DESIGN §6a), `device.rs` (hello→welcome→snapshot, deltas, attentions, `cmd` handling), `deltas.rs` (per-link delta coalescing), `trace.rs` (JSONL trace + audit log). |
+| `crates/agentlink-proto` | Wire types and CBOR codec (`minicbor`, integer keys) mirroring `protocol/agentlink.cddl`; `Envelope::{to_bytes, from_bytes}`; serde JSON (symbolic names) for traces. Tests round-trip every vector under `protocol/vectors/` (base and every extension). |
+| `crates/agentlinkd` | The daemon binary: a thin `main.rs` that runs `agentlink_core::Core` with no device module (devices over WebSocket; a device's own daemon adds its module, `examples/device-template`), `build.rs` (the macOS Info.plist), `tests/smoke.rs`. |
+| `crates/agentlink-core` | Core agentlink as a library (docs/design/SPLIT.md §3.2). Public: `Core` (`new`, `add`, `host`, `serve`, `status`, `run`), the `DeviceModule` and `Host` traits a device plugs in with, `Transport`/`Link` and `text` (what a device can draw, PROTOCOL.md §2a); everything else is internal. `tests/module.rs` is a small example module with a fake transport. `source.rs` (`AgentSource` trait), `hook_source.rs` (hook IPC → events), `registry.rs` (sessions + deltas), `ws.rs` (WebSocket, 127.0.0.1:7878), `focus/` (`FocusDriver`; kitty, Terminal.app, Windows Terminal, tmux, generic), `broker.rs` (approval broker: `rid` → the hook waiting for a decision; first answer wins), `prompt.rs` (Copilot prompts: cards from the screen, a device answer typed into kitty; DESIGN §6a), `device.rs` (admission, hello→welcome→snapshot, deltas, attentions, `cmd` handling; the module hooks), `deltas.rs` (per-link delta coalescing), `trace.rs` (JSONL trace + audit log). |
 | `crates/agentlink-hook` | Tiny shim for agent hooks: `agentlink-hook <agent> <event>` with the hook JSON on stdin. Fail-open, hard 1.5 s deadline, always exits 0, silent on stdout. One Claude Code hook blocks instead: `PermissionRequest` (an `AskUserQuestion` question's included, docs/design/LAST-MESSAGE.md) waits for the daemon's answer window (60 s by default, docs/design/ANSWER-WINDOW.md; 15 s with an older daemon) for a watch answer and print it in Claude Code's hook-output format; no answer prints nothing, so the terminal prompt appears as usual. Copilot's `permissionRequest` blocks the same way, printing `{"behavior":"allow"\|"deny"}`, but the daemon holds it only for a session with no terminal (the Copilot desktop app) and a tool it has seen prompt (docs/design/STANDING-RULES.md §7); a terminal session's prompt is answered by typing into the terminal instead. Copilot's `preToolUse` blocks for `ask_user` too, held with no terminal: the watch's answers come back in a deny reason (docs/design/LAST-MESSAGE.md §3.4). |
-| `crates/agentlink` | CLI: `status`, `trace [--follow] [--sid N]`, `decode <hex>`, `hooks print`, `hooks list [agent]`, `hooks install copilot\|claude\|pi` (adds missing or stale hooks, keeps a `.agentlink-bak`), `hooks pi` (the pi extension, docs/design/PI.md), `remote init [--rotate]`, `remote add\|edit\|list\|rm\|setup` (saved remotes, Windows and Linux/WSL onboarding), `ssh [--port P] [--no-cmd] <name\|host> [ssh args]` (REMOTE.md §4), `device state\|tap\|press\|lift` (stubs). All accept `--json`. |
+| `crates/agentlink` | CLI: `status`, `trace [--follow] [--sid N]`, `decode <hex>`, `hooks print`, `hooks list [agent]`, `hooks install copilot\|claude\|pi` (adds missing or stale hooks, keeps a `.agentlink-bak`), `hooks pi` (the pi extension, docs/design/PI.md), `remote init [--rotate]`, `remote add\|edit\|list\|rm\|setup` (saved remotes, Windows and Linux/WSL onboarding), `ssh [--port P] [--no-cmd] <name\|host> [ssh args]` (REMOTE.md §4), and any device's commands: `agentlink <name>` runs `agentlink-<name>` from next to the binary or from `PATH` (as git does), and `--help` lists the ones it finds. All accept `--json`, passed on first. |
+| `../examples/device-template` | A device module on core's public API with a fake transport, a member of this workspace so its tests run here (docs/guide/build-a-device.md). |
+
+The StopWatch's crates (`agentlink-stopwatch`, the device module: USB, BLE, pairing, trust, OTA, bench, power, what the watch draws; `agentlink-delta`; its `agentlinkd`; and `agentlink-stopwatch-cli`, the `agentlink-pair`, `-devices`, `-ota`, `-power`, `-bench` and `-device` commands) are in [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink). The sections below on OTA, power, trust and pairing describe those commands, run by the StopWatch's daemon.
 
 ## Build, test, lint
-
-On Linux, BLE (`btleplug`, via BlueZ/D-Bus) needs `sudo apt-get install -y libdbus-1-dev pkg-config`.
 
 ```sh
 . ~/.cargo/env          # if cargo is not on PATH
@@ -112,16 +114,16 @@ Which finished sessions buzz on the watch (PROTOCOL §6j, issue 20261126-27b7). 
 
 ## Firmware update
 
-`agentlink ota <image.bin> [--unsigned] [--device <id>]` sends a signed app image to a connected watch over the air (PROTOCOL §6c, FIRMWARE.md §9), only on request and only to a device that announced proto 0.15. The daemon checks the image first (ESP magic, `agentlink` project name, at most 6 MB, signature block unless `--unsigned`), sends `fw_begin` and 2 KB `fw_chunk`s with at most 4 unanswered, resends from the watch's `next` after a gap, then waits up to 90 s for the restarted watch to say hello and compares its `fw` with the image's version. Ctrl-C stops the transfer. Chunk data never reaches the trace (its length does); the audit log has `ota_start` and `ota_end`. End to end: `uv run --with cbor2 --with websockets python daemon/tools/ota_e2e.py "$PWD"`.
+`agentlink ota <image.bin> [--unsigned] [--device <id>]` sends a signed app image to a connected watch over the air (PROTOCOL §6c, FIRMWARE.md §9), only on request and only to a device that announced proto 0.15. The daemon checks the image first (ESP magic, `agentlink` project name, at most 6 MB, signature block unless `--unsigned`), sends `fw_begin` and 2 KB `fw_chunk`s with at most 4 unanswered, resends from the watch's `next` after a gap, then waits up to 90 s for the restarted watch to say hello and compares its `fw` with the image's version. Ctrl-C stops the transfer. Chunk data never reaches the trace (its length does); the audit log has `ota_start` and `ota_end`. End to end: `uv run --with cbor2 --with websockets python daemon/tools/ota_e2e.py "$PWD"` in the StopWatch's repository.
 
 ## Power report
 
-`agentlink power [--hours H | --all] [--device <id>] [--csv FILE]` reads `~/.agentlink/power-reports.csv`, where the daemon logs every `power` report a watch with proto 0.19 sends (PROTOCOL §6f, docs/design/POWER.md): the battery now (volts, a LiPo open-circuit estimate), the discharge per hour since the last unplug, and each power state's share of the time and fitted drain; `--json` too. `agentlink status` shows each device's last report. The daemon never writes `~/.agentlink/power.csv`. End to end: `python3 daemon/tools/power_e2e.py`.
+`agentlink power [--hours H | --all] [--device <id>] [--csv FILE]` reads `~/.agentlink/power-reports.csv`, where the daemon logs every `power` report a watch with proto 0.19 sends (PROTOCOL §6f, docs/design/POWER.md): the battery now (volts, a LiPo open-circuit estimate), the discharge per hour since the last unplug, and each power state's share of the time and fitted drain; `--json` too. `agentlink status` shows each device's last report. The daemon never writes `~/.agentlink/power.csv`. End to end: `python3 daemon/tools/power_e2e.py` in the StopWatch's repository.
 
 ## Trusted watches
 
 Any device can advertise an `AgentLink-` name, so the daemon serves a Bluetooth watch only when it is in
-`~/.agentlink/trusted-watches.txt` (one device uid per line; PROTOCOL.md §8, `agentlinkd/src/trust.rs`). A
+`~/.agentlink/trusted-watches.txt` (one device uid per line; PROTOCOL.md §8, `agentlink-stopwatch/src/trust.rs`). A
 watch on USB is added on its own; while the list is empty, the first watch over Bluetooth is added; the
 simulator on 127.0.0.1 is always served. Anything else gets no welcome, no snapshot and no commands, and
 `agentlink status` lists it with `trusted: false`. `agentlink devices` lists the file, `agentlink devices trust
@@ -129,12 +131,12 @@ UID` and `forget UID` edit it; a refused link looks at the file again every 2 s 
 listed, otherwise a change applies when the watch next connects. `forget` also removes the Bluetooth bond on
 Linux (BlueZ `RemoveDevice`, by the address `agentlink pair` noted in the file or the daemon links the watch
 on) and says where to remove it on macOS and Windows. The watch itself only talks over an encrypted link
-paired with the passkey on its screen. End to end: `daemon/tools/trust_e2e.py`.
+paired with the passkey on its screen. End to end: `daemon/tools/trust_e2e.py` in the StopWatch's repository.
 
 ## Pairing
 
-`agentlink pair [--name AgentLink-XXXX] [--address ADDR]` (PROTOCOL.md §8, `agentlink/src/pair.rs`). It asks
-the daemon which watches its BLE transport sees (`{"ctl":"ble_seen"}`, `agentlinkd/src/ble/seen.rs`), so the
+`agentlink pair [--name AgentLink-XXXX] [--address ADDR]` (PROTOCOL.md §8, `agentlink-stopwatch-cli/src/pair.rs`). It asks
+the daemon which watches its BLE transport sees (`{"ctl":"ble_seen"}`, `agentlink-stopwatch/src/ble/seen.rs`), so the
 CLI never scans beside it, and picks the only one or the named one. Linux: it registers a BlueZ `Agent1`
 (KeyboardOnly) over the system D-Bus for the pairing (the `dbus` crate btleplug already links), offers to turn
 Bluetooth on or to remove an old bond, calls `Device1.Pair()`, reads the six digits from the terminal
@@ -148,7 +150,7 @@ adapter, Bluetooth off, BlueZ not running, digits wrong, timed out) and prints t
 `--json` prints `{ok, name, addr, uid, welcomed}`.
 
 A watch that is not paired with this PC links over Bluetooth but never says hello, so the daemon flags it
-(`agentlinkd/src/pairing.rs`, issue 20261127-f77e) when the link sends no hello within 8 s, when a GATT step
+(`agentlink-stopwatch/src/pairing.rs`, issue 20261127-f77e) when the link sends no hello within 8 s, when a GATT step
 fails with insufficient authentication or encryption, or when the watch drops the link before its hello. It
 logs that once per watch and `agentlink status` shows it until a hello clears it (90 s after its last link):
 

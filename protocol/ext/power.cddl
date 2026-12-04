@@ -1,0 +1,32 @@
+; agentlink extension `power`. Power report (PROTOCOL.md §6f, POWER.md): the device's battery and time budget.
+; Claimed by feature_power. No hook in the base.
+; A codec for a device that claims it is generated from agentlink.cddl plus this file
+; (protocol/README.md); the vectors are in vectors/ext/power/.
+
+envelope /= msg_power
+
+msg_power                = { 0 => mt_power, hdr, 3 => power }
+
+mt_power = 27
+
+; ───────────────────────── power report (proto 0.19, POWER.md) ─────────────────────────
+; Device → daemon, only to a daemon whose welcome says proto >= 0.19: right after the welcome, then every
+; 5 minutes while welcomed. The times cover everything since the previous report that went out: they add up
+; while no daemon listens, and across a deep sleep (RTC memory). on + dim + off + deep is the time covered.
+power = {
+  0 => uint,     ; mv     battery voltage, the last raw reading (mV); 0 = no reading
+  1 => uint,     ; mvf    battery voltage as filtered for the device's own percent (mV)
+  2 => uint,     ; vin    input (USB / charger) voltage (mV)
+  3 => bool,     ; chg    charging
+  4 => bool,     ; usb    external power present
+  5 => uint,     ; pct    battery percent as the device shows it (linear 3.3-4.2 V)
+  6 => uint,     ; on     ms with the display on at full look
+  7 => uint,     ; dim    ms with the display on and dimmed to the ambient face
+  8 => uint,     ; off    ms with the display off (standby)
+  9 => uint,     ; deep   ms in deep sleep, measured across the wake reboot
+  10 => uint,    ; lk     ms welcomed by a daemon, on any transport
+  11 => uint,    ; ble    ms with a BLE central connected
+  12 => uint,    ; itvl   BLE connection interval in force now (us); 0 = no BLE connection
+  13 => uint,    ; seq    report number since power-on (kept across deep sleep); 0 = the first
+  14 => uint     ; nd     deep sleeps that ended within these times
+}

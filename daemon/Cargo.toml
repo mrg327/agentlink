@@ -6,7 +6,9 @@ members = [
     "crates/agentlink-hook",
     "crates/agentlink",
     "crates/agentlink-keys",
-    "crates/agentlink-delta",
+    "crates/agentlink-core",
+    # A device template (docs/guide/build-a-device.md): a DeviceModule crate on core's public API
+    "../examples/device-template",
 ]
 
 [workspace.package]
@@ -17,6 +19,8 @@ rust-version = "1.88"
 
 [workspace.dependencies]
 agentlink-proto = { path = "crates/agentlink-proto" }
+agentlink-core = { path = "crates/agentlink-core" }
+agentlink-keys = { path = "crates/agentlink-keys" }
 anyhow = "1"
 async-trait = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -26,12 +30,8 @@ hex = "0.4"
 minicbor = { version = "2", features = ["derive", "alloc", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "fs", "signal"] }
 tokio-tungstenite = "0.30"
-tokio-serial = "5.4"
-btleplug = "0.13"
-uuid = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -106,10 +106,6 @@ literal_string_with_formatting_args = "allow"
 # opt-level 0 (its accuracy gate took 10-30 s and timed out under load, issue 5617), and CBOR, BLE and
 # the async runtime are third-party code nobody steps through.
 [profile.dev.package.agentlink-keys]
-opt-level = 3
-
-# Making a firmware patch (bsdiff over a 1.3 MB image) takes seconds even optimised.
-[profile.dev.package.agentlink-delta]
 opt-level = 3
 
 [profile.dev.package."*"]

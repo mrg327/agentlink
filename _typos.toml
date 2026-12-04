@@ -5,27 +5,8 @@
 
 [files]
 extend-exclude = [
-  # Vendored docs mirrored by scripts/fetch_docs.py (DOC-4)
-  "docs/StopWatch.md",
-  "docs/arduino/",
-  "docs/esp_idf/",
-  "docs/github/",
-  "docs/guide/",
-  "docs/tools/",
-  "docs/uiflow2/",
   "*.pdf",
-  # Vendored code
-  "firmware/components/core/third_party/",
-  "firmware/components/agentlink_proto/include/zcbor_*",
-  "firmware/components/agentlink_proto/src/zcbor_*",
-  "firmware/boards/stopwatch/bmi270_config.c",
-  "atlas/vendor/",
   # Generated
-  "firmware/components/agentlink_proto/include/agentlink_codec_*",
-  "firmware/components/agentlink_proto/src/agentlink_codec_*",
-  "firmware/components/core/src/fonts/",
-  "atlas/data/facts.json",
-  "atlas/css/tokens.generated.css",
   "protocol/vectors/",
   # Word lists for the keyboard decoder: real words, misspellings included on purpose
   "daemon/crates/agentlink-keys/data/*.txt",

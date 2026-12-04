@@ -1,15 +1,15 @@
 //! agentlink: the CLI window into the daemon (DESIGN §0: auditability).
+//!
+//! A command it does not have runs as `agentlink-<name>` from next to this binary or from `PATH`,
+//! as git does, so a device adds its own commands (the watch's `pair`, `ota`, ...) without core
+//! carrying them (docs/design/SPLIT.md §3.4). `agentlink --help` lists the ones it finds.
 
 #![forbid(unsafe_code)]
 
-mod bench;
-mod devices;
+mod external;
 mod graph;
 mod hooks;
 mod notify;
-mod ota;
-mod pair;
-mod power;
 mod remote;
 mod remotes;
 mod shell_init;
@@ -18,13 +18,15 @@ mod status;
 mod trace;
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use std::ffi::OsString;
 
 #[derive(Parser)]
 #[command(
     name = "agentlink",
     version,
-    about = "Inspect and control the agentlink daemon"
+    about = "Inspect and control the agentlink daemon",
+    allow_external_subcommands = true
 )]
 struct Cli {
     /// Machine-readable JSON output.
@@ -35,32 +37,9 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-enum DevicesCmd {
-    /// Serve this watch over Bluetooth (its uid, as `agentlink status` shows it).
-    Trust { uid: String },
-    /// Stop serving this watch over Bluetooth, and remove its Bluetooth bond where the OS lets us.
-    Forget { uid: String },
-}
-
-#[derive(Subcommand)]
 enum Cmd {
     /// Ask the running daemon for its status.
     Status,
-    /// Pair the watch over Bluetooth: type the 6 digits it shows, and it is bonded, trusted and
-    /// linked (PROTOCOL.md §8).
-    Pair {
-        /// The watch's name, as it advertises it (AgentLink-XXXX); needed when several are near.
-        #[arg(long)]
-        name: Option<String>,
-        /// The watch's Bluetooth address (AA:BB:CC:DD:EE:FF).
-        #[arg(long)]
-        address: Option<String>,
-    },
-    /// The watches served over Bluetooth (PROTOCOL.md §8); with no subcommand, list them.
-    Devices {
-        #[command(subcommand)]
-        cmd: Option<DevicesCmd>,
-    },
     /// Pretty-print today's JSONL trace.
     Trace {
         /// Keep printing new lines as they are written.
@@ -110,36 +89,6 @@ enum Cmd {
         /// zsh or bash.
         shell: String,
     },
-    /// Send a signed firmware image to the connected watch over the air (PROTOCOL §6c).
-    /// When ~/.agentlink/fw holds the image the watch runs, only a patch against it is sent.
-    Ota {
-        /// The signed app image (build/agentlink.bin).
-        image: std::path::PathBuf,
-        /// Skip the signature check here (the watch refuses an unsigned image itself).
-        #[arg(long)]
-        unsigned: bool,
-        /// Device id (hex uid, a prefix will do); needed when several watches are connected.
-        #[arg(long)]
-        device: Option<String>,
-    },
-    /// Analyse the watch's power-report log: battery drain overall and per power state.
-    Power {
-        /// The report log (default: ~/.agentlink/power-reports.csv).
-        #[arg(long)]
-        csv: Option<std::path::PathBuf>,
-        /// Device id (hex uid, a prefix will do); default: the latest real (non-sim) device in the log.
-        #[arg(long)]
-        device: Option<String>,
-        /// Only the battery reports of the last H hours (default: since the last unplug/charge).
-        #[arg(long, conflicts_with = "all")]
-        hours: Option<f64>,
-        /// Every battery report of the device.
-        #[arg(long)]
-        all: bool,
-        /// Battery capacity for the mA estimates.
-        #[arg(long, default_value_t = 450.0)]
-        capacity_mah: f64,
-    },
     /// Which finished sessions buzz on the watch: `all` (the default: turns of 30 s or more, and every
     /// error) or `armed` (only sessions armed with Notify, jobs and the open session). With no
     /// argument, print the setting.
@@ -147,45 +96,9 @@ enum Cmd {
         #[arg(value_enum)]
         mode: Option<notify::Mode>,
     },
-    /// Inspect or drive the connected device.
-    Device {
-        #[command(subcommand)]
-        cmd: DeviceCmd,
-    },
-    /// Play task scripts on the watch as a finger and report frame times and task times (BENCH.md).
-    Bench {
-        #[command(subcommand)]
-        cmd: BenchCmd,
-    },
-}
-
-#[derive(Subcommand)]
-enum BenchCmd {
-    /// Run task scripts (bench/tasks/*.txt) on the connected watch. The watch shows only the script's
-    /// sessions meanwhile, and its answers reach no agent.
-    Run {
-        /// Task scripts, in the simulator's script language.
-        #[arg(required = true)]
-        tasks: Vec<std::path::PathBuf>,
-        /// Runs per task.
-        #[arg(long, default_value_t = 3)]
-        runs: u32,
-        /// Play input like a person: taps scattered around their target and a reaction time before each
-        /// input, seeded (run i uses SEED + i). Without it the input is exact.
-        #[arg(long, value_name = "SEED")]
-        human: Option<u64>,
-        /// Where to write report.md, report.json and the timelines (default: ~/.agentlink/bench/<time>).
-        #[arg(long)]
-        out: Option<std::path::PathBuf>,
-        /// Device id (hex uid, a prefix will do); needed when several watches are connected.
-        #[arg(long)]
-        device: Option<String>,
-    },
-    /// Report on timeline records saved by the simulator (`bench save FILE`); one file per run, named by task.
-    Report {
-        #[arg(required = true)]
-        files: Vec<std::path::PathBuf>,
-    },
+    /// A device's command: runs `agentlink-<name>` with the rest of the arguments.
+    #[command(external_subcommand)]
+    External(Vec<OsString>),
 }
 
 #[derive(Subcommand)]
@@ -266,31 +179,22 @@ struct SetupOpts {
     key: Option<std::path::PathBuf>,
 }
 
-#[derive(Subcommand)]
-enum DeviceCmd {
-    /// Report the device's UI state.
-    State,
-    /// Inject a tap.
-    Tap { x: Option<i64>, y: Option<i64> },
-    /// Inject a button press.
-    Press { button: String },
-    /// Inject a wrist-lift.
-    Lift,
-}
-
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    // Only help shows the device commands, so only help searches for them.
+    let help = std::env::args().count() < 2
+        || std::env::args().any(|a| matches!(a.as_str(), "-h" | "--help" | "help"));
+    let found = if help { external::list() } else { Vec::new() };
+    let mut cmd = Cli::command();
+    if !found.is_empty() {
+        let names: Vec<String> = found.iter().map(|(n, _)| format!("  {n}")).collect();
+        cmd = cmd.after_help(format!(
+            "Device commands (agentlink-<name> on PATH):\n{}",
+            names.join("\n")
+        ));
+    }
+    let cli = Cli::from_arg_matches(&cmd.get_matches()).unwrap_or_else(|e| e.exit());
     match cli.cmd {
         Cmd::Status => status::run(cli.json),
-        Cmd::Pair { name, address } => pair::run(cli.json, &pair::Opts { name, address }),
-        Cmd::Devices { cmd } => match cmd {
-            None => {
-                devices::list(cli.json);
-                Ok(())
-            }
-            Some(DevicesCmd::Trust { uid }) => devices::trust(&uid),
-            Some(DevicesCmd::Forget { uid }) => devices::forget(&uid),
-        },
         Cmd::Trace { follow, sid } => trace::run(cli.json, follow, sid),
         Cmd::Graph { sid } => graph::run(cli.json, sid),
         Cmd::Decode { hex } => decode(&hex, cli.json),
@@ -336,63 +240,7 @@ fn main() -> Result<()> {
             None => ssh::run(port.unwrap_or(remotes::DEFAULT_PORT), &dest, &[], &args),
         },
         Cmd::ShellInit { shell } => shell_init::run(&shell),
-        Cmd::Ota {
-            image,
-            unsigned,
-            device,
-        } => ota::run(cli.json, &image, unsigned, device),
-        Cmd::Power {
-            csv,
-            device,
-            hours,
-            all,
-            capacity_mah,
-        } => power::run(
-            cli.json,
-            power::Opts {
-                csv,
-                device,
-                hours,
-                all,
-                capacity_mah,
-            },
-        ),
-        Cmd::Bench { cmd } => match cmd {
-            BenchCmd::Run {
-                tasks,
-                runs,
-                human,
-                out,
-                device,
-            } => bench::run(
-                cli.json,
-                &tasks,
-                bench::RunOpts {
-                    runs,
-                    human,
-                    out,
-                    device,
-                },
-            ),
-            BenchCmd::Report { files } => bench::report(cli.json, &files),
-        },
-        Cmd::Device { cmd } => {
-            let name = match cmd {
-                DeviceCmd::State => "state",
-                DeviceCmd::Tap { .. } => "tap",
-                DeviceCmd::Press { .. } => "press",
-                DeviceCmd::Lift => "lift",
-            };
-            if cli.json {
-                println!(
-                    "{}",
-                    serde_json::json!({"ok": false, "command": name, "error": "not yet implemented"})
-                );
-            } else {
-                println!("device {name}: not yet implemented");
-            }
-            Ok(())
-        }
+        Cmd::External(args) => external::run(&args, cli.json),
     }
 }
 
@@ -432,6 +280,17 @@ pub(crate) fn home() -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_command_is_a_device_command() {
+        let c = Cli::try_parse_from(["agentlink", "--json", "pair", "--name", "AgentLink-1A2B"])
+            .unwrap();
+        assert!(c.json);
+        let Cmd::External(args) = c.cmd else {
+            panic!("not external")
+        };
+        assert_eq!(args, ["pair", "--name", "AgentLink-1A2B"]);
+    }
 
     #[test]
     fn ssh_passes_hyphenated_args_through() {

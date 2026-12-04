@@ -7,6 +7,9 @@ last_reviewed: 2026-11-22
 
 # C conventions
 
+Paths here under the StopWatch's `firmware/`, `simulator/`, `atlas/`, `bench/`, `design/` and
+`tools/board/` are in its own repository, [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink).
+
 How to write C in `firmware/` and `simulator/`. The board files under `firmware/boards/` are C++ only
 because the display driver (M5GFX) is C++; they follow this page wherever a C rule applies.
 Vendored and generated code keeps its upstream style and is out of scope: LVGL,

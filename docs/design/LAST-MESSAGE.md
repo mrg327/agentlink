@@ -48,7 +48,7 @@ shows no text and the reader is not offered (the daemon says only that a message
   alternative, keeping it until the next stop, would let a stale answer sit next to a running turn.)
 - Only the final message, never the text between tool calls (the owner's choice).
 
-### 2.2 Cleaning (`agentlinkd/src/lastmsg.rs`)
+### 2.2 Cleaning (`agentlink-core/src/lastmsg.rs`)
 
 The watch has no markdown renderer, so the daemon turns the message into readable plain text:
 

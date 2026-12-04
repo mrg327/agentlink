@@ -23,28 +23,24 @@ summary: 'The wire protocol: envelope, messages, versions, AEAD'
   - Daemon side: `ciborium` / `minicbor`.
   - The schema is normative in CDDL (`protocol/agentlink.cddl`), with test vectors in `protocol/vectors/`.
 - **Max message size:** each device advertises `caps.max_msg` (StopWatch: 4096). The daemon truncates text fields to fit.
-- **BLE service:**
-
-  | Item | UUID / value |
-  |---|---|
-  | Service | `a9e1f000-7c3b-4d52-9e18-b06a35c4d2f1` |
-  | `rx` (write w/o response, daemon→device) | `a9e1f001-7c3b-4d52-9e18-b06a35c4d2f1` |
-  | `tx` (notify, device→daemon) | `a9e1f002-7c3b-4d52-9e18-b06a35c4d2f1` |
-  | Advertised name | `AgentLink-XXXX` |
-  | MTU | 247 requested |
-  | PHY | 2M preferred |
-
-  `Device Information Service` and `Battery Service` are standard 0x180A/0x180F. Battery Level (0x2A19) is read and notify: the device notifies a subscribed central when the percent changes by 1 or more (the device's own linear 3.3-4.2 V figure, sampled at least once a minute; [POWER.md](POWER.md)).
-  - **Fragmentation:** each write/notification is `[FIRST|LAST|seq:6] data…` (`FIRST=0x80`, `LAST=0x40`). `seq` starts at 0 on the FIRST fragment and wraps mod 64. A `seq` gap, a continuation without a FIRST, or a message over `max_msg` drops the partial message. A FIRST in the middle of a message drops the partial and starts a new one.
-  - **Fragment size:** both sides send fragments of MTU−3 bytes (ATT header 3; the 1-byte fragment header leaves MTU−4 data bytes). The daemon reads the negotiated MTU from its BLE stack per frame and caps writes at 244 B; until the MTU exchange is reported (MTU 23) it writes 20 B, and after a failed large write it falls back to 20 B for the rest of the link. `AGENTLINK_BLE_WRITE_LEN` pins the daemon's write size. Receivers reassemble by header only, so any fragment size up to MTU−3 is valid. The device also requests LE Data Length 251 so that one MTU-sized fragment fits one link-layer packet. A central without data length extension (the BCM4350C0 in some Linux laptops) refuses that; the device then answers the MTU exchange with 239 instead of 247, so that each ATT packet (243 B with L2CAP) fills nine 27-byte link-layer packets exactly instead of ten with an 8-byte tail.
-  - **Discovery:** the daemon connects to devices that advertise the service or a name starting with `AgentLink-`. `AGENTLINK_BLE_NAME` pins one device by name.
-  - **Security (current state, 2026-11-25):** LE Secure Connections pairing with a passkey shown on the watch, bonded; the watch counts a central as linked only on an encrypted, authenticated link, and the stack refuses rx writes before that. The daemon serves only watches in its trusted list (§8). The app-layer keys and AEAD in §8 are planned, not implemented.
-- **USB CDC:** each frame is `0x00 ‖ COBS(payload ‖ crc16_be) ‖ 0x00`. The CRC is CRC-16/CCITT-FALSE (poly `0x1021`, init `0xFFFF`, no reflection, xorout 0), and the payload is at most 4096 B.
-  - **Shared stream:** the same port carries ESP-IDF log text and `#`-prefixed JSON debug lines. These never contain `0x00`. A receiver splits on `0x00`: chunks that COBS-decode and pass the CRC are frames, and everything else is text.
-  - **Liveness:** after `hello` the daemon sends `ping` every 5 s. The board re-handshakes (sends a new `hello`) after 12 s without a frame. The link layer's own check (§3, *Liveness*) covers USB as well.
-  - **Ping ids:** the CDDL declares `id` as an unbounded `uint`, but the device decodes it as `uint32`. The daemon's USB pings therefore use ids from 2^30 up, so they fit in 32 bits.
-  - **Reset hazard:** the daemon opens the port **without touching DTR/RTS**. Explicitly setting DTR=false and then RTS=false resets the ESP32-S3.
-  - **Discovery:** USB VID `0x303A`, PID `0x1001` (ESP32-S3 USB Serial/JTAG). `AGENTLINK_USB_PORT` overrides the port path.
+- **Transports** are specified in [`protocol/transport/`](../../protocol/transport/), complete enough to
+  implement from scratch, each with the constants a device chooses for itself marked as such (split
+  stage 2, issue 20261204-ff51):
+  - [USB CDC](../../protocol/transport/usb.md): `0x00 ‖ COBS(payload ‖ crc16_be) ‖ 0x00`, CRC-16/CCITT-FALSE,
+    log text on the same port, the 5 s / 12 s liveness, the DTR/RTS reset hazard. StopWatch: VID `0x303A`,
+    PID `0x1001`.
+  - [BLE](../../protocol/transport/ble.md): one GATT service (`rx` write without response, `tx` notify),
+    fragments `[FIRST|LAST|seq:6] data…` up to MTU−3 bytes, LE Secure Connections with a passkey. StopWatch:
+    service `a9e1f000-7c3b-4d52-9e18-b06a35c4d2f1`, name `AgentLink-XXXX`, MTU 247.
+  - [WebSocket](../../protocol/transport/websocket.md): one binary frame per message, the daemon on
+    `127.0.0.1:7878`.
+- **Base and extensions** (split stage 2, [SPLIT.md](SPLIT.md) §3.3): `protocol/agentlink.cddl` is the base
+  every device speaks; `protocol/ext/*.cddl` hold the optional groups (`voice`, `keys`, `usage`, `fw`,
+  `power`, `graph`, `pointer`, `debug`). A device claims an extension with its flag in `caps.feats` or `caps.feats_more` and
+  builds its codec from the base plus what it claims ([protocol/README.md](../../protocol/README.md)).
+  From proto 0.26 the daemon serves an optional group only to a device that claims its flag (voice,
+  keys, usage, ota, power, graph, pointer, debug, and `scroll` for `cmd scroll`); a device below 0.26
+  gets every group its minor knows, as before (`CAPS_MINOR`).
 
 ## 2. Envelope
 
@@ -91,7 +87,7 @@ device                                 daemon
 ```
 
 - **Re-handshake:** a `hello` on a live link is a full re-handshake (device reboot or link timeout). The link's message ids reset, and the daemon replies with `welcome` and a full `snapshot`. The daemon's device registry is keyed by the device `uid`, so a re-handshake updates the same entry.
-- **USB timing:** on USB the daemon pings every 5 s and the device re-handshakes after 12 s of silence (§1).
+- **USB timing:** on USB the daemon pings every 5 s and the device re-handshakes after 12 s of silence ([usb.md](../../protocol/transport/usb.md)).
 - **Transport arbitration** (device side, `link.c`): the device sends `hello` on every transport that is up, and the first `welcome` claims the link; frames from the other transports are then ignored. **USB is preferred when plugged in** (2026-11-10): while welcomed on BLE or WS with a USB host attached, the device also offers a `hello` on USB, at once and then every 5 s (every 30 s while those sends time out, i.e. a host that is attached but not reading). A `welcome` on USB takes the link over: it is a new link (cards dropped, a snapshot follows) and the old transport is ignored from then on. When the active transport drops, the device falls back to a handshake on whatever is still up. The daemon that loses the device simply stops hearing from it.
 - **Liveness** (device side, `link.c`, issue 20261127-9140): a transport can stay up while nobody answers on it (a USB port closed with the cable still in, a BLE central that hangs without a disconnect). So the welcomed link must answer: after a quiet interval without any frame from it the device sends `ping`, again after each unanswered one, and after two unanswered pings it counts the link as lost one interval later. It then drops the welcome and falls back to a handshake on every transport that is up, the silent one included, exactly as when the transport drops. The interval is 60 s while the active transport is the only one up (the idle ping is a power choice, [POWER.md](POWER.md); a lost link has nowhere else to go), so a lone silent link is dropped after 3 min. While another transport is up it is 4 s, so another link takes over 8 to 12 s after the active one goes silent. Any frame counts as an answer, so a busy link never pings; on USB the daemon's own 5 s pings keep it quiet too. The daemon needs no change: it has always answered `ping` with `pong`. A host that comes back answers the new `hello` and is welcomed again; USB is still preferred (offered a `hello` while another transport is active).
 
@@ -99,7 +95,7 @@ device                                 daemon
 
 ```cddl
 hello = {
-  proto: [uint, uint],             ; [major, minor] = [0, 25]
+  proto: [uint, uint],             ; [major, minor] = [0, 26]
   dev: { class: tstr,              ; "watch" | "desk" | "pad" | "sim" | ...
          board: tstr,              ; "m5stopwatch"
          fw: tstr,                 ; semver
@@ -110,7 +106,9 @@ hello = {
     nbtn?: uint,
     haptic: bool, spk: bool, mic: bool, batt: bool,
     max_msg: uint,
-    feats: [* tstr]                ; "approve","reply","voice","badge","focus"
+    feats: [* 0..8],               ; feature flags 0-8 only: a daemon before 0.25 reads them as a closed enum
+    ? ext: { * tstr => uint },     ; key 9: an extension's own minor, by namespace
+    ? feats_more: [* uint]         ; key 10: flags 9 and up (open list); a receiver unions it with feats
   },
   ? batt: uint                     ; percent
 }
@@ -366,7 +364,7 @@ usage { at, h5?, h5r?, h5o?, wk?, wkr?, wko? }      daemon → device (type 23)
   after a lag. Only status lines from this machine feed it.
 - The device shows a window while the clock is set, the window has not reset and `at` is under an hour old.
 
-## 6c. Firmware update (proto 0.15, [FIRMWARE.md](FIRMWARE.md) §9, issue b769)
+## 6c. Firmware update (proto 0.15, [FIRMWARE.md](https://github.com/mrg327/m5-stopwatch-agentlink/blob/main/docs/design/FIRMWARE.md) §9, issue b769)
 
 ```text
 fw_begin { size, sha: bstr(32), ver?, patch? }   daemon → device (type 24); size 0 stops
@@ -468,7 +466,7 @@ power { mv, mvf, vin, chg, usb, pct, on, dim, off, deep, lk, ble, itvl, seq, nd 
 - The daemon appends each report to `~/.agentlink/power-reports.csv` and keeps the last one per device for
   `agentlink status`; `agentlink power` reads the file. An older daemon ignores the message type.
 
-## 6g. Trackpad (proto 0.20, [EXPERIMENTS.md](EXPERIMENTS.md))
+## 6g. Trackpad (proto 0.20, [EXPERIMENTS.md](https://github.com/mrg327/m5-stopwatch-agentlink/blob/main/docs/design/EXPERIMENTS.md))
 
 ```text
 cmd { op: "pointer", ptr: { dx?: int, dy?: int, btn?: "left"/"right", n?: uint, wheel?: int } }   device → daemon
@@ -507,7 +505,7 @@ graph { sid, nodes: [0*64 uint], ? la: [0*8 uint], ? drop: uint, ? gen: uint }  
 - No agent content: sent under every privacy level, traced. Only on request; a daemon below 0.22 has no `cmd graph`.
   `agentlink graph SID [--json]` prints the same graph.
 
-## 6i. Bench (proto 0.24, [BENCH.md](BENCH.md))
+## 6i. Bench (proto 0.24, [BENCH.md](https://github.com/mrg327/m5-stopwatch-agentlink/blob/main/docs/design/BENCH.md))
 
 Debug messages for driving the watch as a finger and timing what it draws. The daemon sends them only to a
 device with proto ≥ 0.24 that offers `feature_debug`, and only while `agentlink bench` runs.
@@ -580,7 +578,7 @@ passkey, say) the Security Request fails, the BLE link stays up and the watch ne
 daemon flags such a link as not paired when no `hello` comes within 8 s, when a GATT step fails with
 insufficient authentication or encryption, or when the watch drops the link before its `hello`; it logs it
 once per watch and `agentlink status` shows `watch <name> (BLE) not paired: run agentlink pair` until a
-`hello` clears it (`agentlinkd/src/pairing.rs`, issue 20261127-f77e). Only the name and address are kept.
+`hello` clears it (`agentlink-stopwatch/src/pairing.rs`, issue 20261127-f77e). Only the name and address are kept.
 
 ## 9. Sizing sanity (StopWatch over BLE)
 

@@ -1,4 +1,4 @@
-"""Copilot desktop end to end (STANDING-RULES.md §7, agentlinkd/src/copilot_desktop.rs).
+"""Copilot desktop end to end (STANDING-RULES.md §7, agentlink-core/src/copilot_desktop.rs).
 
 Copilot hook lines piped into the real `agentlink-hook copilot <event>` -> agentlinkd -> a fake
 device on WebSocket, for a Copilot CLI with no terminal (the GitHub Copilot desktop app runs
@@ -53,7 +53,7 @@ for k in list(env):
     if k.startswith("KITTY") or k in ("TMUX", "TMUX_PANE", "AGENTLINK_REMOTE", "AGENTLINK_WAIT_MS"):
         del env[k]
 hello_vec = bytes.fromhex(
-    json.loads(Path(f"{REPO}/protocol/vectors/hello_sim.json").read_text())["cbor_hex"]
+    json.loads(Path(f"{REPO}/protocol/vectors/base/hello_sim.json").read_text())["cbor_hex"]
 )
 # the hooks `agentlink hooks install copilot` writes (timeoutSec 330 on permissionRequest)
 subprocess.run(

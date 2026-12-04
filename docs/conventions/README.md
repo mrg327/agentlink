@@ -7,6 +7,9 @@ last_reviewed: 2026-11-22
 
 # Conventions
 
+Paths here under the StopWatch's `firmware/`, `simulator/`, `atlas/`, `bench/`, `design/` and
+`tools/board/` are in its own repository, [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink).
+
 How code, docs and changes are written in this repository, and how each rule is checked. Issue
 20261122-db53 (phase 0). The research behind these choices compared Google, Microsoft, Linux, Zephyr,
 ESP-IDF, BARR-C, MISRA and CERT; the short version is: follow each ecosystem's own dominant standard

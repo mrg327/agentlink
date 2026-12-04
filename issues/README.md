@@ -11,6 +11,11 @@ account, and merges cleanly because two agents never edit the same file unless t
 same issue. GitHub Issues is an optional mirror (`scripts/issue gh ID`) for machines whose `gh`
 can write to the repo. **The file in git is the source of truth.**
 
+The StopWatch's open issues (firmware, simulator, Atlas, bench, its daemon module) moved to
+[m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink/tree/main/issues)
+with the device (docs/design/SPLIT.md stage 4); its closed ones stay here as history. File a
+device issue there.
+
 ## Identify yourself
 
 Export these two variables before using the tool. They appear in every log line.
@@ -27,8 +32,8 @@ architecture, git revision and toolchain versions, plus the labels above.
 ## The tool
 
 ```sh
-scripts/issue new -t "Waking tap leaks into the UI" -s high -a firmware -p any -b - <<'EOF'
-What happens, how to reproduce it (file:line, simulator script, command), what should happen.
+scripts/issue new -t "Hook drops a stop event" -s high -a daemon -p any -b - <<'EOF'
+What happens, how to reproduce it (file:line, command), what should happen.
 EOF
 scripts/issue list                 # open and claimed issues (also: list fixed, list all)
 scripts/issue show ID
@@ -45,7 +50,7 @@ You may use a unique prefix of an ID.
 |---|---|
 | `status` | `open` → `claimed` → `fixed` / `wontfix` / `duplicate` (and `reopen`) |
 | `severity` | `high` (wrong action, data loss, security), `med` (wrong state, CI red), `low` |
-| `area` | `firmware daemon protocol simulator atlas board docs ci tools` |
+| `area` | `daemon protocol examples docs ci tools` |
 | `platforms` | where it reproduces: `any`, or a list such as `macos`, `linux`, `windows`, `esp32` |
 | `reported_on` / `verified_on` | platforms recorded automatically when the issue is filed and when it is fixed |
 
@@ -79,8 +84,5 @@ runs named ones; it wraps the commands below ([docs/conventions/](../docs/conven
 
 | Area | Command |
 |---|---|
-| firmware / simulator | `cmake -S simulator -B build/sim -G Ninja && cmake --build build/sim && ctest --test-dir build/sim -j 16 --output-on-failure` |
-| firmware (device) | `. ~/esp/esp-idf/export.sh && idf.py -C firmware build && python firmware/tools/check_dram.py` (internal RAM left for BLE; after a flash, read the boot log for asserts) |
 | daemon | `cd daemon && cargo fmt --check && cargo clippy --workspace -- -D warnings && cargo test --workspace` |
 | protocol | `uv run protocol/tools/validate_vectors.py && uv run protocol/tools/gen_vectors.py && git diff --exit-code protocol/vectors` |
-| atlas | `python3 atlas/tools/extract.py --check && node --test atlas/test/*.test.mjs` (after any firmware edit, run `python3 atlas/tools/extract.py` and commit `facts.json`) |

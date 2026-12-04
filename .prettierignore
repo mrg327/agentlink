@@ -2,13 +2,8 @@
 # Phase 1 formats only first-party *.js, *.mjs and *.ts; every other type Prettier knows is
 # listed below so a bare `prettier --check .` stays inside that scope.
 
-# Vendored and generated
-atlas/vendor/
-atlas/data/facts.json
-atlas/css/tokens.generated.css
+# Generated
 protocol/vectors/
-firmware/components/core/src/fonts/
-firmware/managed_components/
 **/package-lock.json
 
 # Dependencies and build output

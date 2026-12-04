@@ -1,0 +1,238 @@
+//! Core's state shared by every link task and source ([`CoreCtx`]), the device modules registered
+//! with it ([`Modules`]), and what core gives a module ([`CoreHost`]).
+
+use crate::broker::Broker;
+use crate::focus::{FocusDriver, ScrollDriver, SystemTerminal, Terminal};
+use crate::module::{Admit, Ctl, Device, DeviceModule, Host, LinkInfo, LinkTx, PreHello};
+use crate::registry::Registry;
+use crate::trace::{Dir, Trace};
+use crate::transport::Transport;
+use agentlink_proto::{Hello, HostInfo, HostOs, Message};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
+
+/// State shared by every link task.
+pub struct CoreCtx {
+    pub registry: Arc<Registry>,
+    pub broker: Arc<Broker>,
+    pub trace: Trace,
+    pub focus: Arc<dyn FocusDriver>,
+    pub scroll: Arc<dyn ScrollDriver>,
+    /// The agent's terminal as a keyboard, for quick replies and interrupt (typing.rs).
+    pub term: Arc<dyn Terminal>,
+    /// Quick replies offered in the welcome; `CmdOp::Type` names one by index.
+    pub replies: Vec<String>,
+    /// Speech to text for voice dictation (voice.rs); None when whisper.cpp is not installed.
+    pub stt: Option<crate::voice::Stt>,
+    /// Transcripts waiting for the user's hold (`CmdOp::Dictate`), by recording id.
+    pub transcripts: Mutex<crate::voice::Transcripts>,
+    /// Messages queued for sessions that cannot take input yet (queue.rs).
+    pub queue: crate::queue::Queue,
+    pub host: HostInfo,
+    /// Terminal commands shown as sessions (jobs.rs).
+    pub jobs: Arc<crate::jobs::Jobs>,
+    /// Connected, handshaken devices keyed by device uid, for `agentlink status`.
+    pub devices: Mutex<BTreeMap<String, Value>>,
+    /// The machine's pointer, driven by the watch's trackpad (pointer.rs, EXPERIMENTS.md).
+    pub pointer: Arc<dyn crate::pointer::Pointer>,
+    /// Trackpad failures answer at most once a second.
+    pub pointer_err: crate::pointer::ErrGate,
+    pub next_link: AtomicU64,
+    /// The device modules, registered before the first link is served.
+    modules: RwLock<Modules>,
+}
+
+impl CoreCtx {
+    pub fn new(
+        registry: Arc<Registry>,
+        broker: Arc<Broker>,
+        trace: Trace,
+        focus: Arc<dyn FocusDriver>,
+        scroll: Arc<dyn ScrollDriver>,
+    ) -> Self {
+        CoreCtx {
+            jobs: Arc::new(crate::jobs::Jobs::new(
+                Arc::clone(&registry),
+                crate::jobs::Config::from_env(),
+            )),
+            registry,
+            broker,
+            trace,
+            focus,
+            scroll,
+            term: Arc::new(SystemTerminal),
+            replies: crate::typing::load_replies(&crate::paths::home()),
+            stt: crate::voice::Stt::find(),
+            transcripts: Mutex::default(),
+            queue: crate::queue::Queue::default(),
+            host: host_info(),
+            devices: Mutex::default(),
+            pointer: crate::pointer::system(),
+            pointer_err: crate::pointer::ErrGate::default(),
+            next_link: AtomicU64::new(1),
+            modules: RwLock::default(),
+        }
+    }
+
+    /// The device modules, as registered so far.
+    pub fn modules(&self) -> Modules {
+        self.modules
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Registers a device module.
+    pub fn add_module(&self, module: Arc<dyn DeviceModule>) {
+        self.modules
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .push(module);
+    }
+}
+
+pub fn host_info() -> HostInfo {
+    let name = std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".into());
+    // FNV-1a over the hostname: stable 8-byte host id without extra dependencies.
+    let h = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let os = if cfg!(target_os = "macos") {
+        HostOs::Mac
+    } else if cfg!(windows) {
+        HostOs::Win
+    } else {
+        HostOs::Linux
+    };
+    HostInfo {
+        id: h.to_be_bytes(),
+        name,
+        os,
+    }
+}
+
+/// The registered device modules; each hook runs on every module in registration order.
+#[derive(Clone, Default)]
+pub struct Modules(Vec<Arc<dyn DeviceModule>>);
+
+impl Modules {
+    pub fn transports(&self) -> Vec<Box<dyn Transport>> {
+        self.0.iter().flat_map(|m| m.transports()).collect()
+    }
+
+    /// The shortest wait any module asks for.
+    pub fn hello_timeout(&self, link: &LinkInfo) -> Option<Duration> {
+        self.0.iter().filter_map(|m| m.hello_timeout(link)).min()
+    }
+
+    pub fn pre_hello(&self, link: &LinkInfo, ev: PreHello) {
+        for m in &self.0 {
+            m.pre_hello(link, ev);
+        }
+    }
+
+    /// The modules that refuse the device (indices): it is served only when none does. Every module
+    /// is asked, since a module may record or trace its verdict.
+    pub fn refusers(&self, link: &LinkInfo, hello: &Hello) -> Vec<usize> {
+        self.0
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.admit(link, hello) == Admit::Refuse)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Whether every module that refused the device serves it now.
+    pub fn readmit(&self, refusers: &[usize], link: &LinkInfo, hello: &Hello) -> bool {
+        refusers
+            .iter()
+            .all(|&i| self.0.get(i).is_none_or(|m| m.readmit(link, hello)))
+    }
+
+    pub fn on_hello(&self, dev: &Device<'_>) {
+        for m in &self.0 {
+            m.on_hello(dev);
+        }
+    }
+
+    pub fn on_link(&self, id: u64, tx: &LinkTx) {
+        for m in &self.0 {
+            m.on_link(id, tx.clone());
+        }
+    }
+
+    /// `None` once a module took the message.
+    pub fn on_message(&self, dev: &Device<'_>, msg: Message) -> Option<Message> {
+        self.0.iter().try_fold(msg, |msg, m| m.on_message(dev, msg))
+    }
+
+    pub fn link_down(&self, id: u64) {
+        for m in &self.0 {
+            m.link_down(id);
+        }
+    }
+
+    pub fn outbound(&self, msg: &mut Message) {
+        for m in &self.0 {
+            m.outbound(msg);
+        }
+    }
+
+    /// The first module that knows the request.
+    pub fn ctl(&self, name: &str, req: &Value) -> Option<Ctl> {
+        self.0.iter().find_map(|m| m.ctl(name, req))
+    }
+
+    pub fn status(&self) -> Map<String, Value> {
+        let mut out = Map::new();
+        for m in &self.0 {
+            out.extend(m.status());
+        }
+        out
+    }
+}
+
+/// What core gives a module ([`Host`]).
+pub struct CoreHost {
+    trace: Trace,
+    broker: Arc<Broker>,
+}
+
+impl CoreHost {
+    pub fn new(ctx: &CoreCtx) -> Self {
+        CoreHost {
+            trace: ctx.trace.clone(),
+            broker: Arc::clone(&ctx.broker),
+        }
+    }
+}
+
+impl Host for CoreHost {
+    fn home(&self) -> PathBuf {
+        crate::paths::home()
+    }
+
+    fn audit(&self, kind: &str, sid: Option<u64>, rid: Option<u64>, msg: Value) {
+        self.trace.audit(kind, sid, rid, msg);
+    }
+
+    fn note(&self, src: &str, kind: &str, msg: Value) {
+        self.trace
+            .record(src, Dir::Internal, kind, None, None, msg, None);
+    }
+
+    fn pending(&self) -> usize {
+        self.broker.pending().len()
+    }
+}
