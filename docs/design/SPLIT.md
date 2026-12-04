@@ -1,0 +1,243 @@
+---
+status: draft
+owner: architecture
+issue: 20261204-70c6
+last_reviewed: 2026-12-04
+summary: Core agentlink and per-device modules, split in stages that keep every check green
+---
+
+# Splitting core agentlink from the devices
+
+Code today: `daemon/` (core and StopWatch mixed), `firmware/`, `simulator/`, `bench/`, `protocol/`,
+`atlas/`, `design/`. Issue `20261204-70c6`. This is a plan; nothing here is built yet. Items marked
+**[ask]** are the owner's to decide (§2 lists the open ones with a recommendation).
+
+## 1. Problem
+
+The repository holds one product made of two things: **core agentlink**, the daemon and everything
+that takes in agent sessions (hooks, sources, the registry, the broker, answer windows, standing rules,
+jobs, presence, focus, remote sessions); and **a device**, today the M5 StopWatch (firmware, simulator,
+bench, board, and the daemon's transport, pairing, OTA and power code). The owner wants each device to
+become a module that core consumes, so a second device can be added without touching the StopWatch,
+and core can move without a firmware build.
+
+The two are not separated today, even inside the daemon:
+
+- `daemon/crates/agentlinkd/src/device.rs` (about 1.8 k lines of code, 2.8 k of tests) is both the
+  generic protocol host (handshake, session deltas, command dispatch) and the StopWatch's features
+  (trust and pairing at admission, OTA, bench, power, voice, keyboard, pointer, the watch's glyph
+  filter). Its `Shared` struct mixes core state (registry, broker, focus, jobs) with device state
+  (pairing, OTA, bench, power, pointer, speech).
+- Core modules reach into device ones: `hook_source.rs` holds `Ota` and `Bench` and routes the `ota`,
+  `bench`, `ble_seen` and `ble_pair` control requests; `main.rs` builds the status JSON from pairing,
+  power and device state; `queue.rs` uses `device::Shared`; `broker.rs` uses `watchtext::fit`.
+- The daemon compiles firmware sources into its tests (`watchtext.rs` `include_str!` of `model.h`,
+  `model.c`, `link_rx.c`), and its tests and 11 end-to-end tools read `protocol/vectors`.
+- Shared tools read both sides: `atlas/tools/extract.py` (firmware sources, the CDDL, the daemon's USB
+  and BLE code), `design/mote/gen.py` (writes into firmware, atlas and the CLI), `scripts/check
+  protocol` (regenerates the firmware's C codec), `structure.py` (rules over every directory).
+- The protocol has one linear minor version (0.25) for everything. A second device that wants session
+  deltas would have to claim a minor that also implies OTA (`fw_*`) and the power report, which are
+  gated on the minor alone.
+
+So a submodule split today would break `cargo test`, `scripts/check protocol`, the Atlas and the
+structure check at once.
+
+Goals:
+
+- Core builds, tests and runs with no device present, and a device module plugs in through one trait
+  and one protocol contract.
+- The StopWatch keeps working at every step: every `scripts/check` area and every `daemon/tools/*_e2e.py`
+  passes after each stage, and the watch needs no reflash until the protocol stage (§3.3).
+- A second device can declare what it supports and get only that, without claiming StopWatch features.
+- The boundary is checked by a script, so it cannot erode.
+
+Not goals:
+
+- A second device. This plan only makes room for one.
+- Dynamic plugins (loading a device as a shared library at run time): Rust has no stable ABI and the
+  repository's Rust rules assume static linking.
+- Rewriting the firmware. The firmware core (`firmware/components/core`) is already portable across
+  boards; it moves as a whole.
+
+## 2. Decisions
+
+Proposed, for the owner **[ask]**; each has a recommendation and its runner-up.
+
+- D1 **Stage it: boundary inside this repository first, repository split later.** Recommended over an
+  immediate submodule split, because the cross-reads above would break every check at once, and
+  because agents on several machines coordinate by `git pull --rebase` and a pushed `issue: claim`;
+  submodules add a second commit per change (the pin bump) and a `submodule update` that is easy to
+  forget. The in-repo boundary (§3.4) makes a later `git filter-repo` mechanical.
+- D2 **Protocol: a core base plus capability-gated extensions, all owned by core.** Recommended over
+  "fully core, one linear minor" (a new device would inherit every StopWatch feature) and over "a
+  protocol per device" (the daemon's broker, registry and gates speak one session/attention/command
+  language; a second device would copy about 90 % of the schema). The daemon is the one decoder for
+  every device, so the extension schemas live in core.
+- D3 **Device daemon code links in statically, as a crate behind a cargo feature** (`--features
+  stopwatch`, on by default). Recommended over a separate device process talking to core over IPC:
+  one tokio runtime, no new wire, and the device code is small (§3.2). A separate process stays
+  possible later if a device needs its own release cadence.
+- D4 **Keyboard, voice and pointer stay in core as optional "host input" capabilities** (behind cargo
+  features), because the action runs on the host (typing, speech to text, moving the pointer) and any
+  device with a touchscreen, keys or a microphone can use them. The StopWatch module only declares that
+  it has them. Runner-up: move them into the StopWatch module.
+- D5 **The Atlas stays in core** and reads the device through a configured device path (its watch is the
+  device's WASM build and facts). Runner-up: an Atlas per device.
+- D6 **One issue tracker, in core**, with device areas (`device:stopwatch`, and `firmware`, `sim`,
+  `bench`, `board` kept as sub-areas). Runner-up: a tracker per repository with cross-repository IDs.
+- D7 **The repository split (§3.5) waits for a trigger**: a second device, or the StopWatch needing a
+  separate release cadence or contributors. Until then the in-repo boundary gives the same isolation.
+
+## 3. Design
+
+### 3.1 Where things go
+
+| Area | Core | StopWatch module |
+|---|---|---|
+| Daemon crates | `agentlink-hook`, `agentlink-proto`, the CLI's core commands, `agentlinkd` (registry, broker, sources, hooks, IPC, standing rules, answer window, presence, prompt, typing, queue, jobs, turn, ask, last message, usage, graph, focus, scroll, keep-awake, remote, trace, paths, notify, deltas, transport, ws, the protocol host) | `agentlink-stopwatch` crate: `usb` (+frame), `ble` (+frag, seen), `pairing`, `trust`, `ota`, `fwcache`, `power`, `bench`, the watch glyph filter (`watchtext::for_watch`); `agentlink-delta` |
+| Host input (D4) | `keys`, `voice`, `pointer`, `agentlink-keys` (the StopWatch's key layout moves to the device) | declares the capabilities |
+| CLI | `status`, `hooks`, `trace`, `graph`, `remote`, `ssh`, `shell-init`, `decode`, `notify` | `pair`, `devices`, `ota`, `bench`, `power`, `device`, registered by the module |
+| Protocol | `protocol/` base and extensions, vectors, transport bindings (USB COBS and CRC, BLE fragmentation, WebSocket) as separate docs | its codec generation, its board constants (BLE UUIDs, USB VID/PID, MTU quirks), the OTA fixtures |
+| Firmware, simulator, bench, board | | `devices/stopwatch/{firmware,simulator,bench,board}` |
+| Atlas, `design/mote`, docs, issues, `scripts/check` | stay in core (D5, D6) | device design docs move with it (§3.4) |
+
+About 9 to 11 k lines of the daemon's Rust (a quarter of it) move to the module; core keeps about 25 k.
+
+### 3.2 The daemon seam
+
+`transport.rs` (`Transport`, `Link`: whole frames in and out) already makes USB, BLE and WebSocket
+pluggable, but it sits below the device logic: `accept_loop` hard-wires `device::run_link`, and
+admission and every device feature live inside it. The split needs a second seam above the protocol.
+
+**Core** keeps a *protocol host* carved out of `device.rs`: the handshake (hello, welcome, snapshot,
+pending attentions), `for_peer` (privacy and version filtering), the feature gates, `serve` (registry
+updates to deltas), `resync`, and the closed command set (focus, approve, deny, reply, answer, ack,
+snooze, unqueue, type, cancel, rerun, detail, scroll). It owns a `CoreCtx` (registry, broker, focus,
+scroll, terminal, jobs, queue, replies, trace, paths) that replaces `device::Shared`.
+
+**A device module** implements one trait, registered from `main` at start-up:
+
+```rust
+pub trait DeviceModule: Send + Sync {
+    fn transports(&self) -> Vec<Box<dyn Transport>>;          // USB, BLE, …
+    fn admit(&self, link: &LinkInfo, hello: &Hello) -> Admit; // trust, pairing, hello timeout
+    fn welcome_caps(&self, hello: &Hello) -> Caps;            // voice, keys, pointer
+    fn on_link(&self, link: LinkHandle);                      // a sender, a hold flag (OTA, bench)
+    fn on_message(&self, link: LinkId, msg: &Message) -> Handled; // fw_ack, power, dbg_*, …
+    fn outbound(&self, link: LinkId, msg: &mut Message);      // the glyph filter
+    fn ctl(&self, req: &CtlRequest) -> Option<CtlReply>;      // ota, bench, ble_seen, ble_pair
+    fn status(&self) -> serde_json::Value;                    // devices, pairing, power
+    fn register_cli(&self, cli: clap::Command) -> clap::Command;
+}
+```
+
+Core gives a module a read-only registry handle (snapshot and `subscribe()`), the command sink
+(`CoreCmds::dispatch`), host services (focus, terminal, pointer, paths, trace), and one privileged
+hook for the bench (inject scripted sessions, hold a link).
+
+The hard parts, in order: carving `device.rs` (most of its tests move with the host), replacing
+`Shared` with `CoreCtx` plus module state, removing the device routes from `hook_source.rs` and the
+device fields from the status JSON in `main.rs`, then the small tangles (`ota.rs` reads
+`device::FW_MINOR`, `queue.rs` uses `Shared`, `broker.rs` truncates with the watch's `fit` and needs a
+wire-level length cap from `agentlink-proto` instead).
+
+### 3.3 The protocol contract
+
+The protocol stays one schema owned by core (D2), with room for devices to differ:
+
+- **Number ranges** (extending PROTO-12 and PROTO-13): message types 1-31 base, 32-63 optional
+  extensions (voice, keys, pointer, fw, power), 64-95 debug; matching ranges for `cmd` ops and `caps`
+  keys. Today's types keep their numbers; the ranges apply to new ones.
+- **Capabilities gate every optional group**: `hello.caps.feats` becomes an open list of unsigned
+  integers (so adding a flag no longer needs a regenerated decoder on older devices), with new flags
+  `feature_ota`, `feature_power`, `feature_pointer`, `feature_graph`, `feature_usage`. The daemon sends
+  a group only when `minor >= X && feats.contains(F)`, for every group, not only voice, keys, debug and
+  scroll as today. An optional `caps.ext: {namespace: minor}` lets an extension version on its own.
+- **Files**: `protocol/agentlink.cddl` (base), `protocol/ext/*.cddl` (extensions), `protocol/transport/`
+  (USB, BLE, WebSocket framings), `protocol/vectors/base/` (every codec passes them) and
+  `protocol/vectors/ext/<ns>/` (codecs that claim the extension). Board constants (UUIDs, VID/PID,
+  MTU quirks) move to the device's docs; the OTA fixtures move with OTA.
+- **Consumption**: the daemon uses `agentlink-proto` (core). A device generates its own codec from the
+  core CDDL and the extensions it claims, commits the result (as the firmware does today, checked with
+  `--check`), and runs the base vectors plus its extensions' vectors.
+- **Generator first**: the planned name generator (PROTO-27) should land before this stage, so the
+  Rust, C, JavaScript and Python enum names come from the CDDL and the hand copies disappear.
+
+This is a protocol minor bump with sender-side gating (PROTO-19, PROTO-20): an old watch keeps working
+because the daemon infers its capabilities from its minor, and the next firmware sends the new flags.
+
+### 3.4 The in-repository boundary
+
+Move the StopWatch into `devices/stopwatch/` inside this repository:
+
+```text
+core:    daemon/  protocol/  atlas/  design/mote/  docs/  issues/  scripts/  tools/linux/
+device:  devices/stopwatch/{firmware, simulator, bench, board, daemon (agentlink-stopwatch crate),
+         docs (FIRMWARE, MOTION, BOARD, BENCH, GLYPHS, UI-*, UX-PROFILE, EXPERIMENTS, vendor pages)}
+```
+
+Shared docs stay in `docs/design/` (DESIGN, PROTOCOL, POWER, MULTI-LINK and the agent features:
+ANSWER-WINDOW, GAUGES, JOBS, LAST-MESSAGE, PRESENCE, REMOTE, STANDING-RULES, PI). Docs that specify both
+daemon logic and a watch screen keep the daemon half in core and link to the device half.
+
+A new structure rule makes the boundary measurable: **core never reads `devices/`**, except through
+the protocol, the declared generated outputs (the Atlas's `watch.wasm` and facts, `mote_look.h`), and a
+device root that tools take as a setting (`extract.py`, `gen.py`, `regen.sh`). The rule runs in
+`scripts/check structure` with a baseline that must reach zero before §3.5.
+
+The move is mostly mechanical but wide: about 1,800 path references (most in lint baselines, which a
+script re-keys), the six CI workflow path filters, `scripts/check`'s path-to-area map, `README.md`'s
+repository map, `structure.md`, `CODEOWNERS`, `.gitattributes`, and the commit areas in `changes.md`.
+History follows with `git log --follow`.
+
+### 3.5 The repository split (later, D7)
+
+When a trigger in D7 arrives: `git filter-repo --subdirectory-filter devices/stopwatch` makes a device
+repository with its history, and core includes it as a submodule at `devices/stopwatch` (core leads:
+the Atlas and the daemon's end-to-end tests need the device). The device repository runs its own
+firmware, simulator and bench CI against a pinned core checkout, and core's CI checks out submodules
+recursively. Because §3.4 already enforces the boundary, nothing but CI and the pin moves.
+
+### 3.6 Stages
+
+Each stage is one or more commits that leave every check green; the watch needs a reflash only at
+stage 3.
+
+| Stage | Work | Size | Device test |
+|---|---|---|---|
+| 0. Untangle | Replace `watchtext.rs`'s `include_str!` of firmware files with limits the firmware exports (a vectors-style fixture); `broker.rs` uses an `agentlink-proto` length cap; `ota.rs` stops reading `device::FW_MINOR`; `queue.rs` stops using `Shared`; `extract.py`, `gen.py` and `regen.sh` take a device root setting; the protocol check calls the device's regen through it | 1-2 days | none |
+| 1. Daemon seam | `CoreCtx` replaces `Shared`; `device.rs` becomes the protocol host plus the `DeviceModule` hooks; the `agentlink-stopwatch` crate holds usb, ble, pairing, trust, ota, fwcache, power, bench and the glyph filter; device control routes, status fields and CLI subcommands register through the module | 4-6 days | the existing end-to-end tools pass unchanged; one session on the watch (pair, approve, OTA, bench) |
+| 2. Protocol contract | PROTO-27 generator; number ranges; open `feats` and the new flags; capability gating for every group; `protocol/ext/` and split vectors; minor bump | 3-4 days | reflash: an old firmware still served, the new one declares its flags |
+| 3. In-repo boundary | Move to `devices/stopwatch/`; the "core never reads devices/" rule at zero; CI filters, check areas, docs, commit areas, issue areas | 2 days | none (paths only) |
+| 4. Repository split | `filter-repo`, submodule, CI on both sides (only on a D7 trigger) | 1 day plus CI | none |
+
+### 3.7 Safety and limits
+
+- No stage may change what the watch shows or what the daemon accepts: approvals stay hold-gated and
+  bound to their request, trust and pairing keep refusing unknown watches. Stage 1's seam must route
+  `admit` before any session data reaches a link.
+- Sender-side gating (PROTO-20) protects old firmware: a watch that declares no capability for a group
+  never receives it, because its decoder drops a message with an unknown key.
+- The protocol host stays the only place that speaks to links: a module adds messages through
+  `on_link` and `outbound`, never by writing to a link directly, so privacy filtering (`for_peer`) and
+  tracing apply to everything.
+
+## 4. Checks
+
+| Size | Test | Command |
+|---|---|---|
+| small | the protocol host with a fake module (admit refuses, `on_message` claims a type, `outbound` edits); `CoreCtx` without a module; capability gating per group | `cargo test -p agentlinkd`, `cargo test -p agentlink-stopwatch` |
+| small | core builds and tests with the StopWatch feature off | `cargo test -p agentlinkd --no-default-features` |
+| medium | every `daemon/tools/*_e2e.py` unchanged after stages 0-3; base and extension vectors in every codec; the boundary rule at zero | `scripts/check daemon protocol structure` |
+| medium | simulator and Atlas against the moved paths | `scripts/check sim atlas` |
+| large | one session on the watch after stages 1 and 2: pair, approve with a hold, OTA, a bench task; an old firmware against the new daemon | `agentlink pair`, `agentlink bench run bench/tasks/approve.txt` |
+
+## 5. Later
+
+- A device-agnostic "watch core" for other ESP32 boards: the firmware core is already board-portable
+  (`firmware/boards/`), so a second board could share `devices/stopwatch/firmware/components` before it
+  needs its own module.
+- The protocol's planned link security (§8 AEAD) belongs in the core protocol host, per link, for every
+  device.
+- Whether `agentlink-proto` is published as a crate once a device outside this repository needs it.
