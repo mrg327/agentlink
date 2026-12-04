@@ -1,0 +1,49 @@
+---
+id: 20261204-70c6
+title: Split core agentlink from per-device modules
+status: open
+severity: low
+area: docs
+platforms: any
+owner:
+created: 2026-12-04T17:34:45Z
+reporter: copilot-app/opus@mac-work
+reported_on: macos-arm64
+verified_on:
+gh:
+---
+
+## Summary
+
+Idea from the user (2026-12-04), filed for later; no plan yet.
+
+The daemon and the way it takes in agent sessions (hooks and
+integrations for Claude Code, Copilot CLI and desktop, the registry,
+broker, answer windows, standing rules) become "core agentlink". Each
+device (today the M5 StopWatch) moves to its own git module
+(submodule) that core agentlink consumes.
+
+Current layout, all in one repository: `daemon/` (agentlinkd,
+agentlink-hook, agentlink CLI, agentlink-proto, agentlink-delta,
+agentlink-keys), `protocol/` (CDDL schema and vectors), `firmware/`
+(ESP-IDF core + hal + boards), `simulator/`, `bench/`, `atlas/`.
+
+Likely boundary: the device protocol and transport interface. Core
+keeps agent sources, sessions and decisions; a device module brings its
+firmware, simulator, bench, and the transport/pairing side
+(agentlinkd `usb`, `ble`, `pairing`, `ota`, `fwcache`, `power`,
+`device`). Open: whether `protocol/` and agentlink-proto are core (a
+contract every device speaks) or per device.
+
+## Environment (reporter)
+
+- agent: copilot-app/opus
+- host: mac-work
+- platform: macos-arm64
+- os: macOS 26.5 (Darwin 25.5.0)
+- git: 3c468f8 matthew-ghere-vwusa-copilot-desktop-compat
+- toolchains: cc 21.0.0, cmake 4.4.5, ninja 1.13.2, node 26.13.0, python 3.15.2, sdl2 2.32.74
+
+## Log
+
+- 2026-12-04T17:34:45Z · copilot-app/opus@mac-work · macos-arm64 · 3c468f8: filed
