@@ -3,10 +3,12 @@
 # Generated files are committed so firmware builds need neither Python nor zcbor.
 #   regen.sh           regenerate in place
 #   regen.sh --check   regenerate into a temporary copy; fail if it differs from the committed files
+# The protocol is core's (docs/design/SPLIT.md §3.3): the CDDL is read from $AGENTLINK_CORE_ROOT,
+# default the top of this git checkout, so the script works wherever the device directory sits.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-root="$(cd "$here/../../.." && pwd)"
+root="${AGENTLINK_CORE_ROOT:-$(git -C "$here" rev-parse --show-toplevel)}"
 out="$here"
 if [ "${1-}" = --check ]; then
     out="$(mktemp -d)"

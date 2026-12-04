@@ -14,6 +14,7 @@ Python 3 stdlib only.
 """
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -22,7 +23,29 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT_JSON = ROOT / "atlas/data/facts.json"
 OUT_CSS = ROOT / "atlas/css/tokens.generated.css"
 
-CORE = "firmware/components/core/src/"
+
+def device_root() -> str:
+    """The device root (scripts/device-root, or $AGENTLINK_DEVICE_ROOT) as a path prefix.
+
+    Relative to the repository root: "" for the root itself, else e.g. "devices/stopwatch/".
+    """
+    val = os.environ.get("AGENTLINK_DEVICE_ROOT", "")
+    if not val:
+        for line in (ROOT / "scripts/device-root").read_text(encoding="utf-8").splitlines():
+            if line.strip() and not line.lstrip().startswith("#"):
+                val = line.strip()
+                break
+    p = Path(val or ".")
+    if p.is_absolute():
+        p = p.resolve().relative_to(ROOT)
+    rel = p.as_posix().strip("/")
+    return "" if rel in ("", ".") else rel + "/"
+
+
+DEVICE = device_root()
+
+CORE = DEVICE + "firmware/components/core/src/"
+BOARD = DEVICE + "firmware/boards/stopwatch/"
 SOURCES = {}
 _cache: dict[str, str] = {}
 
@@ -644,7 +667,7 @@ HAPTIC_MEANING = {
 
 def extract_haptics():
     rel = CORE + "feedback.c"
-    inp = "firmware/boards/stopwatch/input.cpp"
+    inp = BOARD + "input.cpp"
     duty = int(find(inp, r"#define HAPTIC_DUTY\s+(\d+)", "haptics.duty").group(1))
     kick_duty = int(find(inp, r"#define HAPTIC_KICK_DUTY\s+(\d+)", "haptics.kick_duty").group(1))
     kick_ms = int(find(inp, r"#define HAPTIC_KICK_MS\s+(\d+)", "haptics.kick_ms").group(1))
@@ -715,7 +738,7 @@ def extract_link():
         ),
         "silence_timeout_ms": int(
             find(
-                "firmware/boards/stopwatch/link_usb.cpp",
+                BOARD + "link_usb.cpp",
                 r"#define SILENCE_MS\s+(\d+)",
                 "link.silence_timeout_ms",
             ).group(1)
@@ -768,8 +791,8 @@ def extract_ble():
 
 
 def extract_display():
-    p = "firmware/boards/stopwatch/board_priv.h"
-    find("firmware/boards/stopwatch/display.cpp", r"466x466 round AMOLED", "display.shape")
+    p = BOARD + "board_priv.h"
+    find(BOARD + "display.cpp", r"466x466 round AMOLED", "display.shape")
     return {
         "width": int(find(p, r"#define SW_PANEL_W\s+(\d+)", "display.width").group(1)),
         "height": int(find(p, r"#define SW_PANEL_H\s+(\d+)", "display.height").group(1)),
