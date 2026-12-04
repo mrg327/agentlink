@@ -1,5 +1,5 @@
 ---
-status: draft
+status: accepted
 owner: architecture
 issue: 20261204-70c6
 last_reviewed: 2026-12-04
@@ -9,8 +9,9 @@ summary: Core agentlink and per-device modules, split in stages that keep every 
 # Splitting core agentlink from the devices
 
 Code today: `daemon/` (core and StopWatch mixed), `firmware/`, `simulator/`, `bench/`, `protocol/`,
-`atlas/`, `design/`. Issue `20261204-70c6`. This is a plan; nothing here is built yet. Items marked
-**[ask]** are the owner's to decide (§2 lists the open ones with a recommendation).
+`atlas/`, `design/`. Issue `20261204-70c6`. The owner accepted the decisions in §2 on 2026-12-04; stages 0-3 are tracked as
+`20261204-f887` and `20261204-737a` (stage 0 and 1), `20261204-ff51` (stage 2) and `20261204-c847`
+(stage 3).
 
 ## 1. Problem
 
@@ -62,7 +63,7 @@ Not goals:
 
 ## 2. Decisions
 
-Proposed, for the owner **[ask]**; each has a recommendation and its runner-up.
+Accepted by the owner on 2026-12-04, each over its runner-up.
 
 - D1 **Stage it: boundary inside this repository first, repository split later.** Recommended over an
   immediate submodule split, because the cross-reads above would break every check at once, and

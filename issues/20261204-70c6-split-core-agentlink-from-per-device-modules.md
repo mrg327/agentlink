@@ -1,11 +1,11 @@
 ---
 id: 20261204-70c6
 title: Split core agentlink from per-device modules
-status: open
+status: claimed
 severity: low
 area: docs
 platforms: any
-owner:
+owner: claude-code/cloud@cloud
 created: 2026-12-04T17:34:45Z
 reporter: copilot-app/opus@mac-work
 reported_on: macos-arm64
@@ -48,3 +48,4 @@ contract every device speaks) or per device.
 
 - 2026-12-04T17:34:45Z · copilot-app/opus@mac-work · macos-arm64 · 3c468f8: filed
 - 2026-12-04T17:57:47Z · claude-code/cloud@cloud · linux-x86_64 · 5f268a3+dirty: Plan: docs/design/SPLIT.md. Five stages (untangle, daemon seam, protocol contract, in-repo boundary under devices/stopwatch, repo split on a trigger); decisions D1-D7 await the owner.
+- 2026-12-04T17:59:14Z · claude-code/cloud@cloud · linux-x86_64 · c6bc1f5: claimed
