@@ -3,7 +3,7 @@
 use super::*;
 use agentlink_core::{Core, Link};
 use agentlink_proto::{
-    BenchOp, Cmd, CmdOp, CmdResult, DbgBench, DbgFrames, Envelope, Power, Version,
+    BenchOp, Cmd, CmdOp, CmdResult, DbgBench, DbgFrames, Envelope, Feats, Power, Version,
 };
 use anyhow::Result;
 use async_trait::async_trait;
@@ -364,4 +364,61 @@ fn control_requests_it_does_not_know_are_not_its_own() {
     assert_eq!(r, json!({"ota": "error", "msg": "missing path"}));
     let keys: Vec<String> = sw.status().keys().cloned().collect();
     assert_eq!(keys, ["unpaired", "power"]);
+}
+
+/// A hello at proto 0.`minor` that claims exactly `feats`.
+fn hello_feats(minor: u64, feats: &[Feature]) -> Vec<u8> {
+    let mut env = Envelope::from_bytes(&hello_with_minor("1.0.0", minor)).unwrap();
+    if let Message::Hello(h) = &mut env.msg {
+        h.caps.feats = Feats::from(feats.to_vec());
+    }
+    env.to_bytes().unwrap()
+}
+
+/// From proto 0.26 (`CAPS_MINOR`) firmware updates and power reports are only for a watch that
+/// claims them; a watch at 0.25 gets both, whatever its flags say, as before.
+#[tokio::test]
+async fn from_0_26_updates_and_power_reports_need_their_flags() {
+    let report = Power {
+        mv: 3900,
+        mvf: 3900,
+        vin: 0,
+        chg: false,
+        usb: false,
+        pct: 60,
+        on: 0,
+        dim: 0,
+        off: 0,
+        deep: 0,
+        lk: 0,
+        ble: 0,
+        itvl: 0,
+        seq: 0,
+        nd: 0,
+    };
+    let both = [Feature::Ota, Feature::Power];
+    for (i, (minor, feats, served)) in [
+        (25, &[][..], true),
+        (26, &[][..], false),
+        (26, &both[..], true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let sw = Arc::new(StopWatch::new(NullHost::at(&format!("gate{i}"))));
+        let core = core_with(&sw);
+        let mut d = spawn_link(&core, "test");
+        d.to_daemon.send(hello_feats(minor, feats)).unwrap();
+        d.next().await; // welcome
+        d.next().await; // snapshot
+        assert_eq!(sw.ota.has_devices(), served, "minor {minor}: updates");
+        let env = Envelope::new(10, Message::Power(report.clone()));
+        d.to_daemon.send(env.to_bytes().unwrap()).unwrap();
+        // a ping after it: once the pong is back, the report has been handled
+        let ping = Envelope::new(11, Message::Ping(agentlink_proto::Empty {}));
+        d.to_daemon.send(ping.to_bytes().unwrap()).unwrap();
+        while !matches!(d.next().await.msg, Message::Pong(_)) {}
+        let logged = sw.status()["power"].as_array().map_or(0, Vec::len);
+        assert_eq!(logged, usize::from(served), "minor {minor}: power");
+    }
 }

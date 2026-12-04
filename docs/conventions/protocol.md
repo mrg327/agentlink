@@ -93,7 +93,7 @@ follow mechanically from it.
 | `cmd_op_notify_done = 8` | `cmd_op_notify_done_m_c` | `LINK_OP_NOTIFY_DONE` | `CmdOp::NotifyDone` | `"notify_done"` |
 | `session` (map) | `struct session` | `session_t` | `Session` | — |
 | `session` key 8, `; tst` | `session_uint8uint` | `tst` | `tst` | `"tst"` |
-| `proto` minor | `hello_major_l_minor` | `LINK_PROTO_MINOR` in `link.h` | `PROTO: Version(0, 24)` | `[0, 24]` |
+| `proto` minor | `hello_major_l_minor` | `LINK_PROTO_MINOR` in `link.h` | `PROTO: Version(0, 26)` | `[0, 26]` |
 
 - **PROTO-7. Rust spells an enum as the UpperCamelCase of its CDDL name, a variant as the
   UpperCamelCase of the value without the enum prefix, a message as the UpperCamelCase of the `mt_`

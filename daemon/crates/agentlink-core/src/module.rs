@@ -26,13 +26,25 @@
 //! ```
 
 use crate::transport::Transport;
-use agentlink_proto::{Hello, Message};
+use agentlink_proto::{Feature, Hello, Message};
 use serde_json::{Map, Value};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
+
+/// The protocol minor from which a device's optional groups follow its feature flags.
+///
+/// From it (`caps.feats`, PROTOCOL.md §1): a device at this minor or later that does not claim a group gets
+/// nothing of it. An older device is taken to have every group its minor knows, as before.
+pub const CAPS_MINOR: u64 = 26;
+
+/// Whether the device that sent `hello` claims the optional group `f` (see [`CAPS_MINOR`]). The
+/// group's own minor is checked apart.
+pub(crate) fn claims(hello: &Hello, f: Feature) -> bool {
+    hello.proto.1 < CAPS_MINOR || hello.caps.feats.contains(&f)
+}
 
 /// A link as the host knows it before the device is admitted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +66,14 @@ pub struct Device<'a> {
     pub hello: &'a Hello,
     /// A module holds the link ([`ToLink::Hold`]): commands go to the module, not to core.
     pub held: bool,
+}
+
+impl Device<'_> {
+    /// Whether the device claims the optional group `f`: from [`CAPS_MINOR`] by its feature flags;
+    /// an older device is taken to have every group (its minor still gates each one).
+    pub fn claims(&self, f: Feature) -> bool {
+        claims(self.hello, f)
+    }
 }
 
 /// What happens before a link's hello, for a module that watches silent links.

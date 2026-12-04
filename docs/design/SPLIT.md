@@ -297,9 +297,13 @@ Done, and where it differs from the plan above:
   generated C names did not change.
 - **Vectors** that use a base message to exercise an extension's hook (`welcome_voice`, `cmd_kb_*`,
   `cmd_pointer_*`, …) live with that extension (`VECTOR_NS` in `gen_vectors.py`).
-- **Not done here** (deliberately, another agent is refactoring `agentlinkd`): the minor bump and the
-  per-group gates. The daemon still gates on the minor alone and ignores the new flags; the gates to
-  turn into `minor >= X && feats.contains(F)` are listed in issue 20261204-ff51's log.
+- **Minor bump and per-group gates** (done after stage 1 landed): proto 0.26 (`CAPS_MINOR` in
+  `agentlink_core`). From 0.26 each optional group needs its `<FEATURE>_MINOR` and its flag: voice
+  (welcome, audio), keys (as before), usage, graph, the trackpad (welcome and `cmd pointer`), `cmd
+  scroll`, and in the StopWatch's module firmware updates (`Ota`), power reports (`Power`) and the
+  bench (`Debug`, as before). A device below 0.26 is gated by its minor alone, exactly as before.
+  The base-only reference device gets no extension traffic. Old-peer vectors per gate (PROTO-20,
+  planned: phase 2) and `protocol/CHANGELOG.md` (PROTO-24, planned) are not done.
 - **Not done here**: board constants and the OTA fixtures stay where they are; the transport pages
   in `protocol/transport/` mark the StopWatch's constants as its own instead. They move in stage 3.
 - **Compatibility note.** A daemon before this change decodes `caps.feats` (key 8) as a closed enum
@@ -363,6 +367,8 @@ What the daemon side of stages 0 and 1 built differently from §3.2 and §3.6:
   fit and change what the watch shows for long text outside Latin-1.
 - **The watch's buffer sizes** are a fixture, `daemon/crates/agentlink-stopwatch/tests/watch_buffers.json`,
   kept honest against the firmware by `scripts/check.d/watch_buffers.py` (`scripts/check structure`).
+- **Feature gates for modules**: `Device::claims(Feature)` and `CAPS_MINOR` are public, so a module
+  gates its own groups the way core does (§3.9).
 
 ## 4. Checks
 

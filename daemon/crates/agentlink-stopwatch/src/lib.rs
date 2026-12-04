@@ -165,7 +165,10 @@ impl DeviceModule for StopWatch {
         let minor = dev.hello.proto.1;
         let fw = &dev.hello.dev.fw;
         let transport = dev.link.transport;
-        self.ota.hello(&key, dev.id, minor, fw, transport == "usb");
+        // a device that does not claim firmware updates is not offered one (CAPS_MINOR)
+        if dev.claims(Feature::Ota) {
+            self.ota.hello(&key, dev.id, minor, fw, transport == "usb");
+        }
         let debug = dev.hello.caps.feats.contains(&Feature::Debug);
         self.bench.hello(dev.id, &key, minor, debug, fw, transport);
     }
@@ -180,6 +183,8 @@ impl DeviceModule for StopWatch {
         let key = hex::encode(dev.hello.dev.uid);
         match msg {
             Message::FwAck(a) => self.ota.on_ack(&key, a),
+            // a report from a device that does not claim power reports is dropped
+            Message::Power(_) if !dev.claims(Feature::Power) => {}
             Message::Power(p) => {
                 // POWER.md: one CSV row per report, and the last one for `agentlink status`
                 let src = power::Source {
