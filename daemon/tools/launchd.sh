@@ -93,7 +93,7 @@ install)
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>$(xml "$PATH")</string>
-    <key>RUST_LOG</key><string>$(xml "${RUST_LOG:-agentlinkd=info}")</string>
+    <key>RUST_LOG</key><string>$(xml "${RUST_LOG:-agentlinkd=info,agentlink_core=info,agentlink_stopwatch=info}")</string>
 EOF
     env | grep '^AGENTLINK_' | while IFS='=' read -r k v; do
       printf '    <key>%s</key><string>%s</string>\n' "$k" "$(xml "$v")"
