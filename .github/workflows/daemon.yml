@@ -3,9 +3,9 @@ name: daemon
 on:
   push:
     branches: [main]
-    paths: ["daemon/**", "protocol/**", ".github/workflows/daemon.yml"]
+    paths: ["daemon/**", "protocol/**", "examples/**", ".github/workflows/daemon.yml"]
   pull_request:
-    paths: ["daemon/**", "protocol/**", ".github/workflows/daemon.yml"]
+    paths: ["daemon/**", "protocol/**", "examples/**", ".github/workflows/daemon.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -75,3 +75,19 @@ jobs:
         with:
           node-version: 24 # runs .ts without flags (so does 22.18 and newer)
       - run: node --test daemon/integrations/pi/*.test.ts
+
+  reference-device:
+    # The reference device and the conformance runner against a real agentlinkd: the e2e step of
+    # `scripts/check daemon` (daemon/tools/device_ws_e2e.py, docs/guide/build-a-device.md).
+    name: reference device (e2e)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux BLE dependencies
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: daemon
+      - uses: astral-sh/setup-uv@v6
+      - run: python3 daemon/tools/device_ws_e2e.py

@@ -52,6 +52,8 @@ area_steps() {
         # clippy with the workspace lint table, all three OS targets, against its baseline
         echo "step|.|cargo|python3 scripts/check.d/lint_rust.py"
         echo "step|daemon|cargo|cargo test --workspace"
+        # The reference device (examples/device-ws) and the conformance runner against agentlinkd
+        echo "step|.|cargo uv python3|python3 daemon/tools/device_ws_e2e.py"
         echo "step|.|node|node --test daemon/integrations/pi/*.test.ts"
         ;;
     protocol)
@@ -105,7 +107,7 @@ areas_for_path() {
     firmware/*) echo "sim firmware atlas" ;;
     simulator/*) echo "sim" ;;
     daemon/crates/agentlinkd/src/*) echo "daemon atlas" ;;
-    daemon/*) echo "daemon" ;;
+    daemon/* | examples/*) echo "daemon" ;;
     protocol/*) echo "protocol daemon sim firmware atlas" ;;
     atlas/* | index.html) echo "atlas" ;;
     esac
@@ -184,7 +186,7 @@ list_areas() {
     echo "cargo fmt out."
     echo
     echo "--changed maps paths to areas: firmware/ -> sim firmware atlas; simulator/ -> sim;"
-    echo "daemon/ -> daemon (agentlinkd/src also atlas); protocol/ -> protocol daemon sim firmware"
+    echo "daemon/ and examples/ -> daemon (agentlinkd/src also atlas); protocol/ -> protocol daemon sim firmware"
     echo "atlas; atlas/ and index.html -> atlas; docs/ and *.md -> docs; any C, C++, Python,"
     echo "JS/TS or Rust file or formatter config -> format; a workflow -> its area (checks.yml ->"
     echo "format docs)."
