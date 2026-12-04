@@ -12,13 +12,7 @@ const globals = require('globals');
 // ESLint requires a default export here (JS-7 exception).
 export default [
   {
-    ignores: [
-      'devices/stopwatch/atlas/vendor/**',
-      '**/node_modules/**',
-      '**/build/**',
-      'devices/stopwatch/firmware/managed_components/**',
-      'daemon/integrations/pi/**',
-    ],
+    ignores: ['**/node_modules/**', '**/build/**', 'daemon/integrations/pi/**'],
   },
   { files: ['**/*.js', '**/*.mjs'], ...js.configs.recommended },
   { files: ['**/*.js', '**/*.mjs'], ...jsdoc.configs['flat/recommended-typescript-flavor-error'] },
@@ -44,16 +38,8 @@ export default [
       'jsdoc/require-jsdoc': ['error', { publicOnly: true }],
     },
   },
-  { files: ['devices/stopwatch/atlas/js/**'], languageOptions: { globals: globals.browser } },
   {
-    files: [
-      'devices/stopwatch/atlas/test/**',
-      'devices/stopwatch/atlas/tools/**',
-      'tools/**',
-      'devices/stopwatch/tools/**',
-      'devices/stopwatch/firmware/tools/**',
-      'eslint.config.mjs',
-    ],
+    files: ['tools/**', 'eslint.config.mjs'],
     languageOptions: { globals: globals.node },
   },
   { files: ['eslint.config.mjs'], rules: { 'no-restricted-syntax': 'off' } },

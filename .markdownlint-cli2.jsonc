@@ -19,16 +19,6 @@
   },
   "gitignore": true,
   "ignores": [
-    // Vendored docs mirrored by devices/stopwatch/scripts/fetch_docs.py (DOC-4)
-    "devices/stopwatch/docs/StopWatch.md",
-    "devices/stopwatch/docs/arduino/**",
-    "devices/stopwatch/docs/esp_idf/**",
-    "devices/stopwatch/docs/github/**",
-    "devices/stopwatch/docs/guide/restore_factory.md",
-    "devices/stopwatch/docs/guide/usage.md",
-    "devices/stopwatch/docs/guide/xiaozhi_voice_assistant.md",
-    "devices/stopwatch/docs/tools/**",
-    "devices/stopwatch/docs/uiflow2/**",
     // Issue files: front matter and log written by scripts/issue, bodies are free-form notes from
     // many agents (DOC-23 exempts them). issues/README.md is checked.
     "issues/2*.md",

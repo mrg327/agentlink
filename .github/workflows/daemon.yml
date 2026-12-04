@@ -3,9 +3,9 @@ name: daemon
 on:
   push:
     branches: [main]
-    paths: ["daemon/**", "devices/stopwatch/daemon/**", "protocol/**", "examples/**", ".github/workflows/daemon.yml"]
+    paths: ["daemon/**", "protocol/**", "examples/**", ".github/workflows/daemon.yml"]
   pull_request:
-    paths: ["daemon/**", "devices/stopwatch/daemon/**", "protocol/**", "examples/**", ".github/workflows/daemon.yml"]
+    paths: ["daemon/**", "protocol/**", "examples/**", ".github/workflows/daemon.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -31,9 +31,6 @@ jobs:
         working-directory: daemon
     steps:
       - uses: actions/checkout@v4
-      - name: Install Linux BLE dependencies
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -55,8 +52,6 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/daemon/target
     steps:
       - uses: actions/checkout@v4
-      - name: Install Linux BLE dependencies
-        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
       - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: clippy
@@ -83,8 +78,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Linux BLE dependencies
-        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

@@ -6,17 +6,13 @@ Reads protocol/agentlink.cddl and protocol/ext/*.cddl (rule names, `name = N` co
 
   daemon/crates/agentlink-proto/src/enums.rs     Rust enums (`uint_enum!`)
   daemon/crates/agentlink-proto/src/messages.rs  Rust message table (`messages!`, envelope.rs)
-  <device>/atlas/js/proto/names.generated.js     JS `ENUMS`, `MSG_TYPES`, `MSG_NS`
   protocol/tools/gen_vectors.py                  Python `MT` and `MT_NS` (between GENERATED lines)
-  <device>/firmware/components/agentlink_proto/include/agentlink_names.h   C enums (`al_*_t`)
-
-<device> is the device root (scripts/device-root, or $AGENTLINK_DEVICE_ROOT).
 
   python3 protocol/tools/gen_names.py           regenerate every output
   python3 protocol/tools/gen_names.py --check   exit 1 if a committed output differs
                                                 (run by scripts/check protocol)
 
-A device outside this repository generates its own names from a pinned core checkout: it names
+A device generates its own names (C, JS, Python) from a pinned core checkout: it names
 the CDDL files (the base first, then the extensions it claims) and an output directory, and picks
 the languages (default c, js and py):
 
@@ -33,7 +29,6 @@ Python 3.11 stdlib only.
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import sys
 from collections.abc import Callable
@@ -47,9 +42,7 @@ EXT_GLOB = "protocol/ext/*.cddl"
 
 OUT_RUST_ENUMS = "daemon/crates/agentlink-proto/src/enums.rs"
 OUT_RUST_MESSAGES = "daemon/crates/agentlink-proto/src/messages.rs"
-OUT_JS = "atlas/js/proto/names.generated.js"
 OUT_PY = "protocol/tools/gen_vectors.py"
-OUT_C = "firmware/components/agentlink_proto/include/agentlink_names.h"
 
 PY_BEGIN = "# BEGIN GENERATED"
 PY_END = "# END GENERATED"
@@ -61,24 +54,6 @@ RUST_WIDTH = 100
 
 class CddlError(ValueError):
     """The CDDL does not have the shape the generator reads."""
-
-
-def device_root() -> str:
-    """The device root (scripts/device-root, or $AGENTLINK_DEVICE_ROOT) as a path prefix.
-
-    Relative to the repository root: "" for the root itself, else the directory and a slash.
-    """
-    val = os.environ.get("AGENTLINK_DEVICE_ROOT", "")
-    if not val:
-        for line in (ROOT / "scripts/device-root").read_text(encoding="utf-8").splitlines():
-            if line.strip() and not line.lstrip().startswith("#"):
-                val = line.strip()
-                break
-    p = Path(val or ".")
-    if p.is_absolute():
-        p = p.resolve().relative_to(ROOT)
-    rel = p.as_posix().strip("/")
-    return "" if rel in ("", ".") else rel + "/"
 
 
 @dataclass
@@ -410,9 +385,7 @@ def repo_outputs(schema: Schema) -> dict[Path, str]:
     return {
         ROOT / OUT_RUST_ENUMS: gen_rust_enums(schema),
         ROOT / OUT_RUST_MESSAGES: gen_rust_messages(schema),
-        ROOT / (device_root() + OUT_JS): gen_js(schema),
         ROOT / OUT_PY: gen_py(schema, py),
-        ROOT / (device_root() + OUT_C): gen_c(schema),
     }
 
 

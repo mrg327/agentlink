@@ -1,7 +1,0 @@
-# The device root: where the device's firmware/, simulator/, bench/ and atlas/ live, relative to
-# the repository root (docs/design/SPLIT.md §3.4). Core tools read it instead of naming device
-# paths: protocol/tools/gen_names.py, scripts/check (the device's steps) and the checks in
-# scripts/check.d (structure, lint, docs). The environment variable AGENTLINK_DEVICE_ROOT
-# overrides it. The first line that is not blank or a comment is the value; "." is the
-# repository root. Stage 4 of the split takes the device out of this repository.
-devices/stopwatch

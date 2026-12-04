@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import os
 import re
 import subprocess
 import sys
@@ -40,32 +39,12 @@ BASELINE = HERE / "baselines" / "doc_coverage.txt"
 RULES = {"c": "C-DOC-02", "rust": "RS-31", "py": "PY-21", "js": "JS-15"}
 
 
-def device_prefix(root: str | os.PathLike[str]) -> str:
-    """The device root (scripts/device-root, or $AGENTLINK_DEVICE_ROOT) as a path prefix.
-
-    "" for the repository root, else the directory with a trailing slash.
-    """
-    val = os.environ.get("AGENTLINK_DEVICE_ROOT", "")
-    if not val:
-        with open(os.path.join(root, "scripts", "device-root"), encoding="utf-8") as f:
-            val = next((s.strip() for s in f if s.strip() and not s.lstrip().startswith("#")), "")
-    val = val.strip().strip("/")
-    return "" if val in ("", ".") else val + "/"
-
-
-# Device paths (the firmware, the Atlas, the device's crates) sit under the device root.
-DEV = device_prefix(HERE.parent.parent)
 RUST_CRATES = (
     "daemon/crates/agentlink-proto",
     "daemon/crates/agentlink-keys",
-    f"{DEV}daemon/crates/agentlink-delta",
 )
 JS_ROOTS = (
-    f"{DEV}atlas/js/",
-    f"{DEV}atlas/tools/",
     "tools/",
-    f"{DEV}tools/",
-    f"{DEV}firmware/tools/",
     "daemon/integrations/",
 )
 
@@ -111,7 +90,7 @@ def repo_files(root: Path) -> list[str]:
 # ---- C -------------------------------------------------------------------------------------------
 
 C_HEADER_RE = re.compile(
-    rf"^{re.escape(DEV)}firmware/(components/[^/]+/include|boards/[^/]+/[^/]+/include)/[^/]+\.h$"
+    r"^firmware/(components/[^/]+/include|boards/[^/]+/[^/]+/include)/[^/]+\.h$"
 )
 C_EXCLUDE_RE = re.compile(r"/(zcbor_|agentlink_codec_|agentlink_names)[^/]*\.h$")
 

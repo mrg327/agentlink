@@ -48,23 +48,3 @@ trim_trailing_whitespace = false
 [*.patch]
 trim_trailing_whitespace = unset
 insert_final_newline = unset
-
-# Vendored and generated code keeps its upstream style.
-[devices/stopwatch/firmware/components/core/third_party/**]
-indent_style = unset
-indent_size = unset
-trim_trailing_whitespace = unset
-insert_final_newline = unset
-max_line_length = unset
-
-[devices/stopwatch/firmware/components/agentlink_proto/{include,src}/{zcbor_*,agentlink_codec_*}]
-indent_style = unset
-indent_size = unset
-trim_trailing_whitespace = unset
-insert_final_newline = unset
-max_line_length = unset
-
-# Pages fetched from the vendor by devices/stopwatch/scripts/fetch_docs.py.
-[docs/{StopWatch.md,arduino/**,esp_idf/**,github/**,guide/**,uiflow2/**}]
-trim_trailing_whitespace = unset
-insert_final_newline = unset

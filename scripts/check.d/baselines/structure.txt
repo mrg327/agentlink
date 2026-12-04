@@ -1,4 +1,2 @@
 # Known findings of scripts/check.d/structure.py: `RULE-ID key`, one per line.
 # This list only shrinks. Fix one, then delete its line (or --update-baseline).
-S-CORE-03 devices/stopwatch/firmware/components/core/src/ui_ring.c power.h
-S-CORE-03 devices/stopwatch/firmware/components/core/src/ui_theme.c app.h

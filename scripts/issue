@@ -25,7 +25,7 @@ set -eu
 ROOT=$(git rev-parse --show-toplevel)
 DIR="$ROOT/issues"
 SEVERITIES="high med low"
-AREAS="firmware daemon protocol simulator atlas board docs ci tools"
+AREAS="daemon protocol examples docs ci tools"
 STATUSES="open claimed fixed wontfix duplicate"
 
 die() { echo "issue: $*" >&2; exit 1; }
