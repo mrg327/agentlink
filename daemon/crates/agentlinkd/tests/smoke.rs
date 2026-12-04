@@ -17,7 +17,7 @@ impl Drop for Daemon {
 
 fn vector_bytes(name: &str) -> Vec<u8> {
     let p = format!(
-        "{}/../../../protocol/vectors/{name}.json",
+        "{}/../../../protocol/vectors/base/{name}.json",
         env!("CARGO_MANIFEST_DIR")
     );
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();

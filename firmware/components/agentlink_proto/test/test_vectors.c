@@ -1,5 +1,6 @@
-/* Decodes the `cbor_hex` of every vector json file in protocol/vectors and checks that re-encoding
- * gives the same bytes. usage: test_vectors <vectors-dir> */
+/* Decodes the `cbor_hex` of every vector json file in the given directories (protocol/vectors/base
+ * and the vectors/ext/<ns> of each extension the codec claims) and checks that re-encoding gives
+ * the same bytes. usage: test_vectors <vectors-dir>... */
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -88,28 +89,35 @@ static int check_vector(const char *path, const char *name)
     return 0;
 }
 
-int main(int argc, char **argv)
+static int check_dir(const char *dir, int *total)
 {
-    if (argc < 2) {
-        fprintf(stderr, "usage: %s <vectors-dir>\n", argv[0]);
-        return 2;
-    }
-    DIR *d = opendir(argv[1]);
+    DIR *d = opendir(dir);
     if (!d) {
-        perror("opendir");
-        return 2;
+        perror(dir);
+        return 1;
     }
-    int failed = 0, total = 0;
+    int failed = 0;
     struct dirent *e;
     while ((e = readdir(d))) {
         size_t l = strlen(e->d_name);
         if (l < 6 || strcmp(e->d_name + l - 5, ".json") != 0) continue;
         char path[1024];
-        snprintf(path, sizeof path, "%s/%s", argv[1], e->d_name);
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
         failed += check_vector(path, e->d_name);
-        total++;
+        (*total)++;
     }
     closedir(d);
+    return failed;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 2) {
+        fprintf(stderr, "usage: %s <vectors-dir>...\n", argv[0]);
+        return 2;
+    }
+    int failed = 0, total = 0;
+    for (int i = 1; i < argc; i++) failed += check_dir(argv[i], &total);
     printf("%d vectors, %d failed\n", total, failed);
     return (failed || total == 0) ? 1 : 0;
 }

@@ -20,7 +20,7 @@ cargo test -p agentlink-proto            # from daemon/: tests/vectors.rs reads 
 | `src/enums.rs`, `src/messages.rs` | Enums and the message table, generated from the CDDL by `protocol/tools/gen_names.py` (PROTO-27). Do not edit |
 | `src/enum_impls.rs` | Methods on the generated enums (Claude Code's names) |
 | `src/battery.rs` | The LiPo voltage curve and the power log's columns ([POWER.md](../../../docs/design/POWER.md)) |
-| `tests/vectors.rs` | Round trip of every `protocol/vectors/*.json` |
+| `tests/vectors.rs` | Round trip of every vector in `protocol/vectors/base` and `vectors/ext/*` (the daemon claims every extension) |
 
 ## Rules that bind it
 

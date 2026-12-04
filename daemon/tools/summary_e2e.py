@@ -28,7 +28,9 @@ env = dict(
 for k in list(env):
     if k.startswith("KITTY") or k in ("TMUX", "TMUX_PANE", "AGENTLINK_REMOTE"):
         del env[k]
-hello_vec = bytes.fromhex(json.load(open(f"{REPO}/protocol/vectors/hello_sim.json"))["cbor_hex"])
+hello_vec = bytes.fromhex(
+    json.load(open(f"{REPO}/protocol/vectors/base/hello_sim.json"))["cbor_hex"]
+)
 SID, SECRET = "e2e-turn", "secret-file-name-xyz"
 KEYS = (30, 31, 32, 33, 34)
 

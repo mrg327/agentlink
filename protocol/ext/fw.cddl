@@ -1,0 +1,54 @@
+; agentlink extension `fw`. Firmware update (PROTOCOL.md §6c, FIRMWARE.md §9): the daemon pushes a signed image.
+; Claimed by feature_ota. No hook in the base.
+; A codec for a device that claims it is generated from agentlink.cddl plus this file
+; (protocol/README.md); the vectors are in vectors/ext/fw/.
+
+envelope /= msg_fw_begin / msg_fw_chunk / msg_fw_ack
+
+msg_fw_begin             = { 0 => mt_fw_begin, hdr, 3 => fw_begin }
+msg_fw_chunk             = { 0 => mt_fw_chunk, hdr, 3 => fw_chunk }
+msg_fw_ack               = { 0 => mt_fw_ack, hdr, 3 => fw_ack }
+
+mt_fw_begin = 24
+mt_fw_chunk = 25
+mt_fw_ack = 26
+
+; ───────────────────────── firmware update (proto 0.15, FIRMWARE.md §9) ─────────────────────────
+; The daemon pushes a signed app image into the device's spare app slot; only to devices with proto >= 0.15.
+; The device answers every fw_begin and fw_chunk with fw_ack; `next` is the offset it wants next, so a lost
+; or out-of-order chunk is simply sent again from there. The daemon keeps at most 4 chunks unanswered.
+fw_begin = {
+  0 => uint,               ; size   the image's length in bytes; 0 = stop the transfer in progress
+  1 => bstr .size 32,      ; sha    SHA-256 of the whole image: a begin naming the image already in progress
+                           ;        (same sha and size) resumes it at the device's `next`
+  ? 2 => tstr,             ; ver    the image's version (its app description), <= 32 chars, for the screen
+  ? 3 => fw_patch          ; patch  (proto 0.21) the chunks carry a patch against the running image, not
+                           ;        the image itself; `size` and `sha` still describe the rebuilt image
+}
+; A detools sequential patch (bsdiff, heatshrink window 11 lookahead 10). The device rebuilds the image from the
+; first `bsize` bytes of its running app slot; if their SHA-256 is not `base` it acks bad "Base mismatch".
+fw_patch = {
+  0 => uint,               ; psize  the patch's length in bytes
+  1 => bstr .size 32,      ; base   SHA-256 of the base image (the first bsize bytes of the running slot)
+  2 => uint                ; bsize  the base image's length in bytes
+}
+fw_chunk = {
+  0 => uint,                 ; off    byte offset of this chunk in the image (in the patch, with fw_begin.patch)
+  1 => bstr .size (0..2048)  ; data
+}
+fw_ack = {
+  0 => fw_status,   ; st
+  1 => uint,        ; next   bytes received and written so far: the offset the device wants next (a patch
+                    ;        offset, with fw_begin.patch)
+  ? 2 => tstr       ; msg    why, for busy / bad / fail / stopped, <= 48 chars
+}
+fw_status = fw_status_go / fw_status_done / fw_status_busy / fw_status_bad / fw_status_fail /
+  fw_status_stopped
+fw_status_go = 0        ; send from `next`
+fw_status_done = 1      ; the whole image arrived and was verified (hash, signature); it boots next and the
+                        ; device restarts about a second after this ack
+fw_status_busy = 2      ; not now (recording, low battery, cannot update itself): nothing was written
+fw_status_bad = 3       ; the image was refused (size, not an app image, signature); the transfer is over
+fw_status_fail = 4      ; writing the flash failed; the transfer is over
+fw_status_stopped = 5   ; the transfer ended without an image: a begin with size 0, the user cancelled on the
+                        ; device, or no chunk came for 30 s. May be sent unasked

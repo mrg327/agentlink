@@ -121,13 +121,19 @@ def extract_palette():
 
 # ───────────────────────── protocol (CDDL) ─────────────────────────
 CDDL = "protocol/agentlink.cddl"
+# The base and every extension (protocol/ext/*.cddl); the Atlas shows the whole protocol.
+CDDLS = [
+    CDDL,
+    *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "protocol/ext").glob("*.cddl")),
+]
 
 
 def cddl_enum(prefix):
     """`prefix_name = N` lines → {N: name}."""
     out = {}
-    for m in re.finditer(rf"^{prefix}_(\w+)\s*=\s*(\d+)\s*$", text(CDDL), re.M):
-        out[int(m.group(2))] = m.group(1)
+    for rel in CDDLS:
+        for m in re.finditer(rf"^{prefix}_(\w+)\s*=\s*(\d+)\s*$", text(rel), re.M):
+            out[int(m.group(2))] = m.group(1)
     if not out:
         raise Drift(f"no CDDL enum with prefix {prefix}_ in {CDDL}")
     return out
@@ -249,8 +255,11 @@ MSG_EDITORIAL = {
 
 def parse_cddl_block(name):
     """Fields of `name = { ... }` as [{key, type, note}] using the trailing comments."""
-    m = re.search(rf"^{name}\s*=\s*\{{(.*?)^\}}", text(CDDL), re.M | re.S)
-    if not m:
+    for rel in CDDLS:
+        m = re.search(rf"^{name}\s*=\s*\{{(.*?)^\}}", text(rel), re.M | re.S)
+        if m:
+            break
+    else:
         return []
     fields = []
     for ln in m.group(1).split("\n"):
@@ -271,8 +280,9 @@ def parse_cddl_block(name):
 
 def extract_messages():
     ids = {}
-    for m in re.finditer(r"^mt_(\w+)\s*=\s*(\d+)\s*$", text(CDDL), re.M):
-        ids[m.group(1)] = (int(m.group(2)), line_of(CDDL, m.start()))
+    for rel in CDDLS:
+        for m in re.finditer(r"^mt_(\w+)\s*=\s*(\d+)\s*$", text(rel), re.M):
+            ids[m.group(1)] = (int(m.group(2)), f"{rel}:{line_of(rel, m.start())}")
     if not ids:
         raise Drift(f"no mt_* message types in {CDDL}")
     missing = sorted(set(ids) - set(MSG_EDITORIAL))
@@ -304,7 +314,7 @@ def extract_messages():
                 "dir": d,
                 "summary": s,
                 "fields": parse_cddl_block(body) if body else [],
-                "source": f"{CDDL}:{ln}",
+                "source": ln,
             }
         )
     SOURCES["messages"] = f"{CDDL}:1"

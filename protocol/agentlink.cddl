@@ -1,6 +1,15 @@
-; agentlink protocol 0.25 — single source of truth. The version is [major, minor] in hello and welcome;
-; its history is the comment above hello_major_l_minor in firmware/components/core/src/link_tx.c.
+; agentlink protocol 0.25, the base. Normative together with the extensions in ext/*.cddl
+; (protocol/README.md): a codec is generated from this file plus the extensions its device claims.
+; The version is [major, minor] in hello and welcome; its history is the comment above
+; hello_major_l_minor in firmware/components/core/src/link_tx.c.
 ; See docs/design/PROTOCOL.md for semantics. Integer keys; symbolic names in comments.
+; Number ranges (docs/conventions/protocol.md PROTO-13), for new numbers; existing ones keep theirs:
+;   message types  1-31 base, 32-63 extensions, 64-95 debug (the debug extension)
+;   cmd ops        0-31 base, 32-63 extensions, 64-95 debug
+;   caps keys      0-31 base, 32-63 extensions
+; Today's extension types (16-28) and ops (12-16, 20, 21) predate the ranges and keep their numbers.
+; An extension owns its message types and bodies; base maps carry its hook points (a welcome bool, a
+; cmd op, a $socket for a cmd argument). Its flag in caps.feats says a device supports it.
 ; Compatibility rests on the sender (docs/conventions/protocol.md §6): the device's decoder drops a message
 ; with a key, enum value or type it does not know, so a sender never sends what the peer's minor does not
 ; know. Other decoders (the daemon's, Atlas) skip unknown keys and types.
@@ -14,15 +23,10 @@
 ; schema, which makes the envelope a discriminated union.
 ;   { 0: t, 1: id, ?2: re, 3: body }
 ;   id = sender's monotonic per-link message counter; re = id this message replies to.
+;   Each extension adds its messages with `envelope /= msg_…`.
 envelope = msg_hello / msg_welcome / msg_snapshot / msg_session_upd / msg_gone
          / msg_attention / msg_clear / msg_cmd / msg_result / msg_detail
          / msg_cfg / msg_batt / msg_ping / msg_pong / msg_log
-         / msg_audio_start / msg_audio / msg_audio_end / msg_transcript
-         / msg_kb_start / msg_kb_stroke / msg_kb_cands / msg_usage
-         / msg_fw_begin / msg_fw_chunk / msg_fw_ack / msg_power / msg_graph
-         / msg_dbg_ui_state_req / msg_dbg_ui_state / msg_dbg_screenshot_req
-         / msg_dbg_screenshot_chunk / msg_dbg_inject_input / msg_dbg_set_log_level
-         / msg_dbg_touch / msg_dbg_bench / msg_dbg_frames
 
 hdr = (1 => uint, ? 2 => uint)
 
@@ -41,30 +45,8 @@ msg_batt                 = { 0 => mt_batt, hdr, 3 => batt }
 msg_ping                 = { 0 => mt_ping, hdr, 3 => empty }
 msg_pong                 = { 0 => mt_pong, hdr, 3 => empty }
 msg_log                  = { 0 => mt_log, hdr, 3 => log }
-msg_audio_start          = { 0 => mt_audio_start, hdr, 3 => audio_start }
-msg_audio                = { 0 => mt_audio, hdr, 3 => audio }
-msg_audio_end            = { 0 => mt_audio_end, hdr, 3 => audio_end }
-msg_transcript           = { 0 => mt_transcript, hdr, 3 => transcript }
-msg_kb_start             = { 0 => mt_kb_start, hdr, 3 => kb_start }
-msg_kb_stroke            = { 0 => mt_kb_stroke, hdr, 3 => kb_stroke }
-msg_kb_cands             = { 0 => mt_kb_cands, hdr, 3 => kb_cands }
-msg_usage                = { 0 => mt_usage, hdr, 3 => usage }
-msg_fw_begin             = { 0 => mt_fw_begin, hdr, 3 => fw_begin }
-msg_fw_chunk             = { 0 => mt_fw_chunk, hdr, 3 => fw_chunk }
-msg_fw_ack               = { 0 => mt_fw_ack, hdr, 3 => fw_ack }
-msg_power                = { 0 => mt_power, hdr, 3 => power }
-msg_graph                = { 0 => mt_graph, hdr, 3 => graph }
-msg_dbg_ui_state_req     = { 0 => mt_dbg_ui_state_req, hdr, 3 => empty }
-msg_dbg_ui_state         = { 0 => mt_dbg_ui_state, hdr, 3 => dbg_ui_state }
-msg_dbg_screenshot_req   = { 0 => mt_dbg_screenshot_req, hdr, 3 => empty }
-msg_dbg_screenshot_chunk = { 0 => mt_dbg_screenshot_chunk, hdr, 3 => dbg_screenshot_chunk }
-msg_dbg_inject_input     = { 0 => mt_dbg_inject_input, hdr, 3 => dbg_inject_input }
-msg_dbg_set_log_level    = { 0 => mt_dbg_set_log_level, hdr, 3 => dbg_set_log_level }
-msg_dbg_touch            = { 0 => mt_dbg_touch, hdr, 3 => dbg_touch }
-msg_dbg_bench            = { 0 => mt_dbg_bench, hdr, 3 => dbg_bench }
-msg_dbg_frames           = { 0 => mt_dbg_frames, hdr, 3 => dbg_frames }
 
-; types 64+ are debug / observability (docs/conventions/protocol.md PROTO-13)
+; base types 1-31; extensions take 32-63 and debug 64-95 (PROTO-13)
 mt_hello = 1
 mt_welcome = 2
 mt_snapshot = 3
@@ -80,28 +62,6 @@ mt_batt = 12
 mt_ping = 13
 mt_pong = 14
 mt_log = 15
-mt_audio_start = 16
-mt_audio = 17
-mt_audio_end = 18
-mt_transcript = 19
-mt_kb_start = 20
-mt_kb_stroke = 21
-mt_kb_cands = 22
-mt_usage = 23
-mt_fw_begin = 24
-mt_fw_chunk = 25
-mt_fw_ack = 26
-mt_power = 27
-mt_graph = 28
-mt_dbg_ui_state_req = 64
-mt_dbg_ui_state = 65
-mt_dbg_screenshot_req = 66
-mt_dbg_screenshot_chunk = 67
-mt_dbg_inject_input = 68
-mt_dbg_set_log_level = 69
-mt_dbg_touch = 70     ; bench (proto 0.24, BENCH.md): daemon → device, one finger stroke to play
-mt_dbg_bench = 71     ; daemon → device: start / stop / mark the frame timeline
-mt_dbg_frames = 72    ; device → daemon: frame timeline records
 
 empty = {}
 
@@ -136,8 +96,13 @@ caps = {
   5 => bool,             ; mic
   6 => bool,             ; batt
   7 => uint,             ; max_msg (bytes)
-  8 => [0*12 feature]     ; feats
+  8 => [0*16 uint],      ; feats  the `feature` flags the device supports. An open list: a receiver ignores a
+                         ;        value it does not know, so a new flag needs no new decoder (issue 20261204-ff51)
+  ? 9 => ext_minors      ; ext    per extension, the minor of its own CDDL the device speaks; absent = each
+                         ;        extension at the protocol minor (issue 20261204-ff51)
 }
+; caps.ext: extension namespace (an ext/*.cddl file name, e.g. "voice") to its own minor.
+ext_minors = { 0*8 tstr => uint }
 display_caps = {
   0 => disp_shape,   ; shape
   1 => uint,                   ; w
@@ -150,8 +115,11 @@ input_kind_btn = 1
 input_kind_rotary = 2
 input_kind_imu = 3
 
+; Feature flags, the values of caps.feats. Base flags 0-31 and extension flags 32-63 for new ones; a
+; flag names the extension (ext/*.cddl) or base group it claims.
 feature = feature_focus / feature_ack / feature_approve / feature_reply /
-  feature_voice / feature_badge / feature_debug / feature_scroll / feature_keys
+  feature_voice / feature_badge / feature_debug / feature_scroll / feature_keys /
+  feature_ota / feature_power / feature_pointer / feature_graph / feature_usage
 feature_focus = 0
 feature_ack = 1
 feature_approve = 2
@@ -161,6 +129,11 @@ feature_badge = 5
 feature_debug = 6
 feature_scroll = 7   ; the device drives the terminal's scrollback (cmd_op_scroll, UI-V2 §6)
 feature_keys = 8     ; the device has the KEYS swipe keyboard (kb_*, proto 0.7)
+feature_ota = 9      ; extension fw: the device takes firmware updates (fw_*). Flags 9-13: issue 20261204-ff51
+feature_power = 10   ; extension power: the device sends power reports
+feature_pointer = 11 ; extension pointer: the device sends cmd_op_pointer (its trackpad)
+feature_graph = 12   ; extension graph: the device asks for and shows agent graphs (cmd_op_graph)
+feature_usage = 13   ; extension usage: the device shows plan usage (usage)
 
 welcome = {
   0 => [major: uint, minor: uint],   ; proto
@@ -391,12 +364,15 @@ cmd = {
                   ;     options picked as a bit mask (bit i = option i); 0 when that question has a dictated answer
   ? 8 => answer_aids, ; aids   with cmd_op_answer: per question, the recording (aid) whose transcript is the free
                   ;     answer ("Other"); 0 = none
-  ? 9 => pointer_arg  ; ptr  with cmd_op_pointer (proto 0.20)
+  ? 9 => $pointer_arg ; ptr  with cmd_op_pointer (proto 0.20); defined by ext/pointer.cddl
 }
 answer_picks = [1*4 picks: uint]
 answer_aids = [1*4 aids: uint]
 ; Scalars for snooze / reply / quiet; a map for scroll. Further structured arguments ({aid}) join this union when they land.
 cmd_arg = uint / tstr / scroll_arg
+; Ops 0-31 base, 32-63 extensions, 64-95 debug for new ones. Older ops of an extension keep their numbers and
+; say so: dictate (voice), kb_* (keys), pointer (pointer), graph (graph). A daemon sends none of them to, and
+; accepts none from, a device that did not claim the extension.
 cmd_op = cmd_op_focus / cmd_op_ack / cmd_op_snooze / cmd_op_approve / cmd_op_deny /
   cmd_op_reply / cmd_op_cancel / cmd_op_detail / cmd_op_notify_done / cmd_op_quiet / cmd_op_scroll /
   cmd_op_type / cmd_op_dictate / cmd_op_kb_pick / cmd_op_kb_del / cmd_op_kb_send / cmd_op_kb_end /
@@ -414,32 +390,20 @@ cmd_op_notify_done = 8
 cmd_op_quiet = 9    ; reserved: no sender. The watch's quiet mode is its own setting; the daemon ignores this op
 cmd_op_scroll = 10
 cmd_op_type = 11    ; type quick reply `arg` (an index into welcome.replies) + Enter into the session's terminal
-cmd_op_dictate = 12 ; type the transcript of recording `arg` (an aid) + Enter into the session's terminal
-cmd_op_kb_pick = 13 ; KEYS: replace the last typed word with candidate `arg` of the latest kb_cands
-cmd_op_kb_del = 14  ; KEYS: erase the last word typed from the watch
-cmd_op_kb_send = 15 ; KEYS: press Enter (hold_ms >= 1000); the composition is sent to the agent
-cmd_op_kb_end = 16  ; KEYS: the keyboard closed; `arg` 1 erases what it typed and was not sent, 0 keeps it
+cmd_op_dictate = 12 ; extension voice: type the transcript of recording `arg` (an aid) + Enter into the session's terminal
+cmd_op_kb_pick = 13 ; extension keys: replace the last typed word with candidate `arg` of the latest kb_cands
+cmd_op_kb_del = 14  ; extension keys: erase the last word typed from the watch
+cmd_op_kb_send = 15 ; extension keys: press Enter (hold_ms >= 1000); the composition is sent to the agent
+cmd_op_kb_end = 16  ; extension keys: the keyboard closed; `arg` 1 erases what it typed and was not sent, 0 keeps it
 cmd_op_rerun = 17   ; JOBS: run a finished job's command again in its own terminal (hold_ms >= 1000; proto 0.9)
 cmd_op_unqueue = 18 ; drop session `sid`'s queued message (proto 0.17); stale when there is none
 cmd_op_answer = 19  ; answer request `rid`'s questions (`qs`) at once with `picks` / `aids`, after a hold (hold_ms
                     ; >= 1000; proto 0.18)
-cmd_op_pointer = 20 ; Trackpad (proto 0.20, EXPERIMENTS.md): move / click / scroll the pointer of the daemon's own
+cmd_op_pointer = 20 ; extension pointer, Trackpad (proto 0.20, EXPERIMENTS.md): move / click / scroll the pointer of the daemon's own
                     ; machine with `ptr`. No `result` unless it fails (at most one per second): `unsupported` (no
                     ; pointer backend) or `denied` (the OS refused, e.g. macOS Accessibility not granted)
-cmd_op_graph = 21   ; Agent graph (proto 0.22, GRAPH.md): send session `sid`'s graph as one `graph` message (a reply
+cmd_op_graph = 21   ; extension graph, Agent graph (proto 0.22, GRAPH.md): send session `sid`'s graph as one `graph` message (a reply
                     ; to this cmd). `result` only on failure: `stale` for a session that is gone
-
-; cmd_op_pointer argument. Fields apply in order: move by (dx, dy), then click, then scroll. Absent = 0.
-pointer_arg = {
-  ? 0 => int,          ; dx      pointer pixels, positive = right
-  ? 1 => int,          ; dy      pointer pixels, positive = down
-  ? 2 => pointer_btn,  ; btn     press and release this button once at the pointer
-  ? 3 => uint,         ; n       its click count: 1 = a click, 2 = the second click of a double click; default 1
-  ? 4 => int          ; wheel   scroll notches, positive = down (towards newer content)
-}
-pointer_btn = pointer_left / pointer_right
-pointer_left = 0
-pointer_right = 1
 
 ; cmd_op_scroll argument (UI-V2 §6.1): move the session's terminal scrollback.
 scroll_arg = {
@@ -479,23 +443,6 @@ detail = {
 }
 
 
-; The agent graph of session `sid` (proto 0.22, GRAPH.md), the answer to cmd_op_graph: the current turn's tool
-; calls, oldest first, at most the newest 64. Each node is one uint (bits, low first):
-;   0-3 kind   0 other, 1 read, 2 edit, 3 shell, 4 search, 5 web, 6 agent, 7 ask, 8 plan, 9 git, 10 test, 11 mcp
-;   4-5 state  0 running, 1 ok, 2 failed (failed, denied or rejected)
-;   6-8 lane   0 = the session's own agent; 1-7 = a sub-agent's lane
-;   9   fork   the first node of its lane's sub-agent (drawn branching off lane 0)
-;   10  merge  the last node of its lane's sub-agent: it stopped after this call (drawn joining lane 0)
-; No agent content: sent under every privacy level.
-graph = {
-  0 => uint,              ; sid
-  1 => [0*64 node: uint], ; nodes
-  ? 2 => [0*8 la: uint],   ; la     per lane, the sub-agent's kind: 0 unknown / own, 1 explore, 2 task,
-                          ;        3 general-purpose, 4 code-review, 5 research, 6 plan, 7 other
-  ? 3 => uint,            ; drop   older calls of this turn not in `nodes`
-  ? 4 => uint             ; gen    changes whenever the graph does (a device may skip an unchanged one)
-}
-
 batt = {
   0 => uint,   ; pct
   1 => bool   ; chg
@@ -504,162 +451,6 @@ batt = {
 log = {
   0 => log_level,   ; lvl
   1 => tstr                                   ; msg
-}
-
-; ───────────────────────── audio (v3) ─────────────────────────
-audio_start = {
-  0 => uint,                              ; aid
-  1 => audio_codec,   ; codec
-  ? 2 => uint                            ; sid
-}
-audio = {
-  0 => uint,               ; aid
-  1 => uint,               ; seq
-  2 => bstr .size (0..240) ; data
-}
-audio_end = { 0 => uint }  ; aid
-transcript = {
-  0 => uint,   ; aid
-  1 => tstr,   ; text      "" when nothing was heard (or the recording failed); <= 2047 bytes (proto >= 0.16), else <= 255
-  2 => uint   ; autosend_ms  0: never; the device sends only on the user's hold (cmd_op_dictate)
-}
-
-; ───────────────────────── keyboard (proto 0.7) ─────────────────────────
-; KEYS (PROTOCOL.md §7): the watch sends key geometry and finger paths, never text; the daemon decodes
-; them and types into the session's terminal.
-kb_start = {
-  0 => uint,                    ; kid    one per opening of the keyboard; a repeat with the same kid swaps the layer
-  1 => uint,                    ; sid
-  2 => bstr .size (0..640)      ; keys   per key 10 B LE: u16 cp, i16 x, i16 y, u16 w, u16 h (top-left, px)
-}
-kb_stroke = {
-  0 => uint,                    ; kid
-  1 => uint,                    ; seq    stroke number within kid, from 1
-  2 => bstr .size (0..1200)     ; pts    per point 6 B LE: i16 x, i16 y, u16 t_ms since touch-down
-}
-kb_cands = {
-  0 => uint,                    ; kid
-  1 => uint,                    ; seq    the stroke these answer
-  2 => [0*4 tstr],              ; cands  best first, each <= 24 chars
-  ? 3 => uint,                  ; typed  index of the candidate now in the terminal (absent: none typed)
-  ? 4 => result_err             ; err    why nothing was typed
-}
-
-; ───────────────────────── usage (proto 0.10, GAUGES.md) ─────────────────────────
-; The plan's rate-limit windows, from Claude Code's status line. A full replacement: a window that is
-; absent is unknown (no subscription, no reading yet, or it has reset), never zero. Sent only to devices
-; with proto ≥ 0.10.
-usage = {
-  0 => uint,      ; at    when the daemon last read these figures (unix); the device ages them from here
-  ? 1 => uint,    ; h5    5-hour window used, percent 0-100 (rounded down)
-  ? 2 => uint,    ; h5r   5-hour window resets at (unix)
-  ? 3 => uint,    ; h5o   at the current pace the 5-hour window runs out at (unix); absent = not before it resets
-  ? 4 => uint,    ; wk    weekly window used, percent 0-100
-  ? 5 => uint,    ; wkr   weekly window resets at (unix)
-  ? 6 => uint     ; wko   at the current pace the weekly window runs out at (unix)
-}
-
-; ───────────────────────── firmware update (proto 0.15, FIRMWARE.md §9) ─────────────────────────
-; The daemon pushes a signed app image into the device's spare app slot; only to devices with proto >= 0.15.
-; The device answers every fw_begin and fw_chunk with fw_ack; `next` is the offset it wants next, so a lost
-; or out-of-order chunk is simply sent again from there. The daemon keeps at most 4 chunks unanswered.
-fw_begin = {
-  0 => uint,               ; size   the image's length in bytes; 0 = stop the transfer in progress
-  1 => bstr .size 32,      ; sha    SHA-256 of the whole image: a begin naming the image already in progress
-                           ;        (same sha and size) resumes it at the device's `next`
-  ? 2 => tstr,             ; ver    the image's version (its app description), <= 32 chars, for the screen
-  ? 3 => fw_patch          ; patch  (proto 0.21) the chunks carry a patch against the running image, not
-                           ;        the image itself; `size` and `sha` still describe the rebuilt image
-}
-; A detools sequential patch (bsdiff, heatshrink window 11 lookahead 10). The device rebuilds the image from the
-; first `bsize` bytes of its running app slot; if their SHA-256 is not `base` it acks bad "Base mismatch".
-fw_patch = {
-  0 => uint,               ; psize  the patch's length in bytes
-  1 => bstr .size 32,      ; base   SHA-256 of the base image (the first bsize bytes of the running slot)
-  2 => uint                ; bsize  the base image's length in bytes
-}
-fw_chunk = {
-  0 => uint,                 ; off    byte offset of this chunk in the image (in the patch, with fw_begin.patch)
-  1 => bstr .size (0..2048)  ; data
-}
-fw_ack = {
-  0 => fw_status,   ; st
-  1 => uint,        ; next   bytes received and written so far: the offset the device wants next (a patch
-                    ;        offset, with fw_begin.patch)
-  ? 2 => tstr       ; msg    why, for busy / bad / fail / stopped, <= 48 chars
-}
-fw_status = fw_status_go / fw_status_done / fw_status_busy / fw_status_bad / fw_status_fail /
-  fw_status_stopped
-fw_status_go = 0        ; send from `next`
-fw_status_done = 1      ; the whole image arrived and was verified (hash, signature); it boots next and the
-                        ; device restarts about a second after this ack
-fw_status_busy = 2      ; not now (recording, low battery, cannot update itself): nothing was written
-fw_status_bad = 3       ; the image was refused (size, not an app image, signature); the transfer is over
-fw_status_fail = 4      ; writing the flash failed; the transfer is over
-fw_status_stopped = 5   ; the transfer ended without an image: a begin with size 0, the user cancelled on the
-                        ; device, or no chunk came for 30 s. May be sent unasked
-
-; ───────────────────────── power report (proto 0.19, POWER.md) ─────────────────────────
-; Device → daemon, only to a daemon whose welcome says proto >= 0.19: right after the welcome, then every
-; 5 minutes while welcomed. The times cover everything since the previous report that went out: they add up
-; while no daemon listens, and across a deep sleep (RTC memory). on + dim + off + deep is the time covered.
-power = {
-  0 => uint,     ; mv     battery voltage, the last raw reading (mV); 0 = no reading
-  1 => uint,     ; mvf    battery voltage as filtered for the device's own percent (mV)
-  2 => uint,     ; vin    input (USB / charger) voltage (mV)
-  3 => bool,     ; chg    charging
-  4 => bool,     ; usb    external power present
-  5 => uint,     ; pct    battery percent as the device shows it (linear 3.3-4.2 V)
-  6 => uint,     ; on     ms with the display on at full look
-  7 => uint,     ; dim    ms with the display on and dimmed to the ambient face
-  8 => uint,     ; off    ms with the display off (standby)
-  9 => uint,     ; deep   ms in deep sleep, measured across the wake reboot
-  10 => uint,    ; lk     ms welcomed by a daemon, on any transport
-  11 => uint,    ; ble    ms with a BLE central connected
-  12 => uint,    ; itvl   BLE connection interval in force now (us); 0 = no BLE connection
-  13 => uint,    ; seq    report number since power-on (kept across deep sleep); 0 = the first
-  14 => uint     ; nd     deep sleeps that ended within these times
-}
-
-; ───────────────────────── debug / observability ─────────────────────────
-dbg_ui_state = {
-  0 => tstr,          ; screen   "glance" | "list" | "detail" | "attention" | "badge" | "settings" | "pairing" | "off"
-  ? 1 => uint,        ; sel_sid
-  ? 2 => uint,        ; rid      attention card shown
-  3 => [0*8 tstr],      ; visible  short labels of visible elements, top→bottom
-  4 => tstr,          ; power    "active" | "standby" | "badge" | "deep" | "docked"
-  ? 5 => uint        ; fps
-}
-dbg_screenshot_chunk = {
-  0 => uint,      ; w
-  1 => uint,      ; h
-  2 => uint,      ; offset (bytes into RGB565 little-endian buffer)
-  3 => bstr,      ; data
-  4 => bool      ; last
-}
-dbg_inject_input = {
-  0 => input_event,   ; kind
-  ? 1 => int,   ; x
-  ? 2 => int   ; y
-}
-dbg_set_log_level = {
-  0 => log_level   ; lvl
-}
-; BENCH.md §2 (proto 0.24). The finger presses at the first point, moves to the next every dt ms and lifts dt ms
-; after the last; the points are int16 little-endian x, y pairs in the coordinates the user sees.
-dbg_touch = {
-  0 => uint .size 2,  ; dt    ms between samples, 1..2000
-  1 => bstr .size (4..2048)  ; pts   1..512 points
-}
-dbg_bench = {
-  0 => bench_op,      ; op
-  ? 1 => uint         ; arg   with bench_op_mark: a number written into the timeline
-}
-dbg_frames = {
-  0 => uint,          ; seq   index of the first record
-  1 => bstr .size (0..1024),  ; recs  16-byte records (BENCH.md §3)
-  2 => bool,          ; last
-  3 => uint           ; lost  records not kept, the buffer being full
 }
 
 ; ───────────────────────── named enums ─────────────────────────
@@ -690,35 +481,8 @@ result_err_no_window = 3
 result_err_timeout = 4
 result_err_internal = 5
 
-bench_op = bench_op_start / bench_op_stop / bench_op_mark
-bench_op_start = 0
-bench_op_stop = 1
-bench_op_mark = 2
-
 log_level = log_level_err / log_level_warn / log_level_info / log_level_debug
 log_level_err = 0
 log_level_warn = 1
 log_level_info = 2
 log_level_debug = 3
-
-audio_codec = audio_codec_adpcm16k / audio_codec_opus16k
-audio_codec_adpcm16k = 0
-audio_codec_opus16k = 1
-
-input_event = input_event_tap / input_event_double_tap / input_event_long_press /
-  input_event_swipe_up / input_event_swipe_down / input_event_swipe_left /
-  input_event_swipe_right / input_event_btn_a / input_event_btn_b /
-  input_event_btn_a_long / input_event_btn_b_long / input_event_lift / input_event_shake
-input_event_tap = 0
-input_event_double_tap = 1
-input_event_long_press = 2
-input_event_swipe_up = 3
-input_event_swipe_down = 4
-input_event_swipe_left = 5
-input_event_swipe_right = 6
-input_event_btn_a = 7
-input_event_btn_b = 8
-input_event_btn_a_long = 9
-input_event_btn_b_long = 10
-input_event_lift = 11
-input_event_shake = 12

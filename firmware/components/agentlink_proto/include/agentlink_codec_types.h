@@ -83,18 +83,18 @@ struct caps_uint2uint {
 	uint32_t caps_uint2uint;
 };
 
-struct feature_r {
-	enum {
-		feature_focus_m_c = 0,
-		feature_ack_m_c = 1,
-		feature_approve_m_c = 2,
-		feature_reply_m_c = 3,
-		feature_voice_m_c = 4,
-		feature_badge_m_c = 5,
-		feature_debug_m_c = 6,
-		feature_scroll_m_c = 7,
-		feature_keys_m_c = 8,
-	} feature_choice;
+struct ext_minors_tstruint {
+	struct zcbor_string ext_minors_tstruint_key;
+	uint32_t ext_minors_tstruint;
+};
+
+struct ext_minors {
+	struct ext_minors_tstruint ext_minors_tstruint[8];
+	size_t ext_minors_tstruint_count;
+};
+
+struct caps_ext_minors_m {
+	struct ext_minors caps_ext_minors_m;
 };
 
 struct caps {
@@ -109,8 +109,10 @@ struct caps {
 	bool caps_uint5bool;
 	bool caps_uint6bool;
 	uint32_t caps_uint7uint;
-	struct feature_r caps_feature_m_l_feature_m[12];
-	size_t caps_feature_m_l_feature_m_count;
+	uint32_t caps_uint_l_uint[16];
+	size_t caps_uint_l_uint_count;
+	struct caps_ext_minors_m caps_ext_minors_m;
+	bool caps_ext_minors_m_present;
 };
 
 struct hello_uint3uint {

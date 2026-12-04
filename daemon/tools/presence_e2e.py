@@ -47,7 +47,9 @@ for k in list(env):
         "AGENTLINK_KEEP_AWAKE",
     ):
         del env[k]
-hello_vec = bytes.fromhex(json.load(open(f"{REPO}/protocol/vectors/hello_sim.json"))["cbor_hex"])
+hello_vec = bytes.fromhex(
+    json.load(open(f"{REPO}/protocol/vectors/base/hello_sim.json"))["cbor_hex"]
+)
 
 MT_SNAPSHOT, MT_SESSION, MT_ATT, MT_CLEAR, MT_CMD, MT_RESULT = 3, 4, 6, 7, 8, 9
 OP_DENY, OP_NOTIFY = 4, 8

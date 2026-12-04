@@ -14,7 +14,7 @@ protocol/fixtures/ota/*.patch binary
 # rerun it, commit both. GitHub collapses their diffs. Checked by scripts/check.d/structure.py.
 firmware/components/agentlink_proto/src/agentlink_codec_*.c linguist-generated=true
 firmware/components/agentlink_proto/include/agentlink_codec_*.h linguist-generated=true
-protocol/vectors/*.json linguist-generated=true
+protocol/vectors/**/*.json linguist-generated=true
 firmware/components/agentlink_proto/include/agentlink_names.h linguist-generated=true
 daemon/crates/agentlink-proto/src/enums.rs linguist-generated=true
 daemon/crates/agentlink-proto/src/messages.rs linguist-generated=true

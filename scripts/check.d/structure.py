@@ -217,7 +217,7 @@ GENERATED = [
     "daemon/crates/agentlink-proto/src/enums.rs",
     "daemon/crates/agentlink-proto/src/messages.rs",
     "atlas/js/proto/names.generated.js",
-    "protocol/vectors/*.json",
+    "protocol/vectors/**/*.json",
     "protocol/fixtures/ota/*.bin",
     "protocol/fixtures/ota/*.patch",
     "atlas/data/facts.json",

@@ -2,6 +2,7 @@
 #pragma once
 #include "agentlink_codec_decode.h"
 #include "agentlink_codec_encode.h"
+#include "agentlink_names.h"
 #include "debug.h"
 #include "link.h"
 #include "ui.h"
