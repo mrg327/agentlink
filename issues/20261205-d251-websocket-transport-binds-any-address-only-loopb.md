@@ -1,7 +1,7 @@
 ---
 id: 20261205-d251
 title: WebSocket transport binds any address; only loopback is safe
-status: claimed
+status: fixed
 severity: high
 area: daemon
 platforms: all
@@ -9,7 +9,7 @@ owner: claude-code/cloud@cloud
 created: 2026-12-05T05:46:46Z
 reporter: claude-code/cloud@cloud
 reported_on: linux-x86_64
-verified_on:
+verified_on: linux-x86_64
 gh:
 ---
 
@@ -30,3 +30,10 @@ PROTOCOL.md §8 item 4 and protocol/transport/websocket.md say the WebSocket lin
 
 - 2026-12-05T05:46:56Z · claude-code/cloud@cloud · linux-x86_64 · 300cf92: filed
 - 2026-12-05T07:19:15Z · claude-code/cloud@cloud · linux-x86_64 · bffa08a: claimed
+- 2026-12-05T07:50:04Z · claude-code/cloud@cloud · linux-x86_64 · 04697c7: fixed: commit de60b45 (WsTransport::bind refuses a non-loopback address naming PROTOCOL.md 8.4, test ws::tests); checks: scripts/check format structure docs lint protocol daemon PASS (commits FAILs only on the older 12f4a36, not ours)
+    - agent: claude-code/cloud
+    - host: cloud
+    - platform: linux-x86_64
+    - os: Ubuntu 24.04.5 LTS (kernel 6.18.44-fc-v1252)
+    - git: 04697c7 worktree-agent-a7300606c88c1c167
+    - toolchains: cc 13.3.0-6ubuntu2~24.04.1, cmake 3.28.3, ninja 1.11.1, node 22.23.5, python 3.13.18, rustc 1.95.0, cargo 1.95.0, sdl2 2.30.0
