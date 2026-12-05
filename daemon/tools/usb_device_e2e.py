@@ -18,6 +18,7 @@ short a hold refused, and an approve with `hold_ms` 1000 reaching the hook as al
 daemon is left alone; ours is stopped by its PID.
 
     uv run daemon/tools/usb_device_e2e.py        # from anywhere; needs cargo and a Unix
+    uv run daemon/tools/usb_device_e2e.py --daemon PATH   # another agentlinkd (a device's build)
 
 Reusable parts, for a device of your own on a pty (`from usb_device_e2e import ...` with this
 directory on `sys.path`): `frame` / `Unframer` (the wire), `PtyDevice` (a fake device on a
@@ -26,6 +27,7 @@ pseudo-terminal: `send`, `recv`, `log`), `start_daemon` (agentlinkd on a pty).
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import select
@@ -344,8 +346,16 @@ def start_daemon(port_path: str, binary: Path = BIN / "agentlinkd") -> tuple[Pro
 # ---- the test -----------------------------------------------------------------------------------
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     """Run the checks; 0 when every expectation held, 1 otherwise."""
+    ap = argparse.ArgumentParser(description="A fake USB device on a pty against agentlinkd.")
+    ap.add_argument(
+        "--daemon",
+        type=Path,
+        default=BIN / "agentlinkd",
+        help="the agentlinkd to test (default: core's debug build)",
+    )
+    args = ap.parse_args(argv)
     if os.name != "posix":
         print("usb_device_e2e: needs a Unix pseudo-terminal; skipped")
         return 0
@@ -358,7 +368,7 @@ def main() -> int:
 
     build()
     dev = PtyDevice()
-    daemon, env = start_daemon(dev.path)
+    daemon, env = start_daemon(dev.path, args.daemon.resolve())
     claude = tempfile.mkdtemp(prefix="aluc", dir="/tmp")  # no user Claude Code settings
     project = tempfile.mkdtemp(prefix="alup", dir="/tmp")
     env["CLAUDE_CONFIG_DIR"] = claude
