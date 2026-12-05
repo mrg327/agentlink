@@ -558,7 +558,8 @@ this key before the next finish after the file changed; it reaches only devices 
    - USB-first: X25519 key exchange over CDC, with a confirmation code shown on both screens.
 2. **Per connection:** `hello`/`welcome` carry nonces. The session key is derived as `HKDF(secret, nonces)`. After that, every message is AEAD-sealed. `id` is the nonce counter, so a replay is rejected.
 3. A daemon accepts `approve`/`deny`/`reply`/`cancel` only from paired devices, and only for a live `rid`. It logs every action.
-4. A simulator (WS on localhost) pairs like USB-first. It is never exposed beyond 127.0.0.1.
+4. A simulator (WS on localhost) pairs like USB-first. It is never exposed beyond 127.0.0.1: the
+   daemon refuses to start on a WebSocket address that is not loopback.
 
 **As built (2026-11-25), step 1 of the above:** BLE pairing is done by the link layer: LE Secure Connections,
 passkey shown on the watch (`BLE_HS_IO_DISPLAY_ONLY`, MITM), bonds in NVS; the watch sends a Security Request
