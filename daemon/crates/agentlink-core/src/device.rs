@@ -2,10 +2,10 @@
 //! commands in.
 
 use crate::broker::Decision;
-use crate::ctx::{CoreCtx, Modules};
+use crate::ctx::{CoreCtx, Modules, Owner};
 use crate::deltas::DeltaQueue;
 use crate::focus::{FocusError, FocusTarget};
-use crate::module::{claims, Device, LinkInfo, PreHello, ToLink};
+use crate::module::{claims, Admit, Device, LinkInfo, PreHello, ToLink};
 use crate::registry::{now_unix, Route, Update};
 use crate::scroll::{Batch, Coalescer, RESULT_MIN_GAP};
 use crate::trace::{Dir, Trace};
@@ -46,13 +46,25 @@ struct Conn {
     rids: HashSet<u64>,
     /// Counts this device as linked for the answer window (window.rs) once it has handshaken.
     linked: Option<crate::broker::Linked>,
-    /// The device modules: their hooks see every message in and out.
+    /// The device modules, for the hooks before a hello (no module owns the link yet).
     modules: Modules,
+    /// Who serves the link once its hello came, and what its hooks are told.
+    served: Served,
     /// The device's last hello, once it has handshaken.
     hello: Option<Hello>,
     /// The notify setting this link last gave the device (`device_cfg.done_buzz`); `None` before
     /// proto 0.25.
     done_buzz: Option<DoneBuzz>,
+}
+
+/// A link as its owner sees it: the module that claimed it (or core's generic path), the host's id
+/// for it once admitted, the link, and whether the module holds it.
+#[derive(Default)]
+struct Served {
+    owner: Owner,
+    id: u64,
+    info: LinkInfo,
+    held: bool,
 }
 
 impl Conn {
@@ -280,7 +292,16 @@ impl Conn {
     }
 
     async fn send_now(&mut self, re: Option<u64>, mut msg: Message) -> Result<()> {
-        self.modules.outbound(&mut msg);
+        if let Some(hello) = &self.hello {
+            let sv = &self.served;
+            let dev = Device {
+                id: sv.id,
+                link: &sv.info,
+                hello,
+                held: sv.held,
+            };
+            sv.owner.outbound(&dev, &mut msg);
+        }
         let env = Envelope {
             id: self.next_id,
             re,
@@ -445,6 +466,10 @@ pub async fn run_link(
         rids: HashSet::new(),
         linked: None,
         modules: shared.modules(),
+        served: Served {
+            info: info.clone(),
+            ..Served::default()
+        },
         hello: None,
         done_buzz: None,
     };
@@ -452,15 +477,20 @@ pub async fn run_link(
     let Some(hello) = await_hello(&mut c, &info).await? else {
         return Ok(());
     };
+    // The first module that claims the device owns the link; none: core serves it (SPLIT.md §3.13).
+    c.served.owner = c.modules.claim(&info, &hello.1);
     // Admission comes before any session data reaches the link (SPLIT.md §3.7).
-    let refusers = c.modules.refusers(&info, &hello.1);
-    if !refusers.is_empty() && !refuse(&shared, &mut c, &info, &hello.1, &refusers).await? {
+    if c.served.owner.admit(&info, &hello.1) == Admit::Refuse
+        && !refuse(&shared, &mut c, &info, &hello.1).await?
+    {
         return Ok(());
     }
     let link_id = shared.next_link.fetch_add(1, Ordering::Relaxed);
+    c.served.id = link_id;
     let mut dev_key = None;
     let mut updates = handshake(&shared, &mut c, hello, link_id, &info, &mut dev_key).await?;
-    tracing::info!("device connected: {peer} ({transport})");
+    let owner = c.served.owner.name();
+    tracing::info!("device connected: {peer} ({transport}, served by {owner})");
 
     let result = serve(&shared, &mut c, &mut updates, link_id, &info, &mut dev_key).await;
     if let Some(key) = dev_key {
@@ -470,7 +500,7 @@ pub async fn run_link(
             devices.remove(&key);
         }
     }
-    c.modules.link_down(link_id);
+    c.served.owner.link_down(link_id);
     tracing::info!("device disconnected: {peer}");
     result
 }
@@ -504,20 +534,14 @@ async fn await_hello(c: &mut Conn, info: &LinkInfo) -> Result<Option<(u64, Hello
     got
 }
 
-/// How often a refused device's link asks the modules again.
+/// How often a refused device's link asks its module again.
 const TRUST_RECHECK: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A refused device (PROTOCOL.md §8): no welcome, no snapshot, nothing it sends is acted on. The link
 /// stays open and silent until it drops, so the transport does not reconnect in a loop; `agentlink
-/// status` lists it with `trusted: false` meanwhile. Returns `true` once the modules admit it after
-/// all (`agentlink pair` or `agentlink devices trust`), so the link is served from its hello on.
-async fn refuse(
-    shared: &CoreCtx,
-    c: &mut Conn,
-    info: &LinkInfo,
-    hello: &Hello,
-    refusers: &[usize],
-) -> Result<bool> {
+/// status` lists it with `trusted: false` meanwhile. Returns `true` once the owning module admits it
+/// after all (`agentlink pair` or `agentlink devices trust`), so the link is served from its hello on.
+async fn refuse(shared: &CoreCtx, c: &mut Conn, info: &LinkInfo, hello: &Hello) -> Result<bool> {
     let key = format!("untrusted:{}", hex::encode(hello.dev.uid));
     let dev = serde_json::to_value(&hello.dev).unwrap_or_default();
     if let Ok(mut d) = shared.devices.lock() {
@@ -535,7 +559,7 @@ async fn refuse(
                 Err(e) => break Err(e),
             },
             _ = recheck.tick() => {
-                if c.modules.readmit(refusers, info, hello) {
+                if c.served.owner.readmit(info, hello) {
                     break Ok(true);
                 }
             }
@@ -617,7 +641,7 @@ async fn handshake(
         );
     }
     let hello = c.hello.insert(hello.1);
-    c.modules.on_hello(&Device {
+    c.served.owner.on_hello(&Device {
         id: link_id,
         link: info,
         hello,
@@ -648,9 +672,8 @@ async fn serve(
     // The modules' messages for this device, and their hold on the link (a bench run, BENCH.md §4:
     // no registry or broker traffic, its commands go to the module).
     let (mtx, mut mrx) = tokio::sync::mpsc::unbounded_channel();
-    c.modules.on_link(link_id, &mtx);
+    c.served.owner.on_link(link_id, &mtx);
     drop(mtx);
-    let mut held = false;
     loop {
         let deferred_due = sc.deferred_due();
         let deltas_due = c.deltas.next_due();
@@ -658,7 +681,7 @@ async fn serve(
             Some(m) = mrx.recv() => match m {
                 ToLink::Send(msg) => c.send(None, *msg).await?,
                 ToLink::Hold(on) => {
-                    let was = std::mem::replace(&mut held, on);
+                    let was = std::mem::replace(&mut c.served.held, on);
                     shared.trace.record(&c.src, Dir::Internal, "bench_hold", None, None, json!({"on": on}), None);
                     if was && !on {
                         resync(shared, c).await?;
@@ -669,24 +692,26 @@ async fn serve(
                 None => return Ok(()),
                 Some(Envelope { id, msg: Message::Hello(h), .. }) => {
                     shared.trace.record(&c.src, Dir::Internal, "rehandshake", None, None, json!({"peer": peer}), None);
-                    if !c.modules.refusers(info, &h).is_empty() {
-                        return Ok(()); // a different, refused device on this link
+                    // a device another module (or core) owns, or a refused one: the link ends
+                    let owner = c.modules.claim(info, &h);
+                    if !owner.same(&c.served.owner) || owner.admit(info, &h) == Admit::Refuse {
+                        return Ok(());
                     }
                     *updates = handshake(shared, c, (id, h), link_id, info, dev_key).await?;
                     tracing::info!("device re-handshake: {peer} ({transport})");
                 }
                 // held: the module answers every command, nothing reaches an agent or a terminal
-                Some(Envelope { id, msg: Message::Cmd(cmd), .. }) if held => {
-                    if let Some(dev) = c.device(link_id, info, held) {
+                Some(Envelope { id, msg: Message::Cmd(cmd), .. }) if c.served.held => {
+                    if let Some(dev) = c.device(link_id, info, true) {
                         // a module that does not take it drops it: the link is held
-                        drop(c.modules.on_message(&dev, Message::Cmd(cmd)));
+                        drop(c.served.owner.on_message(&dev, Message::Cmd(cmd)));
                     }
                     c.send(Some(id), Message::Result(CmdResult::ok())).await?;
                 }
                 Some(Envelope { id, re, msg }) => {
                     // a device's own messages (fw_ack, power, dbg_*) go to its module first
-                    let msg = match c.device(link_id, info, held) {
-                        Some(dev) => c.modules.on_message(&dev, msg),
+                    let msg = match c.device(link_id, info, c.served.held) {
+                        Some(dev) => c.served.owner.on_message(&dev, msg),
                         None => Some(msg),
                     };
                     if let Some(msg) = msg {
@@ -722,7 +747,7 @@ async fn serve(
             },
             u = updates.recv() => match u {
                 // held for the bench: dropped here, the resync at the end brings the watch up to date
-                Ok(_) | Err(RecvError::Lagged(_)) if held => {}
+                Ok(_) | Err(RecvError::Lagged(_)) if c.served.held => {}
                 Ok(Update::Upsert(mut s)) => {
                     if enters_finished(&s) {
                         c.send_notify(crate::notify::mode()).await?;
@@ -1999,6 +2024,7 @@ mod tests {
                 rids: HashSet::new(),
                 linked: None,
                 modules: Modules::default(),
+                served: Served::default(),
                 hello: None,
                 done_buzz: None,
             };
@@ -2242,6 +2268,7 @@ mod tests {
                 rids: HashSet::new(),
                 linked: None,
                 modules: Modules::default(),
+                served: Served::default(),
                 hello: None,
                 done_buzz: None,
             };
@@ -2262,6 +2289,7 @@ mod tests {
             rids: HashSet::new(),
             linked: None,
             modules: Modules::default(),
+            served: Served::default(),
             hello: None,
             done_buzz: None,
         };
@@ -2937,6 +2965,7 @@ mod tests {
             rids: HashSet::new(),
             linked: None,
             modules: Modules::default(),
+            served: Served::default(),
             hello: None,
             done_buzz: None,
         };
@@ -3378,7 +3407,7 @@ mod tests {
         let (tx, from_daemon) = mpsc::unbounded_channel();
         let shared = shared.clone();
         tokio::spawn(async move {
-            let _ = run_link(shared, Box::new(ChanLink { rx, tx }), "test").await;
+            let _ = run_link(shared, Box::new(ChanLink { rx, tx }), "ws").await;
         });
         Dev {
             to_daemon,
@@ -3508,6 +3537,7 @@ mod tests {
             rids: HashSet::new(),
             linked: None,
             modules: Modules::default(),
+            served: Served::default(),
             hello: None,
             done_buzz: None,
         };
@@ -3545,6 +3575,7 @@ mod tests {
             rids: HashSet::new(),
             linked: None,
             modules: Modules::default(),
+            served: Served::default(),
             hello: None,
             done_buzz: None,
         }
@@ -3811,6 +3842,7 @@ mod tests {
             rids: HashSet::new(),
             linked: None,
             modules: Modules::default(),
+            served: Served::default(),
             hello: None,
             done_buzz: None,
         };
@@ -3840,6 +3872,7 @@ mod tests {
             rids: HashSet::new(),
             linked: None,
             modules: Modules::default(),
+            served: Served::default(),
             hello: None,
             done_buzz: None,
         };
@@ -3880,6 +3913,7 @@ mod tests {
             rids: HashSet::new(),
             linked: None,
             modules: Modules::default(),
+            served: Served::default(),
             hello: None,
             done_buzz: None,
         };
@@ -4236,6 +4270,9 @@ mod tests {
         fn name(&self) -> &'static str {
             "holder"
         }
+        fn claims(&self, _link: &LinkInfo, _hello: &Hello) -> bool {
+            true
+        }
         fn on_link(&self, _id: u64, tx: crate::module::LinkTx) {
             *self.tx.lock().unwrap() = Some(tx);
         }
@@ -4256,7 +4293,7 @@ mod tests {
     async fn a_module_holding_the_link_takes_its_commands_and_giving_it_back_resyncs() {
         let shared = shared();
         let holder = Arc::new(Holder::default());
-        shared.add_module(holder.clone());
+        shared.add_module(Arc::clone(&holder) as _);
         let mut d = linked(&shared, 19).await;
         let tx = holder.tx.lock().unwrap().clone().unwrap();
         tx.send(ToLink::Hold(true)).unwrap();
@@ -4282,6 +4319,61 @@ mod tests {
             s.sessions.iter().map(|s| s.sid).collect::<Vec<_>>(),
             vec![real]
         );
+    }
+
+    /// Owns the simulator's class and counts the messages it edits on their way out.
+    #[derive(Default)]
+    struct SimOwner {
+        edited: std::sync::atomic::AtomicUsize,
+    }
+
+    impl crate::module::DeviceModule for SimOwner {
+        fn name(&self) -> &'static str {
+            "sim-owner"
+        }
+        fn claims(&self, _link: &LinkInfo, hello: &Hello) -> bool {
+            hello.dev.class == DeviceClass::Sim
+        }
+        fn outbound(&self, dev: &Device<'_>, _msg: &mut Message) {
+            assert_eq!(dev.hello.dev.class, DeviceClass::Sim, "only its own links");
+            self.edited.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn hello_class(class: DeviceClass) -> Vec<u8> {
+        let mut env = Envelope::from_bytes(&hello_with_minor("1.0.0", 26)).unwrap();
+        if let Message::Hello(h) = &mut env.msg {
+            h.dev.class = class;
+        }
+        env.to_bytes().unwrap()
+    }
+
+    /// SPLIT.md §3.13: a module's `outbound` runs only on links it claimed; a new hello that would
+    /// give a live link to another owner ends the link.
+    #[tokio::test]
+    async fn a_claimed_link_is_its_modules_alone_and_a_new_owner_ends_it() {
+        let shared = shared();
+        let owner = Arc::new(SimOwner::default());
+        shared.add_module(Arc::clone(&owner) as _);
+
+        let mut desk = spawn_link(&shared);
+        desk.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+        assert!(matches!(desk.next().await.msg, Message::Welcome(_)));
+        assert!(matches!(desk.next().await.msg, Message::Snapshot(_)));
+        assert_eq!(owner.edited.load(Ordering::Relaxed), 0, "core's link");
+
+        let mut sim = spawn_link(&shared);
+        sim.to_daemon.send(hello_class(DeviceClass::Sim)).unwrap();
+        assert!(matches!(sim.next().await.msg, Message::Welcome(_)));
+        assert!(matches!(sim.next().await.msg, Message::Snapshot(_)));
+        let mine = owner.edited.load(Ordering::Relaxed);
+        assert!(mine >= 2, "welcome and snapshot edited: {mine}");
+
+        sim.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+        let ended =
+            tokio::time::timeout(std::time::Duration::from_secs(5), sim.from_daemon.recv()).await;
+        assert!(matches!(ended, Ok(None)), "the link ends: {ended:?}");
+        assert_eq!(owner.edited.load(Ordering::Relaxed), mine);
     }
 
     /// A hello at proto 0.`minor` that claims exactly `feats`.

@@ -4,7 +4,9 @@
 //! Copy this crate into your device's repository, rename it, and replace the fake transport with
 //! your own. Core's protocol host does the rest: the handshake, sessions, attentions, commands,
 //! privacy filtering and the trace. Each hook below has a default that does nothing; keep the ones
-//! your device needs. The StopWatch's module (`m5-stopwatch-agentlink`, `agentlink-stopwatch`) is a
+//! your device needs. `claims` decides which links are this module's: the others never reach its
+//! hooks. A device that speaks only the base protocol over USB or the loopback WebSocket needs no
+//! module at all: core serves a link nobody claims. The StopWatch's module (`m5-stopwatch-agentlink`, `agentlink-stopwatch`) is a
 //! full worked example: USB and BLE, pairing, trust, firmware updates.
 #![warn(missing_docs)]
 
@@ -16,8 +18,8 @@ use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// The template's module: one transport, every device admitted, a count of devices that said
-/// hello, and one control request.
+/// The template's module: one transport whose links it claims, devices that say who they are
+/// admitted, a count of devices that said hello, and one control request.
 pub struct Template {
     host: Arc<dyn Host>,
     transport: Mutex<Option<fake::FakeTransport>>,
@@ -61,10 +63,16 @@ impl DeviceModule for Template {
             .unwrap_or_default()
     }
 
-    /// Who is served. Judge only your own transport's links: every module is asked about every
-    /// link, WebSocket ones included, and one refusal keeps a device out.
-    fn admit(&self, link: &LinkInfo, hello: &Hello) -> Admit {
-        if link.transport == fake::NAME && hello.dev.uid == [0; 8] {
+    /// Which links are this module's: here every link on its own transport. A device on core's
+    /// USB or WebSocket transport is usually claimed by its class instead
+    /// (`hello.dev.class == DeviceClass::Pad`). Only a claimed link reaches the hooks below.
+    fn claims(&self, link: &LinkInfo, _hello: &Hello) -> bool {
+        link.transport == fake::NAME
+    }
+
+    /// Who is served, among the devices this module claimed.
+    fn admit(&self, _link: &LinkInfo, hello: &Hello) -> Admit {
+        if hello.dev.uid == [0; 8] {
             Admit::Refuse // a device of ours must say who it is (a uid of zeros says nothing)
         } else {
             Admit::Serve

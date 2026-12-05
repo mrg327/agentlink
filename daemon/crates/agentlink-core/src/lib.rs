@@ -2,7 +2,10 @@
 //!
 //! sources (hooks, …) → registry → device links (USB, BLE, WebSocket), with everything traced to
 //! `~/.agentlink/trace/`. A device plugs in as a [`DeviceModule`]; core's protocol host speaks to
-//! every link, so admission, privacy filtering and tracing apply to whatever a module sends.
+//! every link, so admission, privacy filtering and tracing apply to whatever a module sends. Core
+//! has two transports of its own: the WebSocket (loopback only) and, with the `usb` feature (on by
+//! default), USB serial. A device that speaks the base protocol over either needs no module: a link
+//! no module claims ([`DeviceModule::claims`]) is served by core.
 //!
 //! A daemon with a device is a few lines (the `agentlinkd` binary is this, with the StopWatch):
 //!
@@ -57,6 +60,8 @@ mod trace;
 mod turn;
 mod typing;
 mod usage;
+#[cfg(feature = "usb")]
+mod usb;
 mod voice;
 mod window;
 mod ws;
@@ -68,6 +73,8 @@ pub use module::{
     Admit, Ctl, Device, DeviceModule, Host, LinkInfo, LinkTx, PreHello, Stream, ToLink, CAPS_MINOR,
 };
 pub use transport::{Link, Transport};
+#[cfg(feature = "usb")]
+pub use usb::{UsbId, ESP_USB_JTAG};
 
 use anyhow::Result;
 use ctx::CoreCtx;
@@ -83,6 +90,9 @@ const DEFAULT_WS_ADDR: &str = "127.0.0.1:7878";
 pub struct Core {
     ctx: Arc<CoreCtx>,
     started: u64,
+    /// The USB ids core's USB transport opens ports for.
+    #[cfg(feature = "usb")]
+    usb_ids: Arc<std::sync::Mutex<Vec<UsbId>>>,
 }
 
 impl std::fmt::Debug for Core {
@@ -124,6 +134,19 @@ impl Core {
         Core {
             ctx,
             started: registry::now_unix(),
+            #[cfg(feature = "usb")]
+            usb_ids: Arc::new(std::sync::Mutex::new(vec![ESP_USB_JTAG])),
+        }
+    }
+
+    /// Adds a USB vendor and product id whose serial ports core's USB transport opens, beside the
+    /// ESP USB-JTAG ([`ESP_USB_JTAG`]). Call it before [`Core::run`]. `AGENTLINK_USB_IDS` replaces
+    /// the whole list.
+    #[cfg(feature = "usb")]
+    pub fn usb_id(&self, id: UsbId) {
+        let mut ids = self.usb_ids.lock().unwrap_or_else(PoisonError::into_inner);
+        if !ids.contains(&id) {
+            ids.push(id);
         }
     }
 
@@ -179,13 +202,14 @@ impl Core {
         Value::Object(out)
     }
 
-    /// Runs the daemon until Ctrl-C or SIGTERM: the hook socket, the WebSocket transport and every
-    /// module's transports, and the protocol host on every link. The caller sets up logging
-    /// (`tracing`).
+    /// Runs the daemon until Ctrl-C or SIGTERM: the hook socket, the WebSocket transport, the USB
+    /// transport (feature `usb`, unless `AGENTLINK_USB=0`) and every module's transports, and the
+    /// protocol host on every link. The caller sets up logging (`tracing`).
     ///
     /// # Errors
     ///
-    /// When the WebSocket address cannot be bound, or the stop signal cannot be awaited.
+    /// When the WebSocket address cannot be bound or is not loopback (PROTOCOL.md §8.4), or the stop
+    /// signal cannot be awaited.
     pub async fn run(self) -> Result<()> {
         let ctx = Arc::clone(&self.ctx);
         let modules = ctx.modules();
@@ -228,6 +252,18 @@ impl Core {
         let ws = ws::WsTransport::bind(&addr).await?;
         tracing::info!("websocket transport listening on ws://{}", ws.local_addr()?);
         tokio::spawn(accept_loop(Box::new(ws), Arc::clone(&ctx)));
+        #[cfg(feature = "usb")]
+        if usb::enabled() {
+            let ids = self
+                .usb_ids
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let ids = usb::UsbId::from_env(ids);
+            tracing::info!("usb transport looking for {ids:04x?}");
+            let t = usb::UsbTransport::new(ids);
+            tokio::spawn(accept_loop(Box::new(t), Arc::clone(&ctx)));
+        }
         for t in modules.transports() {
             tokio::spawn(accept_loop(t, Arc::clone(&ctx)));
         }
