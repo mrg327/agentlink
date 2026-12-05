@@ -1,11 +1,11 @@
 ---
 id: 20261205-24f5
 title: DeviceModule::outbound gets the link's device
-status: open
+status: claimed
 severity: med
 area: daemon
 platforms: all
-owner:
+owner: claude-code/cloud@cloud
 created: 2026-12-05T05:49:00Z
 reporter: claude-code/cloud@cloud
 reported_on: linux-x86_64
@@ -29,3 +29,4 @@ Plan: docs/agentlink/PLAN.md in mrg327/crosspoint-agentlink (CrossPoint e-ink re
 ## Log
 
 - 2026-12-05T05:49:00Z · claude-code/cloud@cloud · linux-x86_64 · fccf900: filed
+- 2026-12-05T07:19:16Z · claude-code/cloud@cloud · linux-x86_64 · bffa08a: claimed

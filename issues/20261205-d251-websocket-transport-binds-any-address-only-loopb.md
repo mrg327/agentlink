@@ -1,11 +1,11 @@
 ---
 id: 20261205-d251
 title: WebSocket transport binds any address; only loopback is safe
-status: open
+status: claimed
 severity: high
 area: daemon
 platforms: all
-owner:
+owner: claude-code/cloud@cloud
 created: 2026-12-05T05:46:46Z
 reporter: claude-code/cloud@cloud
 reported_on: linux-x86_64
@@ -29,3 +29,4 @@ PROTOCOL.md §8 item 4 and protocol/transport/websocket.md say the WebSocket lin
 ## Log
 
 - 2026-12-05T05:46:56Z · claude-code/cloud@cloud · linux-x86_64 · 300cf92: filed
+- 2026-12-05T07:19:15Z · claude-code/cloud@cloud · linux-x86_64 · bffa08a: claimed
