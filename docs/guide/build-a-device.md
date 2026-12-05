@@ -16,7 +16,7 @@ The plan behind it is [SPLIT.md](../design/SPLIT.md) §3.8. The protocol itself 
 | You write | A program that speaks the protocol over WebSocket, in any language | A Rust crate that implements `DeviceModule`, and a small `main` |
 | Start from | [`examples/device-ws`](../../examples/device-ws/README.md) | [`examples/device-template`](../../examples/device-template/README.md) |
 | The daemon | The stock `agentlinkd`, unchanged | Your own build: `Core::new()`, `core.add(…)`, `core.run()` |
-| Transport | The daemon's WebSocket on 127.0.0.1 | Your own (USB, Bluetooth, a network link), plus the WebSocket |
+| Transport | The daemon's WebSocket on 127.0.0.1, or USB serial | Your own (Bluetooth, a network link), plus core's |
 | Pairing, extra messages, CLI commands, status | No | Yes |
 
 Start with the wire. A device that needs its own transport can still begin as a WebSocket client
@@ -100,14 +100,20 @@ The rules that matter most:
    the StopWatch firmware does that with zcbor (`firmware/components/agentlink_proto/regen.sh` in
    [its repository](https://github.com/mrg327/m5-stopwatch-agentlink)).
 
-The WebSocket is bound to loopback only ([PROTOCOL.md](../design/PROTOCOL.md) §8), so a device that
-is not a program on the PC needs a small bridge there: a process that relays frames between, say, a
-serial port and the WebSocket. The daemon serves WebSocket links without pairing, because only
-programs on the PC can reach them.
+The WebSocket is bound to loopback only ([PROTOCOL.md](../design/PROTOCOL.md) §8; another address is
+refused at start), and the daemon serves its links without pairing, because only programs on the PC
+can reach them.
+
+**A device on a USB cable needs no bridge and no module.** Core's own USB transport opens every
+serial port whose USB VID/PID it knows (by default the ESP32 USB Serial/JTAG, `303A:1001`) and
+speaks the same messages in COBS + CRC frames ([usb.md](../../protocol/transport/usb.md)); a link
+no module claims is served by core with the base protocol. Test your firmware's framing against a
+real daemon on a pseudo-terminal with `daemon/tools/usb_device_e2e.py`: its `PtyDevice` plays a
+device on a pty and `start_daemon` runs `agentlinkd` with `AGENTLINK_USB_PORT` set to it.
 
 ## Path 2: a native device module
 
-Write a module when the device needs what the wire cannot give it: its own transport (USB, Bluetooth),
+Write a module when the device needs what the wire cannot give it: its own transport (Bluetooth),
 admission and pairing, messages of its own (a firmware update, a power report), control routes or
 fields in `agentlink status`. Core's daemon is a library crate, `agentlink-core`; a device repository
 depends on it and builds its own daemon. Every hook has a default, so a module implements only what
@@ -116,7 +122,8 @@ it needs ([SPLIT.md](../design/SPLIT.md) §3.10, rustdoc of `agentlink_core`):
 ```rust
 pub trait DeviceModule: Send + Sync {
     fn name(&self) -> &'static str;
-    fn transports(&self) -> Vec<Box<dyn Transport>>;           // USB, BLE, …
+    fn transports(&self) -> Vec<Box<dyn Transport>>;           // BLE, …
+    fn claims(&self, link: &LinkInfo, hello: &Hello) -> bool;  // which links are this module's
     fn hello_timeout(&self, link: &LinkInfo) -> Option<Duration>; // watch silent links
     fn pre_hello(&self, link: &LinkInfo, ev: PreHello);        // late, arrived, never came
     fn admit(&self, link: &LinkInfo, hello: &Hello) -> Admit;  // trust
@@ -125,7 +132,7 @@ pub trait DeviceModule: Send + Sync {
     fn on_link(&self, id: u64, tx: LinkTx);                    // ToLink::Send, ToLink::Hold
     fn on_message(&self, dev: &Device<'_>, msg: Message) -> Option<Message>; // None: taken
     fn link_down(&self, id: u64);
-    fn outbound(&self, msg: &mut Message);                     // e.g. a glyph filter
+    fn outbound(&self, dev: &Device<'_>, msg: &mut Message);   // e.g. a glyph filter
     fn ctl(&self, name: &str, req: &Value) -> Option<Ctl>;     // control routes
     fn status(&self) -> Map<String, Value>;                    // keys after `devices`
 }
@@ -137,6 +144,11 @@ async fn main() -> anyhow::Result<()> {
     core.run().await
 }
 ```
+
+A module claims its devices, usually by `hello.dev.class`: on each hello the first module that
+claims the link owns it, and only that module's per-link hooks (from `admit` to `outbound`) run for
+it. A link no module claims is core's: the base protocol, admitted on `usb` and `ws` only
+([SPLIT.md](../design/SPLIT.md) §3.13).
 
 Core keeps the protocol host: the handshake, privacy filtering, the gates, the session deltas and
 the command set. A module adds to a link only through the `LinkTx` it gets in `on_link` and through

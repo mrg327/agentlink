@@ -96,10 +96,11 @@ remove a rule with `/permissions` in Claude Code.
 
 | Variable | Effect |
 |---|---|
-| `AGENTLINK_USB=0` / `AGENTLINK_BLE=0` | The StopWatch's daemon: disable that transport (`0`, `false` or `off`) |
+| `AGENTLINK_USB=0` / `AGENTLINK_BLE=0` | Disable core's USB transport / the StopWatch's BLE (`0`, `false` or `off`) |
 | `AGENTLINK_HOME` | State directory (default `~/.agentlink`: hook socket, trace, audit log) |
-| `AGENTLINK_WS_ADDR` | WebSocket listen address (default `127.0.0.1:7878`) |
-| `AGENTLINK_USB_PORT` | The StopWatch's daemon: serial port to use instead of auto-discovery (VID 0x303A, PID 0x1001) |
+| `AGENTLINK_WS_ADDR` | WebSocket listen address (default `127.0.0.1:7878`); loopback only, anything else is refused (PROTOCOL.md §8.4) |
+| `AGENTLINK_USB_PORT` | Serial port (or pseudo-terminal) to use instead of auto-discovery |
+| `AGENTLINK_USB_IDS` | USB `vid:pid` list (hex, comma separated) whose serial ports core opens (default `303a:1001`, the ESP USB-JTAG) |
 | `AGENTLINK_BLE_NAME` | The StopWatch's daemon: connect only to the device advertising this name (`AgentLink-XXXX`) |
 | `AGENTLINK_BLE_WRITE_LEN` | The StopWatch's daemon: BLE write size in bytes (default 20) |
 | `AGENTLINK_PIPE` | Windows only: hook named-pipe name override |
