@@ -45,7 +45,7 @@ clippy::cast_lossless	daemon/crates/agentlink/src/remotes.rs	3
 clippy::checked_conversions	daemon/crates/agentlink-core/src/broker.rs	1
 clippy::checked_conversions	daemon/crates/agentlink-core/src/hook_source.rs	1
 clippy::clone_on_ref_ptr	daemon/crates/agentlink-core/src/broker.rs	1
-clippy::clone_on_ref_ptr	daemon/crates/agentlink-core/src/device.rs	31
+clippy::clone_on_ref_ptr	daemon/crates/agentlink-core/src/device.rs	30
 clippy::clone_on_ref_ptr	daemon/crates/agentlink-core/src/focus/scroll.rs	1
 clippy::clone_on_ref_ptr	daemon/crates/agentlink-core/src/hook_source.rs	11
 clippy::clone_on_ref_ptr	daemon/crates/agentlink-core/src/jobs.rs	3

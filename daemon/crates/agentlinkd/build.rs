@@ -1,8 +1,12 @@
-//! On macOS, embeds an Info.plist in the `agentlinkd` binary (`__TEXT,__info_plist`). Started from a
+//! On macOS, embeds an `Info.plist` in `agentlinkd` (`__TEXT,__info_plist`). Started from a
 //! terminal, the daemon borrows the terminal's Bluetooth grant; started by launchd it is its own
-//! responsible process, and macOS kills a process that touches CoreBluetooth without
+//! responsible process, and macOS kills a process that touches `CoreBluetooth` without
 //! `NSBluetoothAlwaysUsageDescription` instead of asking the user.
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "a build script reports a failure by panicking"
+)]
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
