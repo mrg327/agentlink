@@ -2,8 +2,20 @@
 
 How one protocol message (one CBOR `envelope`, [`../agentlink.cddl`](../agentlink.cddl)) travels over
 Bluetooth Low Energy. The device is the GATT server (peripheral); the daemon is the central.
-Implemented in m5-stopwatch-agentlink by the daemon module (`daemon/crates/agentlink-stopwatch/src/ble.rs`, `ble/frag.rs`), the StopWatch board
-(`firmware/boards/stopwatch/link_ble.cpp`) and the Atlas (`atlas/js/proto/blefrag.js`).
+The daemon side is core's (`daemon/crates/agentlink-core/src/ble.rs`, `ble/`, cargo feature `ble`; issue
+20261205-8702), for every device. Devices: the StopWatch board in m5-stopwatch-agentlink
+(`firmware/boards/stopwatch/link_ble.cpp`, and its Atlas `atlas/js/proto/blefrag.js`), and the Xteink X4
+reader's CrossPoint firmware.
+
+## Standard UUIDs
+
+Every agentlink device uses these unless its daemon module names its own (`Core::ble`):
+
+| Item | UUID |
+|---|---|
+| agentlink service | `a9e1f000-7c3b-4d52-9e18-b06a35c4d2f1` |
+| `rx` characteristic | `a9e1f001-7c3b-4d52-9e18-b06a35c4d2f1` |
+| `tx` characteristic | `a9e1f002-7c3b-4d52-9e18-b06a35c4d2f1` |
 
 ## GATT
 
@@ -52,26 +64,49 @@ Worked example: the `hello_sim` vector (`vectors/base/hello_sim.json`, 79 bytes)
 
 The data bytes, joined, are the vector's `cbor_hex`; 19 per fragment, 3 in the last.
 
+## Discovery
+
+- **Advertising:** the device advertises the 128-bit service UUID, in the advertisement or the scan
+  response, and a complete local name. The daemon's scan filters on the service; it also links a device
+  whose name starts with `AgentLink-` or `CrossPoint-` when a scan does not list the service (some stacks
+  show it only after connecting). `AGENTLINK_BLE_NAME` pins one whole name. On Linux BlueZ applies the
+  scan filter itself, so a device that leaves the UUID out of its advertising data is not seen there at
+  all, whatever its name: advertise it.
+- **GATT:** after connecting the daemon discovers services and needs both `rx` and `tx`. A device named
+  like ours without them is tried again only after 60 s.
+- **Reconnect:** the daemon keeps one link per device and connects again 5 s after a link drops or a
+  connection fails. The device advertises again (connectable) as soon as a link ends.
+
 ## Link behaviour
 
-- **Security:** the StopWatch requires LE Secure Connections with a passkey shown on the device, bonded,
-  and refuses `rx` writes before the link is encrypted and authenticated. The daemon serves a BLE
-  device only when its `uid` is in its trusted list (PROTOCOL.md §8). A new device should do the same.
+- **Security:** LE Secure Connections with a passkey shown on the device (IO capability display only,
+  MITM), bonded. The device refuses `rx` writes before the link is encrypted and authenticated, and sends
+  a Security Request on connect, so that macOS and Windows show their passkey prompt. On Linux
+  `agentlink pair` answers as a BlueZ agent (keyboard only) and the user types the digits in the terminal.
+  The daemon serves a BLE device only when its `uid` is in its trusted list (PROTOCOL.md §8,
+  `~/.agentlink/trusted-devices.txt`; `agentlink pair` adds it), so the `uid` must be stable across
+  reboots.
 - **`hello`:** the device sends `hello` once the central has subscribed (and, with security, once the
   link is encrypted). The daemon flags a link with no `hello` within 8 s as not paired.
+- **Who serves it:** the hello's `dev.class` decides (docs/design/SPLIT.md §3.13): the module that
+  claims it (the StopWatch's module: `watch`, `sim`), or core itself with the base protocol (a `desk`
+  device such as the X4 reader).
+- **USB first:** a device core serves itself that is linked on USB and BLE at once is served on USB only;
+  its BLE link gets no `welcome` until the USB link goes, and a served BLE link is closed when the device
+  says `hello` on USB. The device's own arbitration (PROTOCOL.md §3) still applies.
 - **Liveness:** the protocol's rule (PROTOCOL.md §3, *Liveness*) applies; BLE has no extra ping.
 
 ## Device-specific choices
 
-These are the device's, not the protocol's. The daemon learns them from the device module that
-claims the device (docs/design/SPLIT.md §3.2):
+These are the device's, not the protocol's. The UUIDs and name prefixes are the daemon's defaults (above);
+a device with its own sets them through its daemon module (`Core::ble`, docs/design/SPLIT.md §3.2):
 
 | Choice | StopWatch value | Notes |
 |---|---|---|
 | Service UUID | `a9e1f000-7c3b-4d52-9e18-b06a35c4d2f1` | A new device may reuse the agentlink UUIDs or pick its own, which its daemon module then lists |
 | `rx` UUID | `a9e1f001-7c3b-4d52-9e18-b06a35c4d2f1` | |
 | `tx` UUID | `a9e1f002-7c3b-4d52-9e18-b06a35c4d2f1` | |
-| Advertised name | `AgentLink-XXXX` (last two bytes of the address) | The daemon also connects to a name starting with `AgentLink-`; `AGENTLINK_BLE_NAME` pins one |
+| Advertised name | `AgentLink-XXXX` (last two bytes of the address) | The daemon also connects to a name starting with `AgentLink-` or `CrossPoint-`; `AGENTLINK_BLE_NAME` pins one |
 | MTU requested | 247 (239 when the central refuses LE Data Length 251) | So one fragment fills whole link-layer packets |
 | PHY | 2M preferred | |
 | LE Data Length | 251 requested, so one MTU-sized fragment fits one link-layer packet | Without it (some Linux laptops' BCM4350C0) the 239 MTU fills nine 27-byte packets exactly |

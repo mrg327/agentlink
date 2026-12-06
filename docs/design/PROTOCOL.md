@@ -567,10 +567,12 @@ on connect and reports a central to the core only once the link is encrypted wit
 Kconfig `AGENTLINK_BLE_SECURE`). The passkey is typed once per host: `agentlink pair` (2026-11-30, issue
 20261127-f77e) bonds the watch, on Linux with its own BlueZ agent (KeyboardOnly) and the digits typed in the
 terminal, on macOS and Windows through the OS prompt that the watch's Security Request raises, then trusts
-the bond at the OS level and the uid in `trusted-watches.txt` (daemon/README.md §Pairing). The daemon
-serves a BLE watch only when its uid is in `trusted-watches.txt` (USB and the first BLE watch are added on
-their own; `agentlink pair`, `agentlink devices`); an unknown watch gets no welcome and no snapshot, and is
-served as soon as its uid is listed. This stops eavesdropping and a stranger's device, but the uid is not a
+the bond at the OS level and the uid in `trusted-devices.txt` (daemon/README.md §Pairing; the list was
+`trusted-watches.txt` before core's BLE transport, issue 20261205-8702, and that file is still read). The
+daemon serves a BLE device only when its uid is listed (USB and the first BLE device are added on their own;
+`agentlink pair`, `agentlink devices`); an unknown device gets no welcome and no snapshot, and is served as
+soon as its uid is listed. Since issue 8702 this is core's, for every BLE device: the StopWatch and a desk
+device core serves itself (an Xteink reader) alike. This stops eavesdropping and a stranger's device, but the uid is not a
 secret: a device that copies a trusted watch's uid and address is not caught until the app-layer keys of
 items 1-2 exist.
 
@@ -579,7 +581,7 @@ passkey, say) the Security Request fails, the BLE link stays up and the watch ne
 daemon flags such a link as not paired when no `hello` comes within 8 s, when a GATT step fails with
 insufficient authentication or encryption, or when the watch drops the link before its `hello`; it logs it
 once per watch and `agentlink status` shows `watch <name> (BLE) not paired: run agentlink pair` until a
-`hello` clears it (`agentlink-stopwatch/src/pairing.rs`, issue 20261127-f77e). Only the name and address are kept.
+`hello` clears it (`agentlink-core/src/ble/pairing.rs`, issue 20261127-f77e; core's since 20261205-8702). Only the name and address are kept.
 
 ## 9. Sizing sanity (StopWatch over BLE)
 

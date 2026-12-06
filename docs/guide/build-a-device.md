@@ -16,7 +16,7 @@ The plan behind it is [SPLIT.md](../design/SPLIT.md) §3.8. The protocol itself 
 | You write | A program that speaks the protocol over WebSocket, in any language | A Rust crate that implements `DeviceModule`, and a small `main` |
 | Start from | [`examples/device-ws`](../../examples/device-ws/README.md) | [`examples/device-template`](../../examples/device-template/README.md) |
 | The daemon | The stock `agentlinkd`, unchanged | Your own build: `Core::new()`, `core.add(…)`, `core.run()` |
-| Transport | The daemon's WebSocket on 127.0.0.1, or USB serial | Your own (Bluetooth, a network link), plus core's |
+| Transport | The daemon's WebSocket on 127.0.0.1, USB serial, or BLE | Your own (a network link), plus core's |
 | Pairing, extra messages, CLI commands, status | No | Yes |
 
 Start with the wire. A device that needs its own transport can still begin as a WebSocket client
@@ -111,10 +111,16 @@ no module claims is served by core with the base protocol. Test your firmware's 
 real daemon on a pseudo-terminal with `daemon/tools/usb_device_e2e.py`: its `PtyDevice` plays a
 device on a pty and `start_daemon` runs `agentlinkd` with `AGENTLINK_USB_PORT` set to it.
 
+**Nor does a device on Bluetooth.** Core's BLE transport links every device that advertises the
+agentlink service ([ble.md](../../protocol/transport/ble.md): the standard UUIDs, fragments, LE
+Secure Connections with a passkey shown on the device) or a name starting `AgentLink-` or
+`CrossPoint-`. The user pairs it once with `agentlink pair`, which adds its uid to the trusted
+devices; core then serves it with the base protocol, or hands it to the module that claims its class.
+
 ## Path 2: a native device module
 
-Write a module when the device needs what the wire cannot give it: its own transport (Bluetooth),
-admission and pairing, messages of its own (a firmware update, a power report), control routes or
+Write a module when the device needs what the wire cannot give it: its own transport (or BLE UUIDs of
+its own, `Core::ble`), admission rules, messages of its own (a firmware update, a power report), control routes or
 fields in `agentlink status`. Core's daemon is a library crate, `agentlink-core`; a device repository
 depends on it and builds its own daemon. Every hook has a default, so a module implements only what
 it needs ([SPLIT.md](../design/SPLIT.md) §3.10, rustdoc of `agentlink_core`):
@@ -122,7 +128,7 @@ it needs ([SPLIT.md](../design/SPLIT.md) §3.10, rustdoc of `agentlink_core`):
 ```rust
 pub trait DeviceModule: Send + Sync {
     fn name(&self) -> &'static str;
-    fn transports(&self) -> Vec<Box<dyn Transport>>;           // BLE, …
+    fn transports(&self) -> Vec<Box<dyn Transport>>;           // beside core's USB, BLE, WS
     fn claims(&self, link: &LinkInfo, hello: &Hello) -> bool;  // which links are this module's
     fn hello_timeout(&self, link: &LinkInfo) -> Option<Duration>; // watch silent links
     fn pre_hello(&self, link: &LinkInfo, ev: PreHello);        // late, arrived, never came
@@ -147,8 +153,8 @@ async fn main() -> anyhow::Result<()> {
 
 A module claims its devices, usually by `hello.dev.class`: on each hello the first module that
 claims the link owns it, and only that module's per-link hooks (from `admit` to `outbound`) run for
-it. A link no module claims is core's: the base protocol, admitted on `usb` and `ws` only
-([SPLIT.md](../design/SPLIT.md) §3.13).
+it. A link no module claims is core's: the base protocol, admitted on `usb` and `ws`, and on `ble`
+when the device is trusted ([SPLIT.md](../design/SPLIT.md) §3.13, §3.14).
 
 Core keeps the protocol host: the handshake, privacy filtering, the gates, the session deltas and
 the command set. A module adds to a link only through the `LinkTx` it gets in `on_link` and through
@@ -160,7 +166,7 @@ fake transport, a `main`, tests against a real core and a sample CI workflow, bu
 core's workspace so it keeps up with the API. Copy it into your repository, add core as a git
 submodule at `core/` and point the crate's `agentlink-core` and `agentlink-proto` at it; its README
 lists the steps. The StopWatch's repository, [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink), is the full worked
-example: `agentlink-stopwatch` (USB, Bluetooth, pairing, trust, firmware updates), its `agentlinkd`,
+example: `agentlink-stopwatch` (claiming, trust, firmware updates, the glyph filter), its `agentlinkd`,
 its `agentlink-<name>` commands, and a check script that builds against the pinned core. The API is versioned with the crate: breaking it is a major version, while the
 protocol keeps its own minor, so a device built against an older core keeps working.
 
