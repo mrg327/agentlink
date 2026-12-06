@@ -1,5 +1,6 @@
 //! Core's state shared by every link task and source ([`CoreCtx`]), the device modules registered
-//! with it ([`Modules`]), and what core gives a module ([`CoreHost`]).
+//! with it ([`Modules`]), the module or generic path that owns one link ([`Owner`]), and what core
+//! gives a module ([`CoreHost`]).
 
 use crate::broker::Broker;
 use crate::focus::{FocusDriver, ScrollDriver, SystemTerminal, Terminal};
@@ -122,7 +123,7 @@ pub fn host_info() -> HostInfo {
     }
 }
 
-/// The registered device modules; each hook runs on every module in registration order.
+/// The registered device modules, in registration order.
 #[derive(Clone, Default)]
 pub struct Modules(Vec<Arc<dyn DeviceModule>>);
 
@@ -142,51 +143,9 @@ impl Modules {
         }
     }
 
-    /// The modules that refuse the device (indices): it is served only when none does. Every module
-    /// is asked, since a module may record or trace its verdict.
-    pub fn refusers(&self, link: &LinkInfo, hello: &Hello) -> Vec<usize> {
-        self.0
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| m.admit(link, hello) == Admit::Refuse)
-            .map(|(i, _)| i)
-            .collect()
-    }
-
-    /// Whether every module that refused the device serves it now.
-    pub fn readmit(&self, refusers: &[usize], link: &LinkInfo, hello: &Hello) -> bool {
-        refusers
-            .iter()
-            .all(|&i| self.0.get(i).is_none_or(|m| m.readmit(link, hello)))
-    }
-
-    pub fn on_hello(&self, dev: &Device<'_>) {
-        for m in &self.0 {
-            m.on_hello(dev);
-        }
-    }
-
-    pub fn on_link(&self, id: u64, tx: &LinkTx) {
-        for m in &self.0 {
-            m.on_link(id, tx.clone());
-        }
-    }
-
-    /// `None` once a module took the message.
-    pub fn on_message(&self, dev: &Device<'_>, msg: Message) -> Option<Message> {
-        self.0.iter().try_fold(msg, |msg, m| m.on_message(dev, msg))
-    }
-
-    pub fn link_down(&self, id: u64) {
-        for m in &self.0 {
-            m.link_down(id);
-        }
-    }
-
-    pub fn outbound(&self, msg: &mut Message) {
-        for m in &self.0 {
-            m.outbound(msg);
-        }
+    /// Who serves the device that sent `hello`: the first module that claims it, or core.
+    pub fn claim(&self, link: &LinkInfo, hello: &Hello) -> Owner {
+        Owner(self.0.iter().find(|m| m.claims(link, hello)).cloned())
     }
 
     /// The first module that knows the request.
@@ -200,6 +159,77 @@ impl Modules {
             out.extend(m.status());
         }
         out
+    }
+}
+
+/// The transports core serves an unclaimed device on: a cable is physical (USB-first, PROTOCOL.md
+/// §8), and the WebSocket binds only to loopback (§8.4). Anything else needs a module that judges it.
+const GENERIC_TRANSPORTS: [&str; 2] = ["usb", "ws"];
+
+/// Who serves one link: the module that claimed its device ([`DeviceModule::claims`]), whose
+/// per-link hooks then run for this link only, or core's generic path (`None`): the base protocol,
+/// admitted on [`GENERIC_TRANSPORTS`] only, with no device-specific filtering.
+#[derive(Clone, Default)]
+pub struct Owner(Option<Arc<dyn DeviceModule>>);
+
+impl Owner {
+    /// The owning module's name, or `core` for the generic path.
+    pub fn name(&self) -> &'static str {
+        self.0.as_ref().map_or("core", |m| m.name())
+    }
+
+    /// Whether `other` is the same module (or both are core).
+    pub fn same(&self, other: &Owner) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    pub fn admit(&self, link: &LinkInfo, hello: &Hello) -> Admit {
+        match &self.0 {
+            Some(m) => m.admit(link, hello),
+            None if GENERIC_TRANSPORTS.contains(&link.transport) => Admit::Serve,
+            None => Admit::Refuse,
+        }
+    }
+
+    /// A refused generic device stays refused: nothing can trust it later.
+    pub fn readmit(&self, link: &LinkInfo, hello: &Hello) -> bool {
+        self.0.as_ref().is_some_and(|m| m.readmit(link, hello))
+    }
+
+    pub fn on_hello(&self, dev: &Device<'_>) {
+        if let Some(m) = &self.0 {
+            m.on_hello(dev);
+        }
+    }
+
+    pub fn on_link(&self, id: u64, tx: &LinkTx) {
+        if let Some(m) = &self.0 {
+            m.on_link(id, tx.clone());
+        }
+    }
+
+    /// `None` once the module took the message.
+    pub fn on_message(&self, dev: &Device<'_>, msg: Message) -> Option<Message> {
+        match &self.0 {
+            Some(m) => m.on_message(dev, msg),
+            None => Some(msg),
+        }
+    }
+
+    pub fn link_down(&self, id: u64) {
+        if let Some(m) = &self.0 {
+            m.link_down(id);
+        }
+    }
+
+    pub fn outbound(&self, dev: &Device<'_>, msg: &mut Message) {
+        if let Some(m) = &self.0 {
+            m.outbound(dev, msg);
+        }
     }
 }
 

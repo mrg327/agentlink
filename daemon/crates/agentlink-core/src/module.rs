@@ -2,19 +2,29 @@
 //!
 //! Core's protocol host speaks to every link: handshake, privacy and version filtering, deltas and
 //! the closed command set. A device module adds what one device needs through [`DeviceModule`]: its
-//! transports, who is admitted, messages of its own, an edit of everything sent, control requests
-//! and status. A module never writes to a link itself; it hands messages to the host ([`ToLink`]),
-//! so filtering and tracing apply to all of them.
+//! transports, which devices are its own, who is admitted, messages of its own, an edit of
+//! everything sent, control requests and status. A module never writes to a link itself; it hands
+//! messages to the host ([`ToLink`]), so filtering and tracing apply to all of them.
+//!
+//! **Claiming** (SPLIT.md §3.13). When a link's hello arrives, the host gives the link to the first
+//! module, in registration order, whose [`DeviceModule::claims`] is true. That module's per-link
+//! hooks (`admit`, `readmit`, `on_hello`, `on_link`, `on_message`, `outbound`, `link_down`, the
+//! hold) run for that link only; no other module sees it. A link no module claims is served by core
+//! itself with the base protocol: admitted on `usb` (a cable is physical, like the watch's
+//! USB-first rule) and `ws` (loopback only), refused on any other transport.
 //!
 //! ```
 //! use agentlink_core::{Admit, DeviceModule, LinkInfo};
-//! use agentlink_proto::Hello;
+//! use agentlink_proto::{DeviceClass, Hello};
 //!
-//! /// Serves only links on its own transport.
+//! /// Owns pads, and serves them only on its own transport.
 //! struct Picky;
 //! impl DeviceModule for Picky {
 //!     fn name(&self) -> &'static str {
 //!         "picky"
+//!     }
+//!     fn claims(&self, _link: &LinkInfo, hello: &Hello) -> bool {
+//!         hello.dev.class == DeviceClass::Pad
 //!     }
 //!     fn admit(&self, link: &LinkInfo, _hello: &Hello) -> Admit {
 //!         if link.transport == "picky" { Admit::Serve } else { Admit::Refuse }
@@ -22,7 +32,7 @@
 //! }
 //! let module: Box<dyn DeviceModule> = Box::new(Picky);
 //! assert_eq!(module.name(), "picky");
-//! assert!(module.transports().is_empty(), "no transports of its own: WebSocket only");
+//! assert!(module.transports().is_empty(), "no transports of its own: core's only");
 //! ```
 
 use crate::transport::Transport;
@@ -47,7 +57,7 @@ pub(crate) fn claims(hello: &Hello, f: Feature) -> bool {
 }
 
 /// A link as the host knows it before the device is admitted.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinkInfo {
     /// The transport's name: `usb`, `ble`, `ws`, …
     pub transport: &'static str,
@@ -143,27 +153,44 @@ pub trait Host: Send + Sync {
     fn pending(&self) -> usize;
 }
 
-/// One device's part of the daemon, registered at start-up. Every hook has a default that does
-/// nothing, so a module implements only what its device needs.
+/// One device's part of the daemon, registered at start-up. Every hook has a default, so a module
+/// implements only what its device needs; by default it claims no link ([`DeviceModule::claims`]).
+///
+/// Hooks that take a link or a device run only for links the module claimed. `transports`, `ctl`
+/// and `status` belong to the module as a whole; `hello_timeout` and `pre_hello` come before any
+/// hello, so every module hears them for every link.
 pub trait DeviceModule: Send + Sync {
     /// A short name for logs.
     fn name(&self) -> &'static str;
 
-    /// The transports the host accepts links on, beside core's WebSocket.
+    /// The transports the host accepts links on, beside core's own (WebSocket, and USB with the
+    /// `usb` feature).
     fn transports(&self) -> Vec<Box<dyn Transport>> {
         Vec::new()
     }
 
-    /// How long a link may stay silent before [`PreHello::Late`], or `None` to not watch it.
+    /// Whether the device that sent `hello` on `link` is this module's: usually by
+    /// `hello.dev.class` (the watch's module claims `watch` and `sim`), or by the module's own transport.
+    ///
+    /// Asked on each hello. The first module, in registration order, that claims a link owns it,
+    /// and its per-link hooks run for that link only. A link no module claims is served by core's
+    /// generic path (base protocol; admitted on `usb` and `ws`, refused elsewhere). A new hello on
+    /// a live link that would change its owner ends the link. By default a module claims nothing.
+    fn claims(&self, _link: &LinkInfo, _hello: &Hello) -> bool {
+        false
+    }
+
+    /// How long a link may stay silent before [`PreHello::Late`], or `None` to not watch it. Asked
+    /// of every module for every link: no module owns a link before its hello.
     fn hello_timeout(&self, _link: &LinkInfo) -> Option<Duration> {
         None
     }
 
-    /// Before the hello: it arrived, is late, or never came.
+    /// Before the hello: it arrived, is late, or never came. Every module hears it for every link.
     fn pre_hello(&self, _link: &LinkInfo, _ev: PreHello) {}
 
-    /// Whether to serve the device that sent `hello`, asked before any session data reaches the
-    /// link, and again on each new hello on a live link.
+    /// Whether to serve the device that sent `hello` on a link this module claimed, asked before
+    /// any session data reaches the link, and again on each new hello on a live link.
     fn admit(&self, _link: &LinkInfo, _hello: &Hello) -> Admit {
         Admit::Serve
     }
@@ -189,8 +216,9 @@ pub trait DeviceModule: Send + Sync {
     /// The link is gone.
     fn link_down(&self, _id: u64) {}
 
-    /// Every message on its way to any device, after core's own filtering: what the device can show.
-    fn outbound(&self, _msg: &mut Message) {}
+    /// Every message on its way to `dev`, a device on a link this module claimed, after core's own
+    /// filtering: what the device can show.
+    fn outbound(&self, _dev: &Device<'_>, _msg: &mut Message) {}
 
     /// A control request named `name` (`req` is the whole line), or `None` when it is not this
     /// module's.

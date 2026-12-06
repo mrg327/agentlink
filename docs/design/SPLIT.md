@@ -493,6 +493,38 @@ stage-3 table above:
 Not done here: renaming core's repository to `agentlink` (§3.6) is the owner's, on GitHub. The
 end-to-end tools that drive a StopWatch (OTA, power, trust) run in the device's repository.
 
+### 3.13 As built: core's USB transport and claiming (issues 20261205-9e39, 20261205-24f5, 20261205-d251)
+
+For a second device, the Xteink X3/X4 readers (CrossPoint firmware, an ESP32-C3 with the same USB
+Serial/JTAG as the StopWatch's S3), core grew what made the StopWatch's module the only way onto USB:
+
+- **Core's USB transport.** `usb.rs` and `usb/frame.rs` moved from `agentlink-stopwatch` into
+  `agentlink-core`, behind the cargo feature `usb` (on by default, so `agentlinkd` and the StopWatch's
+  daemon both have it). Framing, pings every 5 s after the hello, `#` log lines to `device_log`, the
+  hand-off of a second hello to a fresh link on the open port, and opening without touching DTR/RTS
+  are unchanged. Core starts it itself in `Core::run`, unless `AGENTLINK_USB=0`. It opens serial
+  ports by a VID/PID list: `ESP_USB_JTAG` (`303A:1001`) by default, `Core::usb_id` adds one,
+  `AGENTLINK_USB_IDS=vid:pid,…` replaces the list, and `AGENTLINK_USB_PORT` names one port (a
+  pseudo-terminal works, which `daemon/tools/usb_device_e2e.py` uses).
+- **Claiming.** `DeviceModule::claims(&self, link, hello) -> bool`, false by default. On each hello
+  the host gives the link to the first module, in registration order, that claims it; that module's
+  `admit`, `readmit`, `on_hello`, `on_link`, `on_message`, `outbound`, `link_down` and its hold apply
+  to that link only. `hello_timeout` and `pre_hello` still go to every module (no owner before a
+  hello), and `transports`, `ctl` and `status` are the module's as a whole. A new hello on a live link
+  that would change its owner ends the link (on USB the next hello arrives on a fresh link anyway).
+  This replaces "every module is asked, and one refusal keeps a device out".
+- **The generic path.** A link no module claims is served by core with the base protocol and no
+  device-specific filtering: admitted on `usb` (a cable is physical, the StopWatch's USB-first rule)
+  and `ws` (loopback, below), refused on any other transport, and never readmitted.
+- **`outbound(&self, dev: &Device<'_>, msg)`** gets the device it is for, and runs only for the
+  owning module (issue 24f5): the StopWatch's glyph filter no longer squeezes another device's text.
+- **The WebSocket is loopback only** (issue d251): `AGENTLINK_WS_ADDR` must resolve to loopback
+  addresses, or the daemon does not start (an error naming PROTOCOL.md §8.4). A LAN listener, if
+  ever wanted, is a separate transport with its own pairing.
+- **The StopWatch** drops its own USB transport, claims `watch` (0) and `sim` (3), and keeps its
+  trust rules (USB records the watch, BLE needs pairing) for the links it claims. BLE stays in the
+  StopWatch for now; a generic BLE transport with a standard service UUID is the rest of issue 9e39.
+
 ## 4. Checks
 
 | Size | Test | Command |

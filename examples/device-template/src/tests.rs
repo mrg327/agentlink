@@ -109,6 +109,26 @@ async fn the_transport_hands_core_the_plugged_in_device() {
     assert!(matches!(next(&mut dev).await, Some(Message::Welcome(_))));
 }
 
+/// A device the template does not claim (not on its transport) never reaches its hooks: core
+/// serves it on USB with the base protocol, and refuses it on a transport core does not judge.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_on_another_transport_is_cores_not_the_templates() {
+    let (core, module, _plug) = core_with_template();
+    let (link, mut dev) = fake::FakeLink::pair();
+    let serving = core.clone();
+    tokio::spawn(async move { serving.serve(Box::new(link), "usb").await });
+    dev.tx.send(hello([0; 8])).unwrap(); // the template would refuse this uid
+    assert!(matches!(next(&mut dev).await, Some(Message::Welcome(_))));
+    assert!(matches!(next(&mut dev).await, Some(Message::Snapshot(_))));
+    assert_eq!(module.hellos(), 0, "not the template's device");
+
+    let (link, mut dev) = fake::FakeLink::pair();
+    let serving = core.clone();
+    tokio::spawn(async move { serving.serve(Box::new(link), "lan").await });
+    dev.tx.send(hello([3; 8])).unwrap();
+    assert!(next(&mut dev).await.is_none(), "core does not serve `lan`");
+}
+
 #[test]
 fn the_control_request_answers() {
     let (_core, module, _plug) = core_with_template();

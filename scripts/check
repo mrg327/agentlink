@@ -49,6 +49,8 @@ area_steps() {
         echo "step|daemon|cargo|cargo test --workspace"
         # The reference device (examples/device-ws) and the conformance runner against agentlinkd
         echo "step|.|cargo uv python3|python3 daemon/tools/device_ws_e2e.py"
+        # A desk-class device on a pty through core's USB transport (the Xteink reader's path)
+        echo "step|.|cargo uv|uv run -q daemon/tools/usb_device_e2e.py"
         echo "step|.|node|node --test daemon/integrations/pi/*.test.ts"
         ;;
     protocol)

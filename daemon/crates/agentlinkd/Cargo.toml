@@ -9,7 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-agentlink-core.workspace = true
+agentlink-core = { workspace = true, features = ["usb"] }
 anyhow.workspace = true
 tokio.workspace = true
 tracing-subscriber.workspace = true

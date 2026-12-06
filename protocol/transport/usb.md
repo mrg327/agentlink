@@ -1,9 +1,10 @@
 # USB CDC binding: COBS frames with a CRC
 
 How one protocol message (one CBOR `envelope`, [`../agentlink.cddl`](../agentlink.cddl)) travels over a
-USB serial port (CDC ACM, or a vendor serial/JTAG bridge that looks like one). Implemented by the
-daemon module in m5-stopwatch-agentlink (`daemon/crates/agentlink-stopwatch/src/usb.rs`, `usb/frame.rs`), the StopWatch board
-(`firmware/boards/stopwatch/link_usb.cpp`) and the Atlas (`atlas/js/proto/cobs.js`, `crc16.js`).
+USB serial port (CDC ACM, or a vendor serial/JTAG bridge that looks like one). Implemented by core
+(`daemon/crates/agentlink-core/src/usb.rs`, `usb/frame.rs`, feature `usb`), the StopWatch board
+(`firmware/boards/stopwatch/link_usb.cpp` in m5-stopwatch-agentlink), the Atlas
+(`atlas/js/proto/cobs.js`, `crc16.js`) and a test device in Python (`daemon/tools/usb_device_e2e.py`).
 
 ## Frame
 
@@ -52,11 +53,12 @@ CRC `0xc5a5`, and its frame is:
 
 ## Device-specific choices
 
-These are the device's, not the protocol's. The daemon learns them from the device module that
-claims the device (docs/design/SPLIT.md §3.2):
+These are the device's, not the protocol's. Core opens every serial port whose VID/PID is in its
+list, and the hello decides who serves the link: the module that claims it, or core with the base
+protocol (docs/design/SPLIT.md §3.13). A device that speaks the base protocol needs no module.
 
 | Choice | StopWatch value | Notes |
 |---|---|---|
-| USB VID / PID the daemon looks for | `0x303A` / `0x1001` (ESP32-S3 USB Serial/JTAG) | A new device picks its own; `AGENTLINK_USB_PORT` overrides discovery |
+| USB VID / PID the daemon looks for | `0x303A` / `0x1001` (ESP32-S3 USB Serial/JTAG; the Xteink readers' C3 has the same) | The default list; a module adds ids with `Core::usb_id`, `AGENTLINK_USB_IDS` replaces the list, `AGENTLINK_USB_PORT` overrides discovery |
 | Baud rate | ignored (native USB) | A UART bridge needs a fixed rate on both sides |
 | `hello` retry period | about 3 s | Any period works; the daemon answers every `hello` |

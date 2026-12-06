@@ -20,6 +20,7 @@ The exact line is in the comment at the top of each script. The StopWatch's own 
 |---|---|
 | `answer_window_e2e.py` | Answer window and full text ([ANSWER-WINDOW.md](../../docs/design/ANSWER-WINDOW.md)) |
 | `device_ws_e2e.py` | The reference device and the conformance runner against a real daemon ([build-a-device.md](../../docs/guide/build-a-device.md)); `python3`, run by `scripts/check daemon` |
+| `usb_device_e2e.py` | A desk-class device on a pty through core's USB transport, served with no module: welcome, logs, pings, `detail`, an approve with a hold ([SPLIT.md](../../docs/design/SPLIT.md) §3.13); `uv run`, run by `scripts/check daemon`. Its `PtyDevice`, `frame` and `start_daemon` are reusable |
 | `gauges_e2e.py` | Status line to gauges ([GAUGES.md](../../docs/design/GAUGES.md)) |
 | `jobs_e2e.py` | Terminal jobs in a real bash pty ([JOBS.md](../../docs/design/JOBS.md)) |
 | `last_message_e2e.py` | Last message and questions ([LAST-MESSAGE.md](../../docs/design/LAST-MESSAGE.md)) |
