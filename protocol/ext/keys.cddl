@@ -1,6 +1,6 @@
 ; agentlink extension `keys`. KEYS swipe keyboard (PROTOCOL.md §6a): key geometry and finger paths in, candidates out.
 ; Claimed by feature_keys; the daemon offers it with welcome.keys. Hooks in the base: welcome key 6,
-; cmd_op_kb_pick / kb_del / kb_send / kb_end (13-16).
+; cmd_op_kb_pick / kb_del / kb_send / kb_end (13-16). kb_cands.line and kb_del `arg` 1: proto 0.27.
 ; A codec for a device that claims it is generated from agentlink.cddl plus this file
 ; (protocol/README.md); the vectors are in vectors/ext/keys/.
 
@@ -27,10 +27,15 @@ kb_stroke = {
   1 => uint,                    ; seq    stroke number within kid, from 1
   2 => bstr .size (0..1200)     ; pts    per point 6 B LE: i16 x, i16 y, u16 t_ms since touch-down
 }
+; From proto 0.27 one kb_cands answers strokes that queued up (the latest seq; the earlier ones get none),
+; and one follows each kb_pick / kb_del / kb_send that changed the text, before its result (PROTOCOL.md §6a).
 kb_cands = {
   0 => uint,                    ; kid
-  1 => uint,                    ; seq    the stroke these answer
+  1 => uint,                    ; seq    the stroke these answer; after a kb_pick / kb_del / kb_send, the latest
+                                ;        stroke so far (proto 0.27)
   2 => [0*4 tstr],              ; cands  best first, each <= 24 chars
   ? 3 => uint,                  ; typed  index of the candidate now in the terminal (absent: none typed)
-  ? 4 => result_err             ; err    why nothing was typed
+  ? 4 => result_err,            ; err    why nothing was typed
+  ? 5 => tstr                   ; line   the composed text, its last <= 120 bytes cut on a character boundary
+                                ;        ("" = empty); only to a device with proto >= 0.27 (PROTOCOL.md §6a)
 }

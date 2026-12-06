@@ -33,6 +33,7 @@ VECTOR_NS = {
     "cmd_kb_pick": "keys",
     "cmd_kb_send": "keys",
     "cmd_kb_end": "keys",
+    "cmd_kb_del_char": "keys",
     "welcome_pointer": "pointer",
     "cmd_pointer_move": "pointer",
     "cmd_pointer_double_click": "pointer",
@@ -1461,6 +1462,28 @@ VECTORS = {
         },
         env("kb_cands", 31, {0: 5, 1: 2, 2: ["yes", "tea"], 4: 1}),
     ),
+    "kb_cands_line": (
+        "Proto 0.27: daemon answers taps 3-5 that queued up with one kb_cands for the latest, and "
+        "the composed text so far",
+        {
+            "t": "kb_cands",
+            "id": 33,
+            "b": {
+                "kid": 5,
+                "seq": 5,
+                "cands": ["world", "would"],
+                "typed": 0,
+                "line": "hello world",
+            },
+        },
+        env("kb_cands", 33, {0: 5, 1: 5, 2: ["world", "would"], 3: 0, 5: "hello world"}),
+    ),
+    "cmd_kb_del_char": (
+        "Proto 0.27: device erases one character of session 3's composition (arg 1; 0 or absent: "
+        "the last word)",
+        {"t": "cmd", "id": 20, "b": {"op": "kb_del", "sid": 3, "arg": 1}},
+        env("cmd", 20, {0: 14, 1: 3, 3: 1}),
+    ),
     "cmd_kb_pick": (
         "Device replaces the last typed word of session 3 with candidate 2",
         {"t": "cmd", "id": 17, "b": {"op": "kb_pick", "sid": 3, "arg": 2}},
@@ -1547,7 +1570,7 @@ VECTORS = {
             "id": 1,
             "re": 1,
             "b": {
-                "proto": [0, 26],
+                "proto": [0, 27],
                 "host": {"id": "a1a2a3a4a5a6a7a8", "name": "dev-linux", "os": "linux"},
                 "time": {"unix": 1793995200, "tz_off": -480},
                 "cfg": {"privacy": "preview", "alert": "full", "done_buzz": "armed"},
@@ -1557,7 +1580,7 @@ VECTORS = {
             "welcome",
             1,
             {
-                0: [0, 26],
+                0: [0, 27],
                 1: {0: bytes.fromhex("a1a2a3a4a5a6a7a8"), 1: "dev-linux", 2: 2},
                 2: {0: 1793995200, 1: -480},
                 3: {0: 1, 1: 0, 5: 0},

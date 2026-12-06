@@ -1,0 +1,13 @@
+{
+  "desc": "Proto 0.27: device erases one character of session 3's composition (arg 1; 0 or absent: the last word)",
+  "symbolic": {
+    "t": "cmd",
+    "id": 20,
+    "b": {
+      "op": "kb_del",
+      "sid": 3,
+      "arg": 1
+    }
+  },
+  "cbor_hex": "a30008011403a3000e01030301"
+}

@@ -838,6 +838,8 @@ body!(KbCands {
     #[n(2)] cands: Vec<String>,
     #[n(3)] #[serde(skip_serializing_if = "Option::is_none")] typed: Option<u64>,
     #[n(4)] #[serde(skip_serializing_if = "Option::is_none")] err: Option<ResultErr>,
+    /// The composed text, its last <= 120 bytes cut on a character boundary (proto 0.27).
+    #[n(5)] #[serde(skip_serializing_if = "Option::is_none")] line: Option<String>,
 });
 
 // ── debug / observability ──

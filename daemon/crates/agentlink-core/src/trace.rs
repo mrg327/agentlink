@@ -57,7 +57,7 @@ pub fn redact_keys(kind: &str, msg: &mut Value) -> bool {
     let keys: &[&str] = match kind {
         "kb_start" => &["keys"],
         "kb_stroke" => &["pts"],
-        "kb_cands" => &["cands"],
+        "kb_cands" => &["cands", "line"],
         _ => return false,
     };
     let mut hit = false;
@@ -372,6 +372,7 @@ mod tests {
             ("kb_start", "keys"),
             ("kb_stroke", "pts"),
             ("kb_cands", "cands"),
+            ("kb_cands", "line"),
         ] {
             let mut m = json!({"t": kind, "b": {"kid": 1, "seq": 2, key: ["secret"]}});
             assert!(redact_keys(kind, &mut m));

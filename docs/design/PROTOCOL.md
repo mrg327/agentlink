@@ -95,7 +95,7 @@ device                                 daemon
 
 ```cddl
 hello = {
-  proto: [uint, uint],             ; [major, minor] = [0, 26]
+  proto: [uint, uint],             ; [major, minor] = [0, 27]
   dev: { class: tstr,              ; "watch" | "desk" | "pad" | "sim" | ...
          board: tstr,              ; "m5stopwatch"
          fw: tstr,                 ; semver
@@ -336,9 +336,9 @@ cmd { op: "dictate", sid, rid?, arg: aid, hold_ms }  device → daemon
 ```text
 kb_start  { kid, sid, keys: bstr }                    device → daemon (≤ 64 keys × 10 B)
 kb_stroke { kid, seq, pts: bstr }                     device → daemon (≤ 200 points × 6 B)
-kb_cands  { kid, seq, cands: [≤ 4 tstr], typed?, err? } daemon → device
+kb_cands  { kid, seq, cands: [≤ 4 tstr], typed?, err?, line? } daemon → device
 cmd { op: "kb_pick", sid, arg: index }                device → daemon
-cmd { op: "kb_del",  sid }                            device → daemon
+cmd { op: "kb_del",  sid, arg?: 1 one char / 0 word }  device → daemon
 cmd { op: "kb_send", sid, hold_ms }                   device → daemon
 cmd { op: "kb_end",  sid, arg: 1 erase / 0 keep }     device → daemon
 ```
@@ -346,9 +346,14 @@ cmd { op: "kb_end",  sid, arg: 1 erase / 0 keep }     device → daemon
 - The daemon offers KEYS with `welcome.keys: true` only to devices that advertise `feature_keys` with proto ≥ 0.7. The device draws the keyboard and owns its geometry; the daemon owns the lexicon and the decoder. The device still never sends text: only key rectangles, touch points and candidate indices.
 - `kb_start.keys`: per key 10 bytes LE: u16 code point, i16 x, i16 y, u16 w, u16 h (top-left rectangle, display px). Code points: a letter types itself, `0x20` space, `0x08` backspace (deletes the last word), `0x0E` layer switch (handled on the device, which resends `kb_start` with the same `kid`). Any other printable ASCII code point (the symbols layer: digits, `-_./:~=+@#%&*?!'`) is typed literally and glued to the word before it and the word after it, so `check_dram` `.` `py` gives `check_dram.py`; a later `kb_pick` replaces only the part after the symbol. A repeated `kb_start` replaces the layout and keeps the composition.
 - `kb_stroke.pts`: per point 6 bytes LE: i16 x, i16 y, u16 ms since touch-down, sampled at the touch rate (~30 Hz). A stroke is one word. A stroke whose extent stays under 18 px is a tap on the key under its first point.
-- On each stroke the daemon decodes (SHARK2-style shape and location channels plus a word-frequency and context prior), answers `kb_cands` with up to four words, best first, and types the first one (with a leading space after a previous word) into the session's terminal; `typed` is the index it typed. `kb_pick` replaces the last typed word with candidate `arg` of the latest `kb_cands`; `kb_del` erases the last word. `kb_send` presses Enter after a hold (`hold_ms` ≥ 1000, else `denied`) and starts a new composition. `kb_end` closes the keyboard and, with `arg` 1, erases what it typed and did not send.
-- Typing has the same refusals as `type` (an open request, a question or approval waiting, a selection list on screen): then `kb_cands` still carries the candidates but `err: "denied"` and no `typed`. Kitty only today, else `unsupported`.
-- Strokes, candidates and typed words never reach the audit log; the trace replaces `keys`, `pts` and `cands` with `<private>`. The daemon logs only word counts.
+- On each stroke the daemon decodes (SHARK2-style shape and location channels plus a word-frequency and context prior), answers `kb_cands` with up to four words, best first, and types the first one (with a leading space after a previous word) into the session's terminal; `typed` is the index it typed. `kb_pick` replaces the last typed word with candidate `arg` of the latest `kb_cands`; `kb_del` erases the last word (with `arg` 1, one character: below). `kb_send` presses Enter after a hold (`hold_ms` ≥ 1000, else `denied`) and starts a new composition. `kb_end` closes the keyboard and, with `arg` 1, erases what it typed and did not send.
+- Typing has the same refusals as `type` (an open request, a question or approval waiting, a selection list on screen): then `kb_cands` still carries the candidates but `err: "denied"` and no `typed`. Kitty only today, else `unsupported`. The hook state is checked on every edit; the screen is read when the keyboard opens and again only when the session's state has changed since the last read (each `kitty @ get-text` can take a second), and always right before `kb_send`'s Enter. An edit is one `send-text` (backspaces and text together).
+- **Editing (proto 0.27, issues 20261206-e51c, 20261206-7c82).** Between a daemon and a device that both speak 0.27:
+  - *Queued strokes.* When strokes of one `kid` have already arrived behind the one being handled, the daemon takes them together: letter taps join the tap run at once, so they cost one decode and one edit, and other strokes are applied in order. It answers with one `kb_cands` for the latest `seq`; the skipped `seq`s get none, and their effect is in that answer. A stroke that fails stops the batch, and the answer carries its `err`. A device must not wait for a `kb_cands` per stroke. Below 0.27 every stroke is answered on its own.
+  - *Per-character delete.* `kb_del` with `arg: 1` erases one character. In an open tap run it drops the run's last tap and decodes the rest again, so the word and the candidates follow the taps left (`typed: 0`); the run's only tap after a symbol goes back to the glued word. Otherwise the last word loses its last character as typed, and the next stroke starts a new word. A word that empties goes with the space before it. `arg` 0 or absent erases the last word, as before. A device sends `arg: 1` only to a daemon with proto ≥ 0.27: an older one ignores `arg` and erases the whole word.
+  - *The new state.* After a `kb_pick`, a `kb_del` or a `kb_send` that succeeded, the daemon sends a `kb_cands` before the `result`: `seq` is the latest stroke so far, `cands` the candidates now offered (after a pick, the same list and `typed` = the index picked; after a delete, empty unless a tap run was decoded again).
+  - *`line`.* Every `kb_cands` carries `line`, the composed text not yet sent (words joined by one space), its last 120 bytes cut on a character boundary; `""` when nothing is composed. A device shows it instead of rebuilding the words from candidates. A device below 0.27 never gets it.
+- Strokes, candidates and typed words never reach the audit log; the trace replaces `keys`, `pts`, `cands` and `line` with `<private>`. The daemon logs only word counts.
 
 ## 6b. Usage (proto 0.10, [GAUGES.md](GAUGES.md))
 

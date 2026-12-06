@@ -67,7 +67,7 @@ pub fn refusal(session: &Session, request_open: bool) -> Option<&'static str> {
 
 /// A numbered selection list with a cursor ("❯ 1. Yes"): Claude Code and Copilot dialogs both
 /// look like this, and Enter would pick the highlighted option.
-fn choice_on_screen(dump: &str) -> bool {
+pub(crate) fn choice_on_screen(dump: &str) -> bool {
     dump.lines().any(|l| {
         let t = l.trim_start_matches(|c: char| c.is_whitespace() || c == '│');
         let rest = t
@@ -99,33 +99,36 @@ pub fn type_reply(term: &dyn Terminal, ctx: &HostCtx, text: &str) -> Result<(), 
     term.send_keys(ctx, ENTER).map_err(err)
 }
 
-/// Keyboard composition (keys.rs): `erase` backspaces, then `text`, no Enter. The same screen check
-/// as a quick reply.
-pub fn edit_text(
+/// No numbered selection list is on screen (one `get-text`). The keyboard (keys.rs) asks this once
+/// per composition and again when the session's state changes, not before every word: each
+/// `kitty @` call can take a second.
+pub fn screen_clear(term: &dyn Terminal, ctx: &HostCtx) -> Result<(), String> {
+    let screen = term.read_screen(ctx).map_err(err)?;
+    if choice_on_screen(&screen) {
+        return Err("A prompt is on screen".into());
+    }
+    Ok(())
+}
+
+/// Keyboard composition (keys.rs): `erase` backspaces, then `text`, no Enter, in one `send-text`.
+/// The caller has checked the screen ([`screen_clear`]).
+pub fn edit_keys(
     term: &dyn Terminal,
     ctx: &HostCtx,
     erase: usize,
     text: &str,
 ) -> Result<(), String> {
-    let screen = term.read_screen(ctx).map_err(err)?;
-    if choice_on_screen(&screen) {
-        return Err("A prompt is on screen".into());
+    if erase == 0 && text.is_empty() {
+        return Ok(());
     }
-    if erase > 0 {
-        term.send_keys(ctx, &DEL.repeat(erase)).map_err(err)?;
-    }
-    if !text.is_empty() {
-        term.send_keys(ctx, &escape(text)).map_err(err)?;
-    }
-    Ok(())
+    let keys = format!("{}{}", DEL.repeat(erase), escape(text));
+    term.send_keys(ctx, &keys).map_err(err)
 }
 
-/// Enter alone, for `kb_send`: the composed words are already in the prompt.
+/// Enter alone, for `kb_send`: the composed words are already in the prompt. The screen is read
+/// right before, every time.
 pub fn press_enter(term: &dyn Terminal, ctx: &HostCtx) -> Result<(), String> {
-    let screen = term.read_screen(ctx).map_err(err)?;
-    if choice_on_screen(&screen) {
-        return Err("A prompt is on screen".into());
-    }
+    screen_clear(term, ctx)?;
     term.send_keys(ctx, ENTER).map_err(err)
 }
 
@@ -210,6 +213,21 @@ mod tests {
         assert!(refusal(&s, true).is_some(), "an open request always blocks");
         s.st = Some(SessState::Done);
         assert!(refusal(&s, false).is_none());
+    }
+
+    #[test]
+    fn an_edit_is_one_send_text_and_enter_checks_the_screen() {
+        let t = Fake::default();
+        edit_keys(&t, &HostCtx::default(), 3, "a\\b").unwrap();
+        edit_keys(&t, &HostCtx::default(), 0, "").unwrap();
+        assert_eq!(*t.sent.lock().unwrap(), vec!["\\x7f\\x7f\\x7fa\\\\b"]);
+        let dialog = Fake {
+            screen: " ❯ 1. Yes\n   2. No\n".into(),
+            ..Default::default()
+        };
+        assert!(screen_clear(&dialog, &HostCtx::default()).is_err());
+        assert!(press_enter(&dialog, &HostCtx::default()).is_err());
+        assert!(dialog.sent.lock().unwrap().is_empty());
     }
 
     #[test]

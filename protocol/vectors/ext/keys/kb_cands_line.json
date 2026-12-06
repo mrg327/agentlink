@@ -1,0 +1,18 @@
+{
+  "desc": "Proto 0.27: daemon answers taps 3-5 that queued up with one kb_cands for the latest, and the composed text so far",
+  "symbolic": {
+    "t": "kb_cands",
+    "id": 33,
+    "b": {
+      "kid": 5,
+      "seq": 5,
+      "cands": [
+        "world",
+        "would"
+      ],
+      "typed": 0,
+      "line": "hello world"
+    }
+  },
+  "cbor_hex": "a3001601182103a500050105028265776f726c6465776f756c640300056b68656c6c6f20776f726c64"
+}

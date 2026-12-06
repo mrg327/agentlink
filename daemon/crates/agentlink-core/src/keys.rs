@@ -3,15 +3,25 @@
 //! The watch draws the keys and sends their rectangles (`kb_start`) and then one touch stroke per
 //! word (`kb_stroke`). The daemon decodes the stroke (agentlink-keys), types the best word into the
 //! session's terminal and answers `kb_cands`. `kb_pick` swaps the last word for another candidate,
-//! `kb_del` erases it, `kb_send` presses Enter after a hold, `kb_end` closes the keyboard.
+//! `kb_del` erases it (or, with `arg` 1, one character), `kb_send` presses Enter after a hold,
+//! `kb_end` closes the keyboard.
 //!
 //! The terminal only ever holds the words typed so far, so every change is "erase the last word,
-//! type another": `Words` keeps what was typed and says how many backspaces an edit needs.
+//! type another": `Words` keeps what was typed and says how many backspaces an edit needs. An edit
+//! is one `send-text` (the backspaces and the text together).
 //!
 //! Taps: a tap stroke is a letter of the current tap-word. Each tap re-decodes the whole run of taps
 //! (`decode_taps`) and replaces the word it typed before, so the word being tapped is always
 //! on screen in its best spelling. A swipe, a space tap or a send ends the run; a backspace tap
-//! is `kb_del`. Other keys (layer switch, punctuation) type nothing.
+//! is `kb_del`. Other keys (layer switch, punctuation) type nothing. Strokes that queued up while
+//! the daemon was busy arrive here together (`strokes`): their letter taps join the run at once,
+//! so they cost one decode and one edit (issue 20261206-e51c).
+//!
+//! The screen: Enter or text must never land on a numbered selection list. Reading the screen costs
+//! one `kitty @ get-text`, which can take a second, so it is read when the keyboard opens (with the
+//! decoder's context), again only when the session's state has changed since the last read
+//! (`Fingerprint`), and always right before `kb_send`'s Enter. The hook state (`Target::refusal`:
+//! an open request, an approval or a question) is checked on every edit.
 //!
 //! Privacy: strokes, keys, candidates and words never reach the logs; only counts and timings do.
 
@@ -19,7 +29,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use agentlink_keys::{unpack_points, Context, Decoder, Layout, Lexicon, Point};
-use agentlink_proto::{Arg, CmdOp, CmdResult, KbCands, KbStart, KbStroke, ResultErr, Session};
+use agentlink_proto::{
+    Arg, CmdOp, CmdResult, InputSub, KbCands, KbStart, KbStroke, ResultErr, SessState, Session,
+};
 use tokio::task::JoinHandle;
 
 use crate::focus::Terminal;
@@ -33,6 +45,8 @@ const MAX_FILES: usize = 5000;
 /// Screen text and sent words that may feed the vocabulary.
 const MAX_SCREEN_CHARS: usize = 8000;
 const MAX_RECENT: usize = 40;
+/// `kb_cands.line`: the end of the composed text (proto 0.27).
+pub const MAX_LINE_BYTES: usize = 120;
 const CP_SPACE: u32 = 0x20;
 const CP_BACKSPACE: u32 = 0x08;
 
@@ -42,6 +56,14 @@ pub struct Target {
     pub session: Session,
     pub ctx: HostCtx,
     pub refusal: Option<&'static str>,
+}
+
+/// The session state a screen read was made in. A selection list comes with a state change (an
+/// approval, a question, a turn starting or ending), so a read stays good while this is unchanged.
+type Fingerprint = (Option<SessState>, Option<InputSub>);
+
+fn fingerprint(s: &Session) -> Fingerprint {
+    (s.st, s.sub)
 }
 
 /// Words typed into the terminal and not yet sent.
@@ -103,6 +125,40 @@ impl Words {
             text: String::new(),
         }
     }
+
+    /// Sets the last word, or the first one when none is typed.
+    fn set_last(&mut self, word: String) {
+        match self.0.last_mut() {
+            Some(last) => *last = word,
+            None => self.0.push(word),
+        }
+    }
+
+    /// The last word without its last character: one backspace, or, when that empties the word,
+    /// the word and the space before it. `None` when nothing is typed.
+    fn trim(&self) -> Option<(Edit, Option<String>)> {
+        let last = self.0.last()?;
+        let mut short = last.clone();
+        short.pop();
+        if short.is_empty() {
+            return Some((self.pop(), None));
+        }
+        let edit = Edit {
+            erase: 1,
+            text: String::new(),
+        };
+        Some((edit, Some(short)))
+    }
+
+    /// The composed text's last [`MAX_LINE_BYTES`] bytes, cut on a character boundary.
+    fn line(&self) -> String {
+        let s = self.0.join(" ");
+        let mut i = s.len().saturating_sub(MAX_LINE_BYTES);
+        while !s.is_char_boundary(i) {
+            i += 1;
+        }
+        s[i..].to_owned()
+    }
 }
 
 /// The decoder and what it was told about the conversation.
@@ -111,6 +167,8 @@ struct Engine {
     ctx: Context,
     /// `ctx.text` changed since the decoder last saw it.
     dirty: bool,
+    /// The build read the screen and found no selection list on it.
+    clear: bool,
 }
 
 enum Build {
@@ -132,12 +190,31 @@ struct Comp {
     prefix: String,
     /// The last tap was a symbol: the next word joins the last one without a space.
     glue: bool,
+    /// The session's state when the keyboard opened: the build's screen read was made in it.
+    start_fp: Fingerprint,
+    /// The state of the last screen read that found no selection list (`None`: read again first).
+    clear_at: Option<Fingerprint>,
+    /// The latest stroke answered; a `kb_cands` after a command carries it.
+    last_seq: u64,
+}
+
+/// What a stroke is, once its letter taps are told apart from the rest.
+enum Input {
+    /// Letter taps (one, or several that queued up): they extend the tap run.
+    Taps(Vec<Point>),
+    /// Anything else: a swipe, a space, a backspace, a symbol, a key that types nothing.
+    Stroke(Vec<Point>),
+    Empty,
+    Bad,
 }
 
 impl Comp {
     async fn engine(&mut self) -> Option<Arc<Mutex<Engine>>> {
         if let Build::Pending(h) = &mut self.build {
             let e = h.await.ok()?;
+            if e.clear {
+                self.clear_at = Some(self.start_fp);
+            }
             self.build = Build::Ready(Arc::new(Mutex::new(e)));
         }
         match &self.build {
@@ -154,6 +231,59 @@ impl Comp {
     fn reset_glue(&mut self) {
         self.prefix.clear();
         self.glue = false;
+    }
+
+    fn reply(
+        &self,
+        seq: u64,
+        cands: Vec<String>,
+        typed: Option<u64>,
+        err: Option<ResultErr>,
+    ) -> KbCands {
+        KbCands {
+            kid: self.kid,
+            seq,
+            cands,
+            typed,
+            err,
+            line: Some(self.words.line()),
+        }
+    }
+
+    /// Erase and type `edit` into the terminal: refused like any typing on the user's behalf, and
+    /// after a screen read when the session's state changed since the last one.
+    async fn apply(
+        &mut self,
+        term: &Arc<dyn Terminal>,
+        t: &Target,
+        edit: &Edit,
+    ) -> Result<(), (ResultErr, String)> {
+        if let Some(why) = t.refusal {
+            tracing::info!("keyboard typing refused: {why}");
+            return Err((ResultErr::Denied, why.to_owned()));
+        }
+        let fp = fingerprint(&t.session);
+        let check = self.clear_at != Some(fp);
+        let (tm, ctx) = (term.clone(), t.ctx.clone());
+        let (erase, text) = (edit.erase, edit.text.clone());
+        let res = tokio::task::spawn_blocking(move || {
+            if check {
+                crate::typing::screen_clear(tm.as_ref(), &ctx)?;
+            }
+            crate::typing::edit_keys(tm.as_ref(), &ctx, erase, &text)
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        match res {
+            Ok(()) => {
+                self.clear_at = Some(fp);
+                Ok(())
+            }
+            Err(m) => {
+                self.clear_at = None;
+                Err((map_err(&m), m))
+            }
+        }
     }
 }
 
@@ -183,13 +313,16 @@ fn map_err(m: &str) -> ResultErr {
 }
 
 /// Context for the decoder: the agent's question, the terminal screen, the repository's file
-/// names and the words sent recently. Blocking (kitty and git are run as processes).
-fn gather(term: &dyn Terminal, t: &Target, recent: &[String]) -> Context {
+/// names and the words sent recently, and whether the screen showed no selection list. Blocking
+/// (kitty and git are run as processes).
+fn gather(term: &dyn Terminal, t: &Target, recent: &[String]) -> (Context, bool) {
     let mut text = Vec::new();
     if let Some(q) = &t.session.q {
         text.push(q.clone());
     }
+    let mut clear = false;
     if let Ok(screen) = term.read_screen(&t.ctx) {
+        clear = !crate::typing::choice_on_screen(&screen);
         let n = screen.chars().count();
         text.push(
             screen
@@ -202,10 +335,11 @@ fn gather(term: &dyn Terminal, t: &Target, recent: &[String]) -> Context {
     if !recent.is_empty() {
         text.push(recent.join(" "));
     }
-    Context {
+    let ctx = Context {
         text,
         prev_word: None,
-    }
+    };
+    (ctx, clear)
 }
 
 fn repo_files(cwd: Option<&str>) -> Vec<String> {
@@ -241,24 +375,55 @@ fn spawn_build(layout: Layout, ctx: Context) -> JoinHandle<Engine> {
             decoder,
             ctx,
             dirty: false,
+            clear: false,
         }
     })
 }
 
-fn cands_reply(
-    kid: u64,
-    seq: u64,
-    cands: Vec<String>,
-    typed: Option<u64>,
-    err: Option<ResultErr>,
-) -> KbCands {
+fn bare_reply(kid: u64, seq: u64, err: ResultErr) -> KbCands {
     KbCands {
         kid,
         seq,
-        cands,
-        typed,
-        err,
+        cands: Vec::new(),
+        typed: None,
+        err: Some(err),
+        line: None,
     }
+}
+
+/// The key a tap lands on.
+fn tap_key(engine: &Mutex<Engine>, p: Point) -> Option<u32> {
+    let e = engine.lock().unwrap();
+    e.decoder.layout().key_at(p.x, p.y).map(|k| k.cp)
+}
+
+fn is_letter(cp: u32) -> bool {
+    char::from_u32(cp).is_some_and(char::is_alphabetic)
+}
+
+/// Decodes a tap run (`taps`) or a swipe (`pts`) after `prev`, the word before it.
+async fn decode(
+    engine: Arc<Mutex<Engine>>,
+    prev: Option<String>,
+    taps: Option<Vec<Point>>,
+    pts: Vec<Point>,
+) -> Vec<String> {
+    tokio::task::spawn_blocking(move || {
+        let mut e = engine.lock().unwrap();
+        if e.dirty || e.ctx.prev_word != prev {
+            e.ctx.prev_word = prev;
+            e.dirty = false;
+            let ctx = e.ctx.clone();
+            e.decoder.set_context(&ctx);
+        }
+        let found = match &taps {
+            Some(taps) => e.decoder.decode_taps(taps, CANDS),
+            None => e.decoder.decode_stroke(&pts, CANDS),
+        };
+        clean(found.into_iter().map(|c| c.word).collect())
+    })
+    .await
+    .unwrap_or_default()
 }
 
 impl KeysLink {
@@ -295,13 +460,14 @@ impl KeysLink {
                 ctx,
                 refusal: None,
             };
-            let ctx = gather(term.as_ref(), &t, &recent);
+            let (ctx, clear) = gather(term.as_ref(), &t, &recent);
             let mut decoder = Decoder::new(layout, Lexicon::english());
             decoder.set_context(&ctx);
             Engine {
                 decoder,
                 ctx,
                 dirty: false,
+                clear,
             }
         }));
         self.comp = Some(Comp {
@@ -314,85 +480,113 @@ impl KeysLink {
             tap_open: false,
             prefix: String::new(),
             glue: false,
+            start_fp: fingerprint(&t.session),
+            clear_at: None,
+            last_seq: 0,
         });
         true
     }
 
     /// `kb_stroke`: decode, type the best word, answer with the candidates.
-    pub async fn stroke(&mut self, term: &Arc<dyn Terminal>, t: &Target, kb: &KbStroke) -> KbCands {
-        let (kid, seq) = (kb.kid, kb.seq);
-        let stale = || cands_reply(kid, seq, Vec::new(), None, Some(ResultErr::Stale));
+    #[cfg(test)]
+    async fn stroke(&mut self, term: &Arc<dyn Terminal>, t: &Target, kb: &KbStroke) -> KbCands {
+        self.strokes(term, t, std::slice::from_ref(kb)).await
+    }
+
+    /// Several `kb_stroke`s of one keyboard that queued up while the daemon was busy, oldest first.
+    /// Consecutive letter taps join the tap run together: one decode, one edit. The answer is one
+    /// `kb_cands` for the latest `seq`; the earlier ones get none (PROTOCOL §6a). Processing stops at
+    /// the first stroke that fails, and the answer carries its error.
+    pub async fn strokes(
+        &mut self,
+        term: &Arc<dyn Terminal>,
+        t: &Target,
+        kbs: &[KbStroke],
+    ) -> KbCands {
+        let Some(last) = kbs.last() else {
+            return bare_reply(0, 0, ResultErr::Denied);
+        };
+        let (kid, seq) = (last.kid, last.seq);
         let Some(comp) = self.comp.as_mut().filter(|c| c.kid == kid) else {
-            return stale();
+            return bare_reply(kid, seq, ResultErr::Stale);
         };
-        let Ok(pts) = unpack_points(&kb.pts) else {
-            return cands_reply(kid, seq, Vec::new(), None, Some(ResultErr::Denied));
-        };
-        if pts.is_empty() {
-            return cands_reply(kid, seq, Vec::new(), None, None);
-        }
         let Some(engine) = comp.engine().await else {
             self.comp = None;
-            return stale();
+            return bare_reply(kid, seq, ResultErr::Stale);
         };
-
-        let first = pts[0];
-        let tap = Decoder::is_tap(&pts);
-        let mut taps = Vec::new();
-        if tap {
-            let cp = {
-                let e = engine.lock().unwrap();
-                e.decoder.layout().key_at(pts[0].x, pts[0].y).map(|k| k.cp)
+        let mut inputs: Vec<Input> = Vec::new();
+        for kb in kbs.iter().filter(|kb| kb.kid == kid) {
+            let input = match unpack_points(&kb.pts) {
+                Err(_) => Input::Bad,
+                Ok(pts) if pts.is_empty() => Input::Empty,
+                Ok(pts)
+                    if Decoder::is_tap(&pts) && tap_key(&engine, pts[0]).is_some_and(is_letter) =>
+                {
+                    Input::Taps(vec![pts[0]])
+                }
+                Ok(pts) => Input::Stroke(pts),
             };
-            match cp {
+            match (inputs.last_mut(), input) {
+                (Some(Input::Taps(run)), Input::Taps(more)) => run.extend(more),
+                (_, input) => inputs.push(input),
+            }
+        }
+        let mut reply = None;
+        for input in inputs {
+            let r = self.step(term, t, &engine, seq, input).await;
+            let failed = r.err.is_some();
+            reply = Some(r);
+            if failed {
+                break;
+            }
+        }
+        if let Some(c) = self.comp.as_mut().filter(|c| c.kid == kid) {
+            c.last_seq = seq;
+        }
+        reply.unwrap_or_else(|| bare_reply(kid, seq, ResultErr::Stale))
+    }
+
+    /// One stroke, or one group of letter taps.
+    async fn step(
+        &mut self,
+        term: &Arc<dyn Terminal>,
+        t: &Target,
+        engine: &Arc<Mutex<Engine>>,
+        seq: u64,
+        input: Input,
+    ) -> KbCands {
+        let Some(comp) = self.comp.as_mut() else {
+            return bare_reply(0, seq, ResultErr::Stale);
+        };
+        let (new_taps, pts) = match input {
+            Input::Bad => return comp.reply(seq, Vec::new(), None, Some(ResultErr::Denied)),
+            Input::Empty => return comp.reply(seq, Vec::new(), None, None),
+            Input::Taps(taps) => (Some(taps), Vec::new()),
+            Input::Stroke(pts) if Decoder::is_tap(&pts) => match tap_key(engine, pts[0]) {
                 Some(CP_SPACE) => {
                     comp.end_tap_run();
                     comp.glue = false;
-                    return cands_reply(kid, seq, comp.last_cands.clone(), None, None);
+                    return comp.reply(seq, comp.last_cands.clone(), None, None);
                 }
                 Some(CP_BACKSPACE) => {
                     let res = self.del(term, t).await;
-                    return cands_reply(kid, seq, Vec::new(), None, res.err);
-                }
-                Some(c)
-                    if char::from_u32(c)
-                        .is_some_and(|c| c.is_ascii_graphic() && !c.is_alphabetic()) =>
-                {
-                    let sym = char::from_u32(c).expect("checked in the guard");
-                    let joined = match comp.words.0.last() {
-                        Some(last) => format!("{last}{sym}"),
-                        None => sym.to_string(),
+                    return match self.comp.as_ref() {
+                        Some(c) => c.reply(seq, Vec::new(), None, res.err),
+                        None => bare_reply(0, seq, ResultErr::Stale),
                     };
-                    let edit = if comp.words.0.is_empty() {
-                        comp.words.push(&joined)
-                    } else {
-                        comp.words.replace_last(&joined)
-                    };
-                    if let Some(why) = t.refusal {
-                        tracing::info!("keyboard typing refused: {why}");
-                        return cands_reply(kid, seq, Vec::new(), None, Some(ResultErr::Denied));
-                    }
-                    if let Err(e) = apply(term, t, &edit).await {
-                        return cands_reply(kid, seq, Vec::new(), None, Some(e.0));
-                    }
-                    match comp.words.0.last_mut() {
-                        Some(last) => *last = joined.clone(),
-                        None => comp.words.0.push(joined.clone()),
-                    }
-                    comp.end_tap_run();
-                    comp.prefix = joined;
-                    comp.glue = true;
-                    comp.last_cands.clear();
-                    return cands_reply(kid, seq, Vec::new(), None, None);
                 }
-                Some(c) if char::from_u32(c).is_some_and(|c| c.is_alphabetic()) => {
-                    taps = comp.taps.clone();
-                    taps.push(pts[0]);
-                }
-                _ => return cands_reply(kid, seq, comp.last_cands.clone(), None, None),
-            }
-        }
+                Some(c) => match char::from_u32(c) {
+                    Some(sym) if sym.is_ascii_graphic() && !sym.is_alphabetic() => {
+                        return Self::symbol(comp, term, t, seq, sym).await;
+                    }
+                    _ => return comp.reply(seq, comp.last_cands.clone(), None, None),
+                },
+                None => return comp.reply(seq, comp.last_cands.clone(), None, None),
+            },
+            Input::Stroke(pts) => (None, pts),
+        };
 
+        let tap = new_taps.is_some();
         let replace = tap && comp.tap_open && !comp.words.0.is_empty();
         let prev = if replace {
             comp.words.0.len().checked_sub(2)
@@ -400,38 +594,26 @@ impl KeysLink {
             comp.words.0.len().checked_sub(1)
         }
         .map(|i| comp.words.0[i].clone());
+        let run = new_taps.as_ref().map(|new| {
+            let mut run = comp.taps.clone();
+            run.extend(new.iter().copied());
+            run
+        });
         let t0 = Instant::now();
-        let cands = tokio::task::spawn_blocking(move || {
-            let mut e = engine.lock().unwrap();
-            if e.dirty || e.ctx.prev_word != prev {
-                e.ctx.prev_word = prev;
-                e.dirty = false;
-                let ctx = e.ctx.clone();
-                e.decoder.set_context(&ctx);
-            }
-            let found = if tap {
-                e.decoder.decode_taps(&taps, CANDS)
-            } else {
-                e.decoder.decode_stroke(&pts, CANDS)
-            };
-            clean(found.into_iter().map(|c| c.word).collect())
-        })
-        .await
-        .unwrap_or_default();
+        let n = new_taps.as_ref().map_or(1, Vec::len);
+        let cands = decode(engine.clone(), prev, run, pts).await;
         tracing::info!(
-            "keyboard stroke {seq} decoded in {} ms: {} candidates",
+            "keyboard stroke {seq} ({n} queued) decoded in {} ms: {} candidates",
             t0.elapsed().as_millis(),
             cands.len()
         );
 
-        let comp = self.comp.as_mut().expect("kept across the awaits");
-        let Some(word) = cands.first().cloned() else {
-            return cands_reply(kid, seq, cands, None, None);
+        let Some(comp) = self.comp.as_mut() else {
+            return bare_reply(0, seq, ResultErr::Stale);
         };
-        if let Some(why) = t.refusal {
-            tracing::info!("keyboard typing refused: {why}");
-            return cands_reply(kid, seq, cands, None, Some(ResultErr::Denied));
-        }
+        let Some(word) = cands.first().cloned() else {
+            return comp.reply(seq, cands, None, None);
+        };
         let joins = replace || comp.glue;
         let full = if joins {
             format!("{}{word}", comp.prefix)
@@ -443,27 +625,57 @@ impl KeysLink {
         } else {
             comp.words.push(&full)
         };
-        if let Err(e) = apply(term, t, &edit).await {
-            return cands_reply(kid, seq, cands, None, Some(e.0));
+        if let Err(e) = comp.apply(term, t, &edit).await {
+            return comp.reply(seq, cands, None, Some(e.0));
         }
         if joins {
-            *comp.words.0.last_mut().expect("a join needs a word") = full;
+            comp.words.set_last(full);
         } else {
             comp.prefix.clear();
             comp.words.0.push(full);
         }
         comp.glue = false;
-        if tap {
-            comp.taps.push(first);
-            comp.tap_open = true;
-        } else {
-            comp.end_tap_run();
+        match new_taps {
+            Some(new) => {
+                comp.taps.extend(new);
+                comp.tap_open = true;
+            }
+            None => comp.end_tap_run(),
         }
-        comp.last_cands = cands.clone();
-        cands_reply(kid, seq, cands, Some(0), None)
+        comp.last_cands.clone_from(&cands);
+        comp.reply(seq, cands, Some(0), None)
     }
 
-    /// `kb_pick`, `kb_del`, `kb_send`, `kb_end`.
+    /// A symbol tap: typed literally and glued to the word before it.
+    async fn symbol(
+        comp: &mut Comp,
+        term: &Arc<dyn Terminal>,
+        t: &Target,
+        seq: u64,
+        sym: char,
+    ) -> KbCands {
+        let joined = match comp.words.0.last() {
+            Some(last) => format!("{last}{sym}"),
+            None => sym.to_string(),
+        };
+        let edit = if comp.words.0.is_empty() {
+            comp.words.push(&joined)
+        } else {
+            comp.words.replace_last(&joined)
+        };
+        if let Err(e) = comp.apply(term, t, &edit).await {
+            return comp.reply(seq, Vec::new(), None, Some(e.0));
+        }
+        comp.words.set_last(joined.clone());
+        comp.end_tap_run();
+        comp.prefix = joined;
+        comp.glue = true;
+        comp.last_cands.clear();
+        comp.reply(seq, Vec::new(), None, None)
+    }
+
+    /// `kb_pick`, `kb_del`, `kb_send`, `kb_end`. With the result comes the `kb_cands` that shows the
+    /// composition after a pick, a delete or a send (sent only to a device with proto >= 0.27).
     pub async fn cmd(
         &mut self,
         term: &Arc<dyn Terminal>,
@@ -471,51 +683,67 @@ impl KeysLink {
         op: CmdOp,
         arg: Option<Arg>,
         hold_ms: Option<u64>,
-    ) -> CmdResult {
+    ) -> (CmdResult, Option<KbCands>) {
         let Some(comp) = self.comp.as_mut().filter(|c| c.sid == t.session.sid) else {
-            return if op == CmdOp::KbEnd {
+            let res = if op == CmdOp::KbEnd {
                 CmdResult::ok()
             } else {
                 fail(ResultErr::Stale, "no keyboard open")
             };
+            return (res, None);
         };
         match op {
             CmdOp::KbPick => {
                 let Some(Arg::Uint(i)) = arg else {
-                    return fail(ResultErr::Denied, "kb_pick needs a candidate index");
+                    return (
+                        fail(ResultErr::Denied, "kb_pick needs a candidate index"),
+                        None,
+                    );
                 };
                 let Some(word) = usize::try_from(i)
                     .ok()
                     .and_then(|i| comp.last_cands.get(i))
                     .cloned()
                 else {
-                    return fail(ResultErr::Denied, "no such candidate");
+                    return (fail(ResultErr::Denied, "no such candidate"), None);
                 };
                 if comp.words.0.is_empty() {
-                    return fail(ResultErr::Stale, "nothing to replace");
+                    return (fail(ResultErr::Stale, "nothing to replace"), None);
                 }
                 let word = format!("{}{word}", comp.prefix);
                 let edit = comp.words.replace_last(&word);
-                match apply_checked(term, t, &edit).await {
+                match comp.apply(term, t, &edit).await {
                     Ok(()) => {
-                        *comp.words.0.last_mut().expect("checked above") = word;
+                        comp.words.set_last(word);
                         comp.end_tap_run();
-                        CmdResult::ok()
+                        let shown =
+                            comp.reply(comp.last_seq, comp.last_cands.clone(), Some(i), None);
+                        (CmdResult::ok(), Some(shown))
                     }
-                    Err(e) => e,
+                    Err((e, m)) => (fail(e, &m), None),
                 }
             }
-            CmdOp::KbDel => self.del(term, t).await,
+            CmdOp::KbDel if matches!(arg, Some(Arg::Uint(1))) => self.del_char(term, t).await,
+            CmdOp::KbDel => {
+                let res = self.del(term, t).await;
+                let shown = self
+                    .comp
+                    .as_ref()
+                    .filter(|_| res.ok)
+                    .map(|c| c.reply(c.last_seq, Vec::new(), None, None));
+                (res, shown)
+            }
             CmdOp::KbSend => {
                 if hold_ms.unwrap_or(0) < MIN_SEND_HOLD_MS {
-                    return fail(ResultErr::Denied, "hold-to-confirm too short");
+                    return (fail(ResultErr::Denied, "hold-to-confirm too short"), None);
                 }
                 if comp.words.0.is_empty() {
-                    return fail(ResultErr::Denied, "nothing typed");
+                    return (fail(ResultErr::Denied, "nothing typed"), None);
                 }
                 if let Some(why) = t.refusal {
-                    return fail(ResultErr::Denied, why);
+                    return (fail(ResultErr::Denied, why), None);
                 }
+                // the screen is read right before Enter, every time
                 let (tm, ctx) = (term.clone(), t.ctx.clone());
                 let res = tokio::task::spawn_blocking(move || {
                     crate::typing::press_enter(tm.as_ref(), &ctx)
@@ -523,22 +751,26 @@ impl KeysLink {
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
                 if let Err(m) = res {
-                    return fail(map_err(&m), &m);
+                    comp.clear_at = None;
+                    return (fail(map_err(&m), &m), None);
                 }
                 let words = std::mem::take(&mut comp.words.0);
                 tracing::info!("keyboard send: {} words", words.len());
                 comp.end_tap_run();
                 comp.reset_glue();
                 comp.last_cands.clear();
+                // the agent takes the prompt: the next composition reads the screen again
+                comp.clear_at = None;
+                let shown = comp.reply(comp.last_seq, Vec::new(), None, None);
                 self.remember(&words).await;
-                CmdResult::ok()
+                (CmdResult::ok(), Some(shown))
             }
             CmdOp::KbEnd => {
                 let erase = matches!(arg, Some(Arg::Uint(1)));
                 let edit = comp.words.all();
                 let kid = comp.kid;
                 let res = if erase && edit.erase > 0 {
-                    apply_checked(term, t, &edit).await
+                    comp.apply(term, t, &edit).await
                 } else {
                     Ok(())
                 };
@@ -546,9 +778,10 @@ impl KeysLink {
                 if self.comp.as_ref().is_some_and(|c| c.kid == kid) {
                     self.comp = None;
                 }
-                res.map_or_else(|e| e, |()| CmdResult::ok())
+                let res = res.map_or_else(|(e, m)| fail(e, &m), |()| CmdResult::ok());
+                (res, None)
             }
-            _ => fail(ResultErr::Unsupported, "not a keyboard command"),
+            _ => (fail(ResultErr::Unsupported, "not a keyboard command"), None),
         }
     }
 
@@ -560,7 +793,7 @@ impl KeysLink {
             return CmdResult::ok();
         }
         let edit = comp.words.pop();
-        match apply_checked(term, t, &edit).await {
+        match comp.apply(term, t, &edit).await {
             Ok(()) => {
                 comp.words.0.pop();
                 comp.end_tap_run();
@@ -568,7 +801,101 @@ impl KeysLink {
                 comp.last_cands.clear();
                 CmdResult::ok()
             }
-            Err(e) => e,
+            Err((e, m)) => fail(e, &m),
+        }
+    }
+
+    /// `kb_del` with `arg` 1 (proto 0.27): one character. In an open tap run the last tap is
+    /// dropped and the run decoded again, so the word and the candidates follow the taps left;
+    /// otherwise the last word loses its last character literally and the next stroke starts a
+    /// new word. A word that empties goes with the space before it.
+    async fn del_char(
+        &mut self,
+        term: &Arc<dyn Terminal>,
+        t: &Target,
+    ) -> (CmdResult, Option<KbCands>) {
+        let Some(comp) = self.comp.as_mut().filter(|c| c.sid == t.session.sid) else {
+            return (fail(ResultErr::Stale, "no keyboard open"), None);
+        };
+        let seq = comp.last_seq;
+        if comp.words.0.is_empty() {
+            let shown = comp.reply(seq, Vec::new(), None, None);
+            return (CmdResult::ok(), Some(shown));
+        }
+        if comp.tap_open && comp.taps.len() > 1 {
+            if let Some(engine) = comp.engine().await {
+                let mut run = comp.taps.clone();
+                run.pop();
+                let prev = comp
+                    .words
+                    .0
+                    .len()
+                    .checked_sub(2)
+                    .map(|i| comp.words.0[i].clone());
+                let cands = decode(engine, prev, Some(run.clone()), Vec::new()).await;
+                let Some(comp) = self.comp.as_mut() else {
+                    return (fail(ResultErr::Stale, "no keyboard open"), None);
+                };
+                if let Some(best) = cands.first() {
+                    let word = format!("{}{best}", comp.prefix);
+                    let edit = comp.words.replace_last(&word);
+                    return match comp.apply(term, t, &edit).await {
+                        Ok(()) => {
+                            comp.words.set_last(word);
+                            comp.taps = run;
+                            comp.last_cands.clone_from(&cands);
+                            let shown = comp.reply(seq, cands, Some(0), None);
+                            (CmdResult::ok(), Some(shown))
+                        }
+                        Err((e, m)) => (fail(e, &m), None),
+                    };
+                }
+            }
+        }
+        let Some(comp) = self.comp.as_mut() else {
+            return (fail(ResultErr::Stale, "no keyboard open"), None);
+        };
+        // the run's only tap after a symbol: back to the glued word, ready for the next tap
+        if comp.tap_open && comp.taps.len() == 1 && !comp.prefix.is_empty() {
+            let prefix = comp.prefix.clone();
+            let edit = comp.words.replace_last(&prefix);
+            return match comp.apply(term, t, &edit).await {
+                Ok(()) => {
+                    comp.words.set_last(prefix);
+                    comp.end_tap_run();
+                    comp.glue = true;
+                    comp.last_cands.clear();
+                    (
+                        CmdResult::ok(),
+                        Some(comp.reply(seq, Vec::new(), None, None)),
+                    )
+                }
+                Err((e, m)) => (fail(e, &m), None),
+            };
+        }
+        let Some((edit, short)) = comp.words.trim() else {
+            return (
+                CmdResult::ok(),
+                Some(comp.reply(seq, Vec::new(), None, None)),
+            );
+        };
+        match comp.apply(term, t, &edit).await {
+            Ok(()) => {
+                match short {
+                    Some(w) => comp.words.set_last(w),
+                    None => {
+                        comp.words.0.pop();
+                    }
+                }
+                comp.end_tap_run();
+                comp.reset_glue();
+                comp.last_cands.clear();
+                (
+                    CmdResult::ok(),
+                    Some(comp.reply(seq, Vec::new(), None, None)),
+                )
+            }
+            Err((e, m)) => (fail(e, &m), None),
         }
     }
 
@@ -596,27 +923,6 @@ fn fail(err: ResultErr, msg: &str) -> CmdResult {
     }
 }
 
-async fn apply(
-    term: &Arc<dyn Terminal>,
-    t: &Target,
-    edit: &Edit,
-) -> Result<(), (ResultErr, String)> {
-    let (tm, ctx) = (term.clone(), t.ctx.clone());
-    let (erase, text) = (edit.erase, edit.text.clone());
-    tokio::task::spawn_blocking(move || crate::typing::edit_text(tm.as_ref(), &ctx, erase, &text))
-        .await
-        .unwrap_or_else(|e| Err(e.to_string()))
-        .map_err(|m| (map_err(&m), m))
-}
-
-/// An edit made on the user's behalf, refused like any other typing.
-async fn apply_checked(term: &Arc<dyn Terminal>, t: &Target, edit: &Edit) -> Result<(), CmdResult> {
-    if let Some(why) = t.refusal {
-        return Err(fail(ResultErr::Denied, why));
-    }
-    apply(term, t, edit).await.map_err(|(e, m)| fail(e, &m))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -624,17 +930,35 @@ mod tests {
     use agentlink_keys::pack_points;
     use agentlink_keys::synth::{synth_stroke, synth_taps, Rng, SynthParams};
 
-    #[derive(Default)]
+    /// A terminal that records what is typed and counts screen reads: each would be one
+    /// `kitty @` call.
     struct Fake {
+        screen: Mutex<String>,
+        reads: Mutex<usize>,
         sent: Mutex<Vec<String>>,
+    }
+    impl Default for Fake {
+        fn default() -> Self {
+            Fake {
+                screen: Mutex::new("> \n".into()),
+                reads: Mutex::new(0),
+                sent: Mutex::new(Vec::new()),
+            }
+        }
     }
     impl Terminal for Fake {
         fn read_screen(&self, _: &HostCtx) -> Result<String, FocusError> {
-            Ok("> \n".into())
+            *self.reads.lock().unwrap() += 1;
+            Ok(self.screen.lock().unwrap().clone())
         }
         fn send_keys(&self, _: &HostCtx, k: &str) -> Result<(), FocusError> {
             self.sent.lock().unwrap().push(k.to_owned());
             Ok(())
+        }
+    }
+    impl Fake {
+        fn reads(&self) -> usize {
+            std::mem::take(&mut *self.reads.lock().unwrap())
         }
     }
 
@@ -646,10 +970,9 @@ mod tests {
         }
     }
 
-    async fn open() -> (KeysLink, Arc<Fake>, Arc<dyn Terminal>, Layout) {
+    async fn open_with(layout: Layout) -> (KeysLink, Arc<Fake>, Arc<dyn Terminal>, Layout) {
         let fake = Arc::new(Fake::default());
         let term: Arc<dyn Terminal> = fake.clone();
-        let layout = Layout::stopwatch_qwerty();
         let mut k = KeysLink::default();
         let start = KbStart {
             kid: 1,
@@ -658,6 +981,10 @@ mod tests {
         };
         assert!(k.start(&term, &target(None), &start).await);
         (k, fake, term, layout)
+    }
+
+    async fn open() -> (KeysLink, Arc<Fake>, Arc<dyn Terminal>, Layout) {
+        open_with(Layout::stopwatch_qwerty()).await
     }
 
     fn swipe(layout: &Layout, word: &str, seq: u64) -> KbStroke {
@@ -669,8 +996,33 @@ mod tests {
         }
     }
 
+    fn taps(layout: &Layout, word: &str, seq0: u64) -> Vec<KbStroke> {
+        synth_taps(layout, word, &mut Rng::new(5), &SynthParams::default())
+            .unwrap()
+            .iter()
+            .enumerate()
+            .map(|(i, p)| KbStroke {
+                kid: 1,
+                seq: seq0 + i as u64,
+                pts: pack_points(&[*p]),
+            })
+            .collect()
+    }
+
+    fn tap_at(x: i16, y: i16, seq: u64) -> KbStroke {
+        KbStroke {
+            kid: 1,
+            seq,
+            pts: pack_points(&[Point { x, y, t_ms: 0 }]),
+        }
+    }
+
     fn sent(f: &Fake) -> Vec<String> {
         std::mem::take(&mut *f.sent.lock().unwrap())
+    }
+
+    fn back(n: usize) -> String {
+        "\\x7f".repeat(n)
     }
 
     #[test]
@@ -695,6 +1047,7 @@ mod tests {
         );
         assert_eq!(w.pop().erase, 6);
         assert_eq!(w.all().erase, 11);
+        assert_eq!(w.line(), "hello world");
         w.0.pop();
         assert_eq!(
             w.replace_last("jello"),
@@ -705,6 +1058,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_trim_takes_one_character_and_an_empty_word_with_its_space() {
+        let mut w = Words(vec!["go".into(), "on".into()]);
+        let (e, short) = w.trim().unwrap();
+        assert_eq!((e.erase, short.as_deref()), (1, Some("o")));
+        w.0[1] = "o".into();
+        let (e, short) = w.trim().unwrap();
+        assert_eq!((e.erase, short), (2, None), "the word and its space");
+        w.0 = vec!["a".into()];
+        assert_eq!(w.trim().unwrap().0.erase, 1, "the first word has no space");
+        assert!(Words::default().trim().is_none());
+    }
+
+    #[test]
+    fn the_line_is_the_end_of_the_text_on_a_character_boundary() {
+        let w = Words(vec!["x".repeat(130)]);
+        assert_eq!(w.line().len(), MAX_LINE_BYTES);
+        // a 2-byte character straddles the cut: it is left out, not split
+        let w = Words(vec![format!("é{}", "y".repeat(MAX_LINE_BYTES - 1))]);
+        assert_eq!(w.line(), "y".repeat(MAX_LINE_BYTES - 1));
+    }
+
     #[tokio::test]
     async fn a_stroke_types_the_best_word_and_a_pick_replaces_it() {
         let (mut k, fake, term, layout) = open().await;
@@ -713,18 +1088,22 @@ mod tests {
         assert_eq!((r.err, r.typed), (None, Some(0)));
         assert!(r.cands.len() >= 2 && r.cands.len() <= CANDS);
         assert_eq!(sent(&fake), vec![r.cands[0].clone()]);
+        assert_eq!(r.line.as_deref(), Some(r.cands[0].as_str()));
 
         let r2 = k.stroke(&term, &t, &swipe(&layout, "world", 2)).await;
         assert_eq!(sent(&fake), vec![format!(" {}", r2.cands[0])]);
 
-        let res = k
+        let (res, shown) = k
             .cmd(&term, &t, CmdOp::KbPick, Some(Arg::Uint(1)), None)
             .await;
         assert!(res.ok);
-        let back = "\\x7f".repeat(1 + r2.cands[0].chars().count());
-        assert_eq!(sent(&fake), vec![back, format!(" {}", r2.cands[1])]);
+        let erase = back(1 + r2.cands[0].chars().count());
+        assert_eq!(sent(&fake), vec![format!("{erase} {}", r2.cands[1])]);
+        let shown = shown.unwrap();
+        assert_eq!((shown.seq, shown.typed), (2, Some(1)));
+        assert_eq!(shown.line, Some(format!("{} {}", r.cands[0], r2.cands[1])));
 
-        let res = k
+        let (res, _) = k
             .cmd(&term, &t, CmdOp::KbPick, Some(Arg::Uint(9)), None)
             .await;
         assert_eq!(res.err, Some(ResultErr::Denied));
@@ -734,27 +1113,105 @@ mod tests {
     async fn taps_extend_one_word_and_delete_erases_it() {
         let (mut k, fake, term, layout) = open().await;
         let t = target(None);
-        let taps = synth_taps(&layout, "hi", &mut Rng::new(3), &SynthParams::default()).unwrap();
         let mut last = Vec::new();
-        for (i, p) in taps.iter().enumerate() {
-            let kb = KbStroke {
-                kid: 1,
-                seq: i as u64,
-                pts: pack_points(&[*p]),
-            };
+        for kb in taps(&layout, "hi", 0) {
             last = k.stroke(&term, &t, &kb).await.cands;
         }
         let keys = sent(&fake);
-        assert_eq!(keys.len(), 3, "first letter, then erase + retype: {keys:?}");
-        assert_eq!(keys[2], last[0]);
-        assert!(k.cmd(&term, &t, CmdOp::KbDel, None, None).await.ok);
-        assert_eq!(sent(&fake), vec!["\\x7f".repeat(last[0].chars().count())]);
+        assert_eq!(
+            keys.len(),
+            2,
+            "first letter, then erase + retype in one: {keys:?}"
+        );
+        assert!(keys[1].ends_with(&last[0]) && keys[1].starts_with("\\x7f"));
+        let (res, _) = k.cmd(&term, &t, CmdOp::KbDel, None, None).await;
+        assert!(res.ok);
+        assert_eq!(sent(&fake), vec![back(last[0].chars().count())]);
+    }
+
+    /// Issue 20261206-e51c: driver calls (each one `kitty @` process) for quick taps. Before the
+    /// fix 8 taps of "keyboard" cost 9 screen reads and 15 send-texts; one by one they now cost
+    /// the opening read and 8 send-texts, and queued up together one send-text.
+    #[tokio::test]
+    async fn quick_taps_cost_one_send_text_each_and_no_screen_reads() {
+        let (mut k, fake, term, layout) = open().await;
+        let t = target(None);
+        let strokes = taps(&layout, "keyboard", 1);
+        assert_eq!(strokes.len(), 8);
+        for kb in &strokes {
+            let r = k.stroke(&term, &t, kb).await;
+            assert_eq!(r.err, None);
+        }
+        assert_eq!((fake.reads(), sent(&fake).len()), (1, 8));
+
+        // the same taps queued up while the daemon was busy: one decode, one edit, one answer
+        let (mut k, fake, term, layout) = open().await;
+        let strokes = taps(&layout, "keyboard", 1);
+        let r = k.strokes(&term, &t, &strokes).await;
+        assert_eq!((r.seq, r.typed, r.err), (8, Some(0), None));
+        let keys = sent(&fake);
+        assert_eq!((fake.reads(), keys.len()), (1, 1));
+        assert_eq!(keys[0], r.cands[0]);
+        assert_eq!(r.line.as_deref(), Some(r.cands[0].as_str()));
+
+        // and they decode exactly as if they had come one by one
+        let (mut one, _, term1, _) = open().await;
+        let mut r1 = None;
+        for kb in &strokes {
+            r1 = Some(one.stroke(&term1, &t, kb).await);
+        }
+        assert_eq!(r1.unwrap().cands, r.cands);
+    }
+
+    #[tokio::test]
+    async fn queued_strokes_keep_their_order_around_a_space() {
+        let (mut k, fake, term, layout) = open().await;
+        let t = target(None);
+        let space = layout
+            .keys()
+            .iter()
+            .find(|k| k.cp == CP_SPACE)
+            .copied()
+            .unwrap();
+        let mut batch = taps(&layout, "hi", 1);
+        batch.push(tap_at(space.x + space.w / 2, space.y + space.h / 2, 3));
+        batch.extend(taps(&layout, "go", 4));
+        let r = k.strokes(&term, &t, &batch).await;
+        assert_eq!((r.seq, r.err), (5, None));
+        let keys = sent(&fake);
+        assert_eq!(keys.len(), 2, "one edit per tap word: {keys:?}");
+        assert!(keys[1].starts_with(' '), "the second word after a space");
+        assert_eq!(r.line.unwrap().split(' ').count(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_screen_is_read_again_when_the_session_state_changes() {
+        let (mut k, fake, term, layout) = open().await;
+        let mut t = target(None);
+        k.stroke(&term, &t, &swipe(&layout, "hello", 1)).await;
+        assert_eq!(fake.reads(), 1, "the opening read covers the first word");
+        t.session.st = Some(SessState::Work);
+        k.stroke(&term, &t, &swipe(&layout, "world", 2)).await;
+        k.stroke(&term, &t, &swipe(&layout, "again", 3)).await;
+        assert_eq!(fake.reads(), 1, "one read for the new state");
+        sent(&fake);
+
+        // a selection list showed up with a state change: nothing is typed
+        t.session.st = Some(SessState::Input);
+        *fake.screen.lock().unwrap() = " ❯ 1. Yes\n   2. No\n".into();
+        let r = k.stroke(&term, &t, &swipe(&layout, "hello", 4)).await;
+        assert_eq!((r.err, r.typed), (Some(ResultErr::Denied), None));
+        assert!(sent(&fake).is_empty());
+        // and Enter always reads it first
+        *fake.screen.lock().unwrap() = "> \n".into();
+        fake.reads();
+        let (res, _) = k.cmd(&term, &t, CmdOp::KbSend, None, Some(1200)).await;
+        assert!(res.ok);
+        assert_eq!(fake.reads(), 1);
     }
 
     #[tokio::test]
     async fn a_symbol_glues_the_words_around_it_and_a_pick_keeps_it() {
-        let fake = Arc::new(Fake::default());
-        let term: Arc<dyn Terminal> = fake.clone();
         let mut keys = Layout::stopwatch_qwerty().keys().to_vec();
         keys.push(agentlink_keys::Key {
             cp: '.' as u32,
@@ -763,50 +1220,108 @@ mod tests {
             w: 40,
             h: 40,
         });
-        let layout = Layout::new(keys);
-        let mut k = KeysLink::default();
+        let (mut k, fake, term, layout) = open_with(Layout::new(keys)).await;
         let t = target(None);
-        let start = KbStart {
-            kid: 1,
-            sid: 7,
-            keys: layout.to_packed(),
-        };
-        assert!(k.start(&term, &t, &start).await);
 
         let a = k.stroke(&term, &t, &swipe(&layout, "check", 1)).await.cands[0].clone();
-        let dot = KbStroke {
-            kid: 1,
-            seq: 2,
-            pts: pack_points(&[Point {
-                x: 220,
-                y: 420,
-                t_ms: 0,
-            }]),
-        };
-        assert_eq!(k.stroke(&term, &t, &dot).await.err, None);
+        assert_eq!(k.stroke(&term, &t, &tap_at(220, 420, 2)).await.err, None);
         let r = k.stroke(&term, &t, &swipe(&layout, "dram", 3)).await;
         let b = r.cands[0].clone();
-        let back = |n: usize| "\\x7f".repeat(n);
         assert_eq!(
             sent(&fake),
             vec![
                 a.clone(),
-                back(a.len()),
-                format!("{a}."),
-                back(a.len() + 1),
-                format!("{a}.{b}")
+                format!("{}{a}.", back(a.len())),
+                format!("{}{a}.{b}", back(a.len() + 1)),
             ]
         );
-        assert!(
-            k.cmd(&term, &t, CmdOp::KbPick, Some(Arg::Uint(1)), None)
-                .await
-                .ok
-        );
+        let (res, _) = k
+            .cmd(&term, &t, CmdOp::KbPick, Some(Arg::Uint(1)), None)
+            .await;
+        assert!(res.ok);
         let c = &r.cands[1];
         assert_eq!(
             sent(&fake),
-            vec![back(a.len() + 1 + b.len()), format!("{a}.{c}")]
+            vec![format!("{}{a}.{c}", back(a.len() + 1 + b.len()))]
         );
+    }
+
+    #[tokio::test]
+    async fn a_char_delete_trims_a_swiped_word_then_pops_it_with_its_space() {
+        let (mut k, fake, term, layout) = open().await;
+        let t = target(None);
+        let first = k.stroke(&term, &t, &swipe(&layout, "hello", 1)).await.cands[0].clone();
+        let second = k.stroke(&term, &t, &swipe(&layout, "go", 2)).await.cands[0].clone();
+        sent(&fake);
+        let one = Some(Arg::Uint(1));
+        let mut left = second.clone();
+        while !left.is_empty() {
+            let (res, shown) = k.cmd(&term, &t, CmdOp::KbDel, one.clone(), None).await;
+            assert!(res.ok);
+            left.pop();
+            let shown = shown.unwrap();
+            assert_eq!((shown.seq, shown.typed), (2, None));
+            let want = if left.is_empty() {
+                assert_eq!(sent(&fake), vec![back(2)], "the last letter and the space");
+                first.clone()
+            } else {
+                assert_eq!(sent(&fake), vec![back(1)]);
+                format!("{first} {left}")
+            };
+            assert_eq!(shown.line, Some(want));
+        }
+        // the next word starts after a space, not glued to the trimmed one
+        let (res, _) = k.cmd(&term, &t, CmdOp::KbDel, one, None).await;
+        assert!(res.ok);
+        assert_eq!(sent(&fake), vec![back(1)]);
+        let r = k.stroke(&term, &t, &swipe(&layout, "go", 3)).await;
+        let mut trimmed = first.clone();
+        trimmed.pop();
+        assert_eq!(sent(&fake), vec![format!(" {}", r.cands[0])]);
+        assert_eq!(r.line, Some(format!("{trimmed} {}", r.cands[0])));
+    }
+
+    #[tokio::test]
+    async fn a_char_delete_in_a_tap_run_drops_the_last_tap() {
+        let (mut k, fake, term, layout) = open().await;
+        let t = target(None);
+        let strokes = taps(&layout, "keyboard", 1);
+        let r = k.strokes(&term, &t, &strokes).await;
+        sent(&fake);
+        let (res, shown) = k
+            .cmd(&term, &t, CmdOp::KbDel, Some(Arg::Uint(1)), None)
+            .await;
+        assert!(res.ok);
+        let shown = shown.unwrap();
+        // the same as tapping only the first seven letters
+        let (mut seven, _, term7, _) = open().await;
+        let r7 = seven.strokes(&term7, &t, &strokes[..7]).await;
+        assert_eq!(shown.cands, r7.cands);
+        assert_eq!((shown.typed, shown.seq), (Some(0), 8));
+        assert_eq!(
+            sent(&fake),
+            vec![format!(
+                "{}{}",
+                back(r.cands[0].chars().count()),
+                r7.cands[0]
+            )]
+        );
+        // a tap after it extends the shorter run
+        let r8 = k.stroke(&term, &t, &strokes[7]).await;
+        assert_eq!(r8.cands, r.cands);
+    }
+
+    #[tokio::test]
+    async fn a_whole_word_delete_answers_the_new_line() {
+        let (mut k, _, term, layout) = open().await;
+        let t = target(None);
+        let a = k.stroke(&term, &t, &swipe(&layout, "hello", 1)).await.cands[0].clone();
+        k.stroke(&term, &t, &swipe(&layout, "world", 2)).await;
+        let (res, shown) = k
+            .cmd(&term, &t, CmdOp::KbDel, Some(Arg::Uint(0)), None)
+            .await;
+        assert!(res.ok);
+        assert_eq!(shown.unwrap().line, Some(a));
     }
 
     #[tokio::test]
@@ -822,8 +1337,18 @@ mod tests {
         assert_eq!((r.err, r.typed), (Some(ResultErr::Denied), None));
         assert!(!r.cands.is_empty());
         assert!(sent(&fake).is_empty());
+        let (res, _) = k
+            .cmd(
+                &term,
+                &target(Some("Answer the request first")),
+                CmdOp::KbDel,
+                Some(Arg::Uint(1)),
+                None,
+            )
+            .await;
+        assert!(res.ok, "nothing typed: nothing to erase");
         // nothing was typed, so there is nothing to send
-        let res = k
+        let (res, _) = k
             .cmd(&term, &target(None), CmdOp::KbSend, None, Some(1500))
             .await;
         assert!(!res.ok);
@@ -846,10 +1371,12 @@ mod tests {
         let t = target(None);
         k.stroke(&term, &t, &swipe(&layout, "hello", 1)).await;
         sent(&fake);
-        let short = k.cmd(&term, &t, CmdOp::KbSend, None, Some(400)).await;
+        let (short, _) = k.cmd(&term, &t, CmdOp::KbSend, None, Some(400)).await;
         assert_eq!(short.err, Some(ResultErr::Denied));
         assert!(sent(&fake).is_empty());
-        assert!(k.cmd(&term, &t, CmdOp::KbSend, None, Some(1200)).await.ok);
+        let (res, shown) = k.cmd(&term, &t, CmdOp::KbSend, None, Some(1200)).await;
+        assert!(res.ok);
+        assert_eq!(shown.unwrap().line.as_deref(), Some(""));
         assert_eq!(sent(&fake), vec!["\\r"]);
         let r = k.stroke(&term, &t, &swipe(&layout, "world", 2)).await;
         assert_eq!(
@@ -865,25 +1392,20 @@ mod tests {
         let t = target(None);
         let r = k.stroke(&term, &t, &swipe(&layout, "hello", 1)).await;
         sent(&fake);
-        assert!(
-            k.cmd(&term, &t, CmdOp::KbEnd, Some(Arg::Uint(1)), None)
-                .await
-                .ok
-        );
-        assert_eq!(
-            sent(&fake),
-            vec!["\\x7f".repeat(r.cands[0].chars().count())]
-        );
+        let (res, _) = k
+            .cmd(&term, &t, CmdOp::KbEnd, Some(Arg::Uint(1)), None)
+            .await;
+        assert!(res.ok);
+        assert_eq!(sent(&fake), vec![back(r.cands[0].chars().count())]);
         assert!(k.sid_of(1).is_none());
 
         let (mut k, fake, term, layout) = open().await;
         k.stroke(&term, &t, &swipe(&layout, "hello", 1)).await;
         sent(&fake);
-        assert!(
-            k.cmd(&term, &t, CmdOp::KbEnd, Some(Arg::Uint(0)), None)
-                .await
-                .ok
-        );
+        let (res, _) = k
+            .cmd(&term, &t, CmdOp::KbEnd, Some(Arg::Uint(0)), None)
+            .await;
+        assert!(res.ok);
         assert!(sent(&fake).is_empty());
     }
 

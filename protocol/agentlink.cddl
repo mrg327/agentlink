@@ -1,4 +1,4 @@
-; agentlink protocol 0.26, the base. Normative together with the extensions in ext/*.cddl
+; agentlink protocol 0.27, the base. Normative together with the extensions in ext/*.cddl
 ; (protocol/README.md): a codec is generated from this file plus the extensions its device claims.
 ; The version is [major, minor] in hello and welcome; its history is the comment above
 ; hello_major_l_minor in the StopWatch firmware's link_tx.c (its components/core/src).
@@ -67,7 +67,7 @@ empty = {}
 
 ; ───────────────────────── handshake ─────────────────────────
 hello = {
-  0 => [major: uint, minor: uint],   ; proto  [0, 26] today; the daemon gates on the peer's minor
+  0 => [major: uint, minor: uint],   ; proto  [0, 27] today; the daemon gates on the peer's minor
   1 => device_info,                  ; dev
   2 => caps,                         ; caps
   ? 3 => uint                       ; batt_pct
@@ -396,7 +396,8 @@ cmd_op_scroll = 10
 cmd_op_type = 11    ; type quick reply `arg` (an index into welcome.replies) + Enter into the session's terminal
 cmd_op_dictate = 12 ; extension voice: type the transcript of recording `arg` (an aid) + Enter into the session's terminal
 cmd_op_kb_pick = 13 ; extension keys: replace the last typed word with candidate `arg` of the latest kb_cands
-cmd_op_kb_del = 14  ; extension keys: erase the last word typed from the watch
+cmd_op_kb_del = 14  ; extension keys: erase the last word typed from the watch; `arg` 1 (proto 0.27, a daemon
+                    ; >= 0.27 only): one character instead; `arg` 0 or absent: the word
 cmd_op_kb_send = 15 ; extension keys: press Enter (hold_ms >= 1000); the composition is sent to the agent
 cmd_op_kb_end = 16  ; extension keys: the keyboard closed; `arg` 1 erases what it typed and was not sent, 0 keeps it
 cmd_op_rerun = 17   ; JOBS: run a finished job's command again in its own terminal (hold_ms >= 1000; proto 0.9)

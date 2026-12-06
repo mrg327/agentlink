@@ -12,8 +12,9 @@ use crate::trace::{Dir, Trace};
 use crate::transport::Link;
 use agentlink_proto::*;
 use anyhow::{bail, Result};
+use futures_util::FutureExt;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tokio::sync::broadcast::error::RecvError;
@@ -55,6 +56,9 @@ struct Conn {
     /// The notify setting this link last gave the device (`device_cfg.done_buzz`); `None` before
     /// proto 0.25.
     done_buzz: Option<DoneBuzz>,
+    /// Envelopes read ahead while coalescing keyboard strokes, handed out by `recv` first; `None`
+    /// is the link's end.
+    pending: VecDeque<Option<Envelope>>,
 }
 
 /// A link as its owner sees it: the module that claimed it (or core's generic path), the host's id
@@ -318,8 +322,28 @@ impl Conn {
         self.link.send(bytes).await
     }
 
+    /// The next envelope if one has already arrived, without waiting (`recv` is cancel-safe: it
+    /// runs in `select!`). The link's end is kept for `recv`.
+    fn ready(&mut self) -> Result<Option<Envelope>> {
+        if self.pending.front().is_some_and(Option::is_none) {
+            return Ok(None);
+        }
+        match self.recv().now_or_never() {
+            Some(Ok(Some(env))) => Ok(Some(env)),
+            Some(Ok(None)) => {
+                self.pending.push_back(None);
+                Ok(None)
+            }
+            Some(Err(e)) => Err(e),
+            None => Ok(None),
+        }
+    }
+
     /// Next decodable envelope; undecodable frames are traced and skipped.
     async fn recv(&mut self) -> Result<Option<Envelope>> {
+        if let Some(env) = self.pending.pop_front() {
+            return Ok(env);
+        }
         while let Some(bytes) = self.link.recv().await? {
             match Envelope::from_bytes(&bytes) {
                 Ok(env) => {
@@ -364,6 +388,10 @@ const VOICE_MINOR: u64 = 6;
 
 /// `welcome.keys` and the keyboard messages need proto 0.7 and the device's `feature_keys`.
 const KEYS_MINOR: u64 = 7;
+/// `kb_cands.line`, a `kb_cands` after `kb_pick` / `kb_del` / `kb_send`, and one `kb_cands` for
+/// strokes that queued up (the latest `seq` only) need proto 0.27 (PROTOCOL §6a). `kb_del` with
+/// `arg` 1 needs nothing from the device: an older one never sends it.
+const KEYS_EDIT_MINOR: u64 = 27;
 
 /// `action_dictate` on an attention, and `dictate` naming its `rid`, need proto 0.8.
 const DICTATE_MINOR: u64 = 8;
@@ -454,6 +482,7 @@ pub async fn run_link(
     };
     let peer = info.peer.clone();
     let mut c = Conn {
+        pending: VecDeque::new(),
         link,
         trace: shared.trace.clone(),
         src: transport.to_owned(),
@@ -915,6 +944,41 @@ fn keys_target(
     }
 }
 
+/// `kb_stroke` and, for a device with proto >= 0.27, the strokes of the same keyboard that have
+/// already arrived behind it: they are decoded together and answered once (keys.rs). The first
+/// other message read stays queued for the main loop.
+fn keys_batch(c: &mut Conn, first: KbStroke) -> Result<Vec<KbStroke>> {
+    let kid = first.kid;
+    let mut batch = vec![first];
+    if c.peer_minor < KEYS_EDIT_MINOR || c.served.held {
+        return Ok(batch);
+    }
+    while batch.len() < MAX_KEYS_BATCH {
+        match c.ready()? {
+            Some(Envelope {
+                msg: Message::KbStroke(kb),
+                ..
+            }) if kb.kid == kid => batch.push(kb),
+            Some(other) => {
+                c.pending.push_back(Some(other));
+                break;
+            }
+            None => break,
+        }
+    }
+    Ok(batch)
+}
+
+/// A `kb_cands` as the device can decode it: `line` is proto 0.27 (PROTO-20).
+fn keys_for_peer(peer_minor: u64, k: &mut KbCands) {
+    if peer_minor < KEYS_EDIT_MINOR {
+        k.line = None;
+    }
+}
+
+/// At most this many queued strokes are decoded together (a tap word rarely has more letters).
+const MAX_KEYS_BATCH: usize = 32;
+
 async fn handle(
     shared: &CoreCtx,
     c: &mut Conn,
@@ -974,16 +1038,20 @@ async fn handle(
             Ok(())
         }
         Message::KbStroke(kb) => {
-            let reply = match keys_target(shared, vs.keys.sid_of(kb.kid)) {
-                Ok(t) => vs.keys.stroke(&shared.term, &t, &kb).await,
+            let batch = keys_batch(c, kb)?;
+            let last = batch.last().map_or((0, 0), |k| (k.kid, k.seq));
+            let mut reply = match keys_target(shared, vs.keys.sid_of(last.0)) {
+                Ok(t) => vs.keys.strokes(&shared.term, &t, &batch).await,
                 Err(e) => KbCands {
-                    kid: kb.kid,
-                    seq: kb.seq,
+                    kid: last.0,
+                    seq: last.1,
                     cands: Vec::new(),
                     typed: None,
                     err: Some(e),
+                    line: None,
                 },
             };
+            keys_for_peer(c.peer_minor, &mut reply);
             c.send(None, Message::KbCands(reply)).await
         }
         Message::Cmd(cmd)
@@ -992,14 +1060,19 @@ async fn handle(
                 CmdOp::KbPick | CmdOp::KbDel | CmdOp::KbSend | CmdOp::KbEnd
             ) =>
         {
-            let res = match keys_target(shared, cmd.sid) {
+            let (res, shown) = match keys_target(shared, cmd.sid) {
                 Ok(t) => {
                     vs.keys
                         .cmd(&shared.term, &t, cmd.op, cmd.arg, cmd.hold_ms)
                         .await
                 }
-                Err(e) => fail(e, "no terminal for this session"),
+                Err(e) => (fail(e, "no terminal for this session"), None),
             };
+            // the new state first, so the device has it when the result comes
+            if let Some(shown) = shown.filter(|_| c.peer_minor >= KEYS_EDIT_MINOR) {
+                // the composition after the command: a device below 0.27 does not expect it
+                c.send(None, Message::KbCands(shown)).await?;
+            }
             c.send(Some(env.id), Message::Result(res)).await
         }
         Message::Cmd(cmd)
@@ -2061,6 +2134,7 @@ mod tests {
             let (_tx, rx) = mpsc::unbounded_channel();
             let (tx, _rx) = mpsc::unbounded_channel();
             let c = Conn {
+                pending: VecDeque::new(),
                 link: Box::new(ChanLink { rx, tx }),
                 trace: Trace::null(),
                 src: "t".into(),
@@ -2305,6 +2379,7 @@ mod tests {
             let (_tx, rx) = mpsc::unbounded_channel();
             let (tx, _rx) = mpsc::unbounded_channel();
             let c = Conn {
+                pending: VecDeque::new(),
                 link: Box::new(ChanLink { rx, tx }),
                 trace: Trace::null(),
                 src: "t".into(),
@@ -2326,6 +2401,7 @@ mod tests {
         let (_tx, rx) = mpsc::unbounded_channel();
         let (tx, _rx) = mpsc::unbounded_channel();
         let c = Conn {
+            pending: VecDeque::new(),
             link: Box::new(ChanLink { rx, tx }),
             trace: Trace::null(),
             src: "t".into(),
@@ -3002,6 +3078,7 @@ mod tests {
         let (_tx, rx) = mpsc::unbounded_channel();
         let (tx, mut out) = mpsc::unbounded_channel();
         let mut c = Conn {
+            pending: VecDeque::new(),
             link: Box::new(ChanLink { rx, tx }),
             trace: Trace::null(),
             src: "t".into(),
@@ -3574,6 +3651,7 @@ mod tests {
         let (_tx, rx) = mpsc::unbounded_channel();
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut c = Conn {
+            pending: VecDeque::new(),
             link: Box::new(ChanLink { rx, tx }),
             trace: Trace::null(),
             src: "t".into(),
@@ -3612,6 +3690,7 @@ mod tests {
         let (_tx, rx) = mpsc::unbounded_channel();
         let (tx, _rx) = mpsc::unbounded_channel();
         Conn {
+            pending: VecDeque::new(),
             link: Box::new(ChanLink { rx, tx }),
             trace: Trace::null(),
             src: "t".into(),
@@ -3628,6 +3707,72 @@ mod tests {
             hello: None,
             done_buzz: None,
         }
+    }
+
+    #[test]
+    fn kb_cands_line_reaches_only_0_27() {
+        let k = KbCands {
+            kid: 1,
+            seq: 2,
+            cands: vec!["go".into()],
+            typed: Some(0),
+            err: None,
+            line: Some("go".into()),
+        };
+        let mut old = k.clone();
+        keys_for_peer(KEYS_EDIT_MINOR - 1, &mut old);
+        assert_eq!(old.line, None);
+        let mut new = k.clone();
+        keys_for_peer(KEYS_EDIT_MINOR, &mut new);
+        assert_eq!(new, k);
+    }
+
+    /// Issue 20261206-e51c: strokes of one keyboard that already arrived are taken together, the
+    /// first other message waits for the main loop, and a device below 0.27 gets one by one.
+    #[tokio::test]
+    async fn queued_strokes_are_batched_only_for_0_27() {
+        let stroke = |kid: u64, seq: u64| KbStroke {
+            kid,
+            seq,
+            pts: vec![1, 0, 2, 0, 0, 0],
+        };
+        let frame = |id: u64, msg: Message| Envelope::new(id, msg).to_bytes().unwrap();
+        for (minor, want) in [
+            (KEYS_EDIT_MINOR, vec![1, 2, 3]),
+            (KEYS_EDIT_MINOR - 1, vec![1]),
+        ] {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let (otx, _orx) = mpsc::unbounded_channel();
+            let mut c = Conn {
+                link: Box::new(ChanLink { rx, tx: otx }),
+                ..test_conn(minor)
+            };
+            tx.send(frame(2, Message::KbStroke(stroke(5, 2)))).unwrap();
+            tx.send(frame(3, Message::KbStroke(stroke(5, 3)))).unwrap();
+            tx.send(frame(4, Message::Ping(Empty {}))).unwrap();
+            tx.send(frame(5, Message::KbStroke(stroke(5, 4)))).unwrap();
+            let batch = keys_batch(&mut c, stroke(5, 1)).unwrap();
+            assert_eq!(batch.iter().map(|k| k.seq).collect::<Vec<_>>(), want);
+            if minor >= KEYS_EDIT_MINOR {
+                let next = c.recv().await.unwrap().unwrap();
+                assert!(matches!(next.msg, Message::Ping(_)), "kept in order");
+                let next = c.recv().await.unwrap().unwrap();
+                assert!(matches!(next.msg, Message::KbStroke(k) if k.seq == 4));
+            }
+        }
+        // a stroke of another keyboard ends the batch too, and the link's end is kept
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (otx, _orx) = mpsc::unbounded_channel();
+        let mut c = Conn {
+            link: Box::new(ChanLink { rx, tx: otx }),
+            ..test_conn(KEYS_EDIT_MINOR)
+        };
+        tx.send(frame(2, Message::KbStroke(stroke(6, 2)))).unwrap();
+        drop(tx);
+        assert_eq!(keys_batch(&mut c, stroke(5, 1)).unwrap().len(), 1);
+        assert!(c.recv().await.unwrap().is_some());
+        assert!(keys_batch(&mut c, stroke(5, 3)).unwrap().len() == 1);
+        assert!(c.recv().await.unwrap().is_none(), "the end is not lost");
     }
 
     #[tokio::test]
@@ -3879,6 +4024,7 @@ mod tests {
         let (_tx, rx) = mpsc::unbounded_channel();
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut c = Conn {
+            pending: VecDeque::new(),
             link: Box::new(ChanLink { rx, tx }),
             trace: Trace::null(),
             src: "t".into(),
@@ -3909,6 +4055,7 @@ mod tests {
         let (_tx, rx) = mpsc::unbounded_channel();
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut c = Conn {
+            pending: VecDeque::new(),
             link: Box::new(ChanLink { rx, tx }),
             trace: Trace::null(),
             src: "t".into(),
@@ -3950,6 +4097,7 @@ mod tests {
         let (_tx, rx) = mpsc::unbounded_channel();
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut c = Conn {
+            pending: VecDeque::new(),
             link: Box::new(ChanLink { rx, tx }),
             trace: Trace::null(),
             src: "t".into(),
