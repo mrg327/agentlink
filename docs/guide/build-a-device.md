@@ -111,11 +111,12 @@ no module claims is served by core with the base protocol. Test your firmware's 
 real daemon on a pseudo-terminal with `daemon/tools/usb_device_e2e.py`: its `PtyDevice` plays a
 device on a pty and `start_daemon` runs `agentlinkd` with `AGENTLINK_USB_PORT` set to it.
 
-**Nor does a device on Bluetooth.** Core's BLE transport links every device that advertises the
+**Nor does a device on Bluetooth.** Core's BLE transport finds every device that advertises the
 agentlink service ([ble.md](../../protocol/transport/ble.md): the standard UUIDs, fragments, LE
 Secure Connections with a passkey shown on the device) or a name starting `AgentLink-` or
 `CrossPoint-`. The user pairs it once with `agentlink pair`, which adds its uid to the trusted
-devices; core then serves it with the base protocol, or hands it to the module that claims its class.
+devices and makes it a known device, the only kind the daemon connects to on its own; core then
+serves it with the base protocol, or hands it to the module that claims its class.
 
 ## Path 2: a native device module
 

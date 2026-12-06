@@ -51,7 +51,7 @@ the hooks and the CLI. It has no device of its own.
 
 ## Setup (user)
 
-Run the daemon (`cargo run -p agentlinkd` in `daemon/`; see `daemon/README.md`). Core's `agentlinkd` serves devices over WebSocket, USB and BLE (`agentlink pair` pairs a Bluetooth device); a device that needs more ships its own `agentlinkd`, core plus its module, as the StopWatch does ([install it](https://github.com/mrg327/m5-stopwatch-agentlink#readme)). On macOS, `daemon/tools/launchd.sh install` runs it as a launchd agent that starts at login (see `daemon/README.md`).
+Run the daemon (`cargo run -p agentlinkd` in `daemon/`; see `daemon/README.md`). Core's `agentlinkd` serves devices over WebSocket, USB and BLE (`agentlink pair` pairs a Bluetooth device, once per device: the daemon connects on its own only to devices it has linked before, so run it once for a device bonded with an older daemon too); a device that needs more ships its own `agentlinkd`, core plus its module, as the StopWatch does ([install it](https://github.com/mrg327/m5-stopwatch-agentlink#readme)). On macOS, `daemon/tools/launchd.sh install` runs it as a launchd agent that starts at login (see `daemon/README.md`).
 
 **The StopWatch:** how to wear it, pair it over Bluetooth and update its firmware is in
 [its README](https://github.com/mrg327/m5-stopwatch-agentlink#readme).
@@ -101,7 +101,7 @@ remove a rule with `/permissions` in Claude Code.
 | `AGENTLINK_WS_ADDR` | WebSocket listen address (default `127.0.0.1:7878`); loopback only, anything else is refused (PROTOCOL.md §8.4) |
 | `AGENTLINK_USB_PORT` | Serial port (or pseudo-terminal) to use instead of auto-discovery |
 | `AGENTLINK_USB_IDS` | USB `vid:pid` list (hex, comma separated) whose serial ports core opens (default `303a:1001`, the ESP USB-JTAG) |
-| `AGENTLINK_BLE_NAME` | Connect only to the BLE device advertising this whole name (`AgentLink-XXXX`, `CrossPoint-XXXX`) |
+| `AGENTLINK_BLE_NAME` | Consider only the BLE device advertising this whole name (`AgentLink-XXXX`, `CrossPoint-XXXX`); it is still connected to only once known (`agentlink pair`) |
 | `AGENTLINK_BLE_WRITE_LEN` | BLE write size in bytes, 2-244 (default: the ATT MTU − 3) |
 | `AGENTLINK_PIPE` | Windows only: hook named-pipe name override |
 | `AGENTLINK_REMOTE` | Hook on a remote machine: `tcp:127.0.0.1:<port>`, the loopback end of an SSH tunnel to the daemon (REMOTE.md) |

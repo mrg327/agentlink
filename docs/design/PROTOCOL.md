@@ -583,6 +583,14 @@ insufficient authentication or encryption, or when the watch drops the link befo
 once per watch and `agentlink status` shows `device <name> (BLE) not paired: run agentlink pair` until a
 `hello` clears it (`agentlink-core/src/ble/pairing.rs`, issue 20261127-f77e; core's since 20261205-8702). Only the name and address are kept.
 
+**As built (2026-12-06), no connection without a pairing:** connecting to an unbonded device makes it
+start pairing and show a passkey (an e-ink reader redrew its page for one every 5 s), so the daemon now
+connects on its own only to a BLE device it has linked and admitted before
+(`~/.agentlink/known-ble-devices.txt`), plus the one an open `agentlink pair` window names; others are only
+listed (`why: unknown`). A known device that refuses the link for missing pairing is retried after 10
+minutes or a new `agentlink pair` (protocol/transport/ble.md, Discovery; issue 20261206-69d9). A device
+bonded before the list existed is paired once more with `agentlink pair`, keeping its bond.
+
 ## 9. Sizing sanity (StopWatch over BLE)
 
 A typical `session` delta is 30–80 B, and a `snapshot` with 10 sessions is about 1.2 KB, which is 5–6 BLE fragments. When idle there is no traffic, apart from the BLE link-layer empty packets at the connection interval (~1 s). This fits the multi-day battery target.

@@ -67,15 +67,26 @@ The data bytes, joined, are the vector's `cbor_hex`; 19 per fragment, 3 in the l
 ## Discovery
 
 - **Advertising:** the device advertises the 128-bit service UUID, in the advertisement or the scan
-  response, and a complete local name. The daemon's scan filters on the service; it also links a device
+  response, and a complete local name. The daemon's scan filters on the service; it also counts a device
   whose name starts with `AgentLink-` or `CrossPoint-` when a scan does not list the service (some stacks
   show it only after connecting). `AGENTLINK_BLE_NAME` pins one whole name. On Linux BlueZ applies the
   scan filter itself, so a device that leaves the UUID out of its advertising data is not seen there at
   all, whatever its name: advertise it.
+- **Who is connected to:** a device the scan finds is listed (`agentlink pair`, `agentlink status`), but
+  the daemon connects on its own only to a device it has linked before: one whose link was admitted
+  after its `hello` (encrypted and trusted), recorded in `~/.agentlink/known-ble-devices.txt` by
+  peripheral id and address. It also connects to the device an open `agentlink pair` window names (3
+  minutes). Never to another: connecting makes an unbonded device start pairing and show a passkey,
+  which nobody answers outside `agentlink pair` (issue 20261206-69d9). So each device is paired once
+  with `agentlink pair`, a device bonded before this list existed included (it keeps its bond: no
+  passkey). `agentlink devices forget UID` drops the device from the list.
 - **GATT:** after connecting the daemon discovers services and needs both `rx` and `tx`. A device named
   like ours without them is tried again only after 60 s.
-- **Reconnect:** the daemon keeps one link per device and connects again 5 s after a link drops or a
-  connection fails. The device advertises again (connectable) as soon as a link ends.
+- **Reconnect:** the daemon keeps one link per known device and connects again 5 s after a link drops
+  or a connection fails. A known device that refuses the link for missing pairing (its bond was removed
+  on the device) is tried again only after 10 minutes, or once `agentlink pair` opens a window for it,
+  and `agentlink status` shows it as not paired meanwhile. The device advertises again (connectable) as
+  soon as a link ends.
 
 ## Link behaviour
 
@@ -106,7 +117,7 @@ a device with its own sets them through its daemon module (`Core::ble`, docs/des
 | Service UUID | `a9e1f000-7c3b-4d52-9e18-b06a35c4d2f1` | A new device may reuse the agentlink UUIDs or pick its own, which its daemon module then lists |
 | `rx` UUID | `a9e1f001-7c3b-4d52-9e18-b06a35c4d2f1` | |
 | `tx` UUID | `a9e1f002-7c3b-4d52-9e18-b06a35c4d2f1` | |
-| Advertised name | `AgentLink-XXXX` (last two bytes of the address) | The daemon also connects to a name starting with `AgentLink-` or `CrossPoint-`; `AGENTLINK_BLE_NAME` pins one |
+| Advertised name | `AgentLink-XXXX` (last two bytes of the address) | The daemon also lists a name starting with `AgentLink-` or `CrossPoint-` (and connects once it is known); `AGENTLINK_BLE_NAME` pins one |
 | MTU requested | 247 (239 when the central refuses LE Data Length 251) | So one fragment fills whole link-layer packets |
 | PHY | 2M preferred | |
 | LE Data Length | 251 requested, so one MTU-sized fragment fits one link-layer packet | Without it (some Linux laptops' BCM4350C0) the 239 MTU fills nine 27-byte packets exactly |
