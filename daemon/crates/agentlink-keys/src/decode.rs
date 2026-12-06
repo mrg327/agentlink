@@ -43,6 +43,30 @@ pub struct Params {
     pub bigram_boost: f32,
     /// Bonus for a tapped literal string that is a known word.
     pub literal_bonus: f32,
+    /// A tap is "centred" when it is within this fraction of its key's half-width and
+    /// half-height of the key's centre. A run of centred taps is spelled literally.
+    ///
+    /// 0.35: a tap there is at least 0.65 half-widths inside its key and 1.65 from a
+    /// neighbour's centre, so the user aimed at that key. Sloppy typing rarely gets a whole run
+    /// that close: with the evaluation's tap noise (0.3 key widths per axis) about 1 tap in 4
+    /// lands in the box on the watch's 44x54 keys, so a 3-tap run is all centred about 1.2% of
+    /// the time and a 4-tap run 0.3%. At 0.5 it would be about 2 in 5 per tap (7% of 3-tap
+    /// runs), and autocorrect would give way too often.
+    pub tap_centre: f32,
+    /// Cost (nats) of reading a tap run as a word with two neighbouring letters swapped
+    /// (`teh` for `the`).
+    pub swap_cost: f32,
+}
+
+/// Where the literal spelling of a tap run goes in [`Decoder::decode_taps_with`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Literal {
+    /// First when every tap is centred or the run is one or two taps long; otherwise first only
+    /// when it is a known word that outscores the corrections, and else second.
+    #[default]
+    Auto,
+    /// Always first: the caller knows a code token is likely (the run is glued to a symbol).
+    First,
 }
 
 impl Default for Params {
@@ -58,6 +82,8 @@ impl Default for Params {
             ctx_boost: 4.0,
             bigram_boost: 2.0,
             literal_bonus: 3.0,
+            tap_centre: 0.35,
+            swap_cost: 3.0,
         }
     }
 }
@@ -500,14 +526,53 @@ impl Decoder {
         }
     }
 
-    /// Words for a run of taps (all the taps since the last word): per-tap Gaussians over the
-    /// letter keys times the word prior and context boost.
-    ///
-    /// Policy: the literal string of nearest keys is #0 when it is a known word (lexicon or
-    /// context; it gets `literal_bonus` nats over corrections). Otherwise the best
-    /// same-length correction is #0 and the literal is placed #1, so it is always in the
-    /// list when `n >= 2`. With no correction at all the literal is #0.
+    /// Words for a run of taps (all the taps since the last word), with [`Literal::Auto`].
     pub fn decode_taps(&self, taps: &[Point], n: usize) -> Vec<Candidate> {
+        self.decode_taps_with(taps, n, Literal::Auto)
+    }
+
+    /// The key a tap spells: the letter key under it, else the nearest letter key.
+    fn literal_key(&self, t: Point, lp: &[f32]) -> u16 {
+        let under = self
+            .layout
+            .keys()
+            .iter()
+            .position(|k| k.glyph().is_some() && k.contains(t.x, t.y))
+            .and_then(|i| u16::try_from(i).ok());
+        under.unwrap_or_else(|| {
+            *self
+                .keys
+                .word_keys
+                .iter()
+                .max_by(|a, b| lp[**a as usize].total_cmp(&lp[**b as usize]))
+                .unwrap_or(&0)
+        })
+    }
+
+    /// The tap is well inside key `k`: within `tap_centre` of its half-size from its centre on
+    /// both axes (the key rectangles come from the device, so a tall or narrow key counts too).
+    fn centred(&self, t: Point, k: u16) -> bool {
+        let Some(key) = self.layout.keys().get(k as usize) else {
+            return false;
+        };
+        let c = key.centre();
+        let f = self.params.tap_centre;
+        let hw = (f32::from(key.w) / 2.0).max(0.5);
+        let hh = (f32::from(key.h) / 2.0).max(0.5);
+        (f32::from(t.x) - c[0]).abs() <= f * hw && (f32::from(t.y) - c[1]).abs() <= f * hh
+    }
+
+    /// Words for a run of taps: per-tap Gaussians over the letter keys times the word prior and
+    /// context boost.
+    ///
+    /// The literal spelling (the letter key under each tap) is always #0 or #1, so it is in the
+    /// list when `n >= 2`. It is #0 when `lit` is [`Literal::First`], when every tap is centred
+    /// ([`Params::tap_centre`]: the user aimed at those keys, so a word missing from the lexicon,
+    /// such as `dram` or `py`, is typed as tapped), when the run is one or two taps (too short
+    /// to correct safely), or when it is a known word that ranks first (a known literal gets
+    /// `literal_bonus` nats over corrections). Otherwise the best same-length correction is #0
+    /// and the literal #1, so a sloppy tap near a key edge can still become a lexicon word.
+    pub fn decode_taps_with(&self, taps: &[Point], n: usize, lit: Literal) -> Vec<Candidate> {
         if taps.is_empty() || n == 0 || self.keys.word_keys.is_empty() {
             return Vec::new();
         }
@@ -524,21 +589,21 @@ impl Decoder {
                     .collect()
             })
             .collect();
-        let literal_keys: Vec<u16> = lp
+        let literal_keys: Vec<u16> = taps
             .iter()
-            .map(|row| {
-                *self
-                    .keys
-                    .word_keys
-                    .iter()
-                    .max_by(|a, b| row[**a as usize].total_cmp(&row[**b as usize]))
-                    .unwrap_or(&0)
-            })
+            .zip(&lp)
+            .map(|(t, row)| self.literal_key(*t, row))
             .collect();
         let literal: String = literal_keys
             .iter()
             .filter_map(|&k| self.layout.keys()[k as usize].glyph())
             .collect();
+        let first = lit == Literal::First
+            || taps.len() <= 2
+            || taps
+                .iter()
+                .zip(&literal_keys)
+                .all(|(t, &k)| self.centred(*t, k));
         let len = taps.len();
         let score_seq = |seq: &[u16]| -> f32 {
             seq.iter()
@@ -546,12 +611,24 @@ impl Decoder {
                 .map(|(t, &k)| lp[t][k as usize])
                 .sum()
         };
+        // the word as tapped, or with one pair of neighbouring letters tapped in swapped order
+        let swap_cost = self.params.swap_cost;
+        let score_word = |seq: &[u16]| -> f32 {
+            let plain = score_seq(seq);
+            (1..seq.len())
+                .filter(|&i| seq[i - 1] != seq[i])
+                .map(|i| {
+                    let (a, b) = (seq[i - 1] as usize, seq[i] as usize);
+                    plain - lp[i - 1][a] - lp[i][b] + lp[i - 1][b] + lp[i][a] - swap_cost
+                })
+                .fold(plain, f32::max)
+        };
         let mut hits: Vec<(f32, usize, bool)> = Vec::new();
         if let Some(list) = self.by_len.get(len) {
             for &i in list {
                 let e = &self.base.entries[i as usize];
                 hits.push((
-                    score_seq(&e.seq)
+                    score_word(&e.seq)
                         + self.params.prior_weight * e.prior
                         + self.base_boost[i as usize],
                     i as usize,
@@ -562,7 +639,7 @@ impl Decoder {
         for (i, e) in self.extra.entries.iter().enumerate() {
             if !e.ident && e.seq.len() == len {
                 hits.push((
-                    score_seq(&e.seq) + self.params.prior_weight * e.prior + self.extra_boost[i],
+                    score_word(&e.seq) + self.params.prior_weight * e.prior + self.extra_boost[i],
                     i,
                     true,
                 ));
@@ -577,17 +654,20 @@ impl Decoder {
             }
         }
         let mut cands = self.finish(hits, n.max(8));
-        if !known {
-            let score = score_seq(&literal_keys) + self.params.prior_weight * rank_prior(100_000);
-            let at = usize::from(!cands.is_empty());
-            cands.insert(
-                at,
-                Candidate {
-                    word: literal,
-                    score,
-                },
-            );
-        }
+        let at = cands.iter().position(|c| c.word == literal);
+        let lit_cand = match at {
+            Some(i) => cands.remove(i),
+            None => Candidate {
+                score: score_seq(&literal_keys) + self.params.prior_weight * rank_prior(100_000),
+                word: literal,
+            },
+        };
+        let at = if first || cands.is_empty() {
+            0
+        } else {
+            at.unwrap_or(1).min(1)
+        };
+        cands.insert(at, lit_cand);
         cands.truncate(n);
         cands
     }

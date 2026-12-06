@@ -33,6 +33,9 @@ extend-ignore-re = [
 ]
 
 [default.extend-words]
+# Misspellings the keyboard decoder's tap tests and docs type on purpose (teh -> the, issue 20261206-4c7d)
+teh = "teh"
+thw = "thw"
 # Accepted spelling; the UI palette's accent colour is named "vermillion" in code and docs
 vermillion = "vermillion"
 # Power report field: number of deep sleeps that ended (protocol/agentlink.cddl)

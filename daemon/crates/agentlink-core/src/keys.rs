@@ -11,11 +11,13 @@
 //! is one `send-text` (the backspaces and the text together).
 //!
 //! Taps: a tap stroke is a letter of the current tap-word. Each tap re-decodes the whole run of taps
-//! (`decode_taps`) and replaces the word it typed before, so the word being tapped is always
-//! on screen in its best spelling. A swipe, a space tap or a send ends the run; a backspace tap
-//! is `kb_del`. Other keys (layer switch, punctuation) type nothing. Strokes that queued up while
-//! the daemon was busy arrive here together (`strokes`): their letter taps join the run at once,
-//! so they cost one decode and one edit (issue 20261206-e51c).
+//! (`decode_taps_with`) and replaces the word it typed before, so the word being tapped is always
+//! on screen in its best spelling. A run is spelled as tapped when its taps are centred on their
+//! keys, when it is one or two taps, or when it is glued to a symbol, so a word missing from the
+//! lexicon can be typed (issue 20261206-4c7d). A swipe, a space tap or a send ends the run; a
+//! backspace tap is `kb_del`; a symbol is typed and glued; a layer switch types nothing. Strokes
+//! that queued up while the daemon was busy arrive here together (`strokes`): their letter taps
+//! join the run at once, so they cost one decode and one edit (issue 20261206-e51c).
 //!
 //! The screen: Enter or text must never land on a numbered selection list. Reading the screen costs
 //! one `kitty @ get-text`, which can take a second, so it is read when the keyboard opens (with the
@@ -28,7 +30,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use agentlink_keys::{unpack_points, Context, Decoder, Layout, Lexicon, Point};
+use agentlink_keys::{unpack_points, Context, Decoder, Layout, Lexicon, Literal, Point};
 use agentlink_proto::{
     Arg, CmdOp, CmdResult, InputSub, KbCands, KbStart, KbStroke, ResultErr, SessState, Session,
 };
@@ -228,6 +230,16 @@ impl Comp {
         self.tap_open = false;
     }
 
+    /// How a tap run is spelled: literally first when it is glued to a symbol (the symbol was
+    /// the last tap, or it starts the run being extended: `prefix`).
+    fn literal(&self, extends: bool) -> Literal {
+        if self.glue || (extends && !self.prefix.is_empty()) {
+            Literal::First
+        } else {
+            Literal::Auto
+        }
+    }
+
     fn reset_glue(&mut self) {
         self.prefix.clear();
         self.glue = false;
@@ -401,12 +413,14 @@ fn is_letter(cp: u32) -> bool {
     char::from_u32(cp).is_some_and(char::is_alphabetic)
 }
 
-/// Decodes a tap run (`taps`) or a swipe (`pts`) after `prev`, the word before it.
+/// Decodes a tap run (`taps`) or a swipe (`pts`) after `prev`, the word before it. A tap run
+/// glued to a symbol is spelled as tapped first (`lit`): after `_ . / - :` a code token is likely.
 async fn decode(
     engine: Arc<Mutex<Engine>>,
     prev: Option<String>,
     taps: Option<Vec<Point>>,
     pts: Vec<Point>,
+    lit: Literal,
 ) -> Vec<String> {
     tokio::task::spawn_blocking(move || {
         let mut e = engine.lock().unwrap();
@@ -417,7 +431,7 @@ async fn decode(
             e.decoder.set_context(&ctx);
         }
         let found = match &taps {
-            Some(taps) => e.decoder.decode_taps(taps, CANDS),
+            Some(taps) => e.decoder.decode_taps_with(taps, CANDS, lit),
             None => e.decoder.decode_stroke(&pts, CANDS),
         };
         clean(found.into_iter().map(|c| c.word).collect())
@@ -601,7 +615,8 @@ impl KeysLink {
         });
         let t0 = Instant::now();
         let n = new_taps.as_ref().map_or(1, Vec::len);
-        let cands = decode(engine.clone(), prev, run, pts).await;
+        let lit = comp.literal(replace);
+        let cands = decode(engine.clone(), prev, run, pts, lit).await;
         tracing::info!(
             "keyboard stroke {seq} ({n} queued) decoded in {} ms: {} candidates",
             t0.elapsed().as_millis(),
@@ -832,7 +847,8 @@ impl KeysLink {
                     .len()
                     .checked_sub(2)
                     .map(|i| comp.words.0[i].clone());
-                let cands = decode(engine, prev, Some(run.clone()), Vec::new()).await;
+                let lit = comp.literal(true);
+                let cands = decode(engine, prev, Some(run.clone()), Vec::new(), lit).await;
                 let Some(comp) = self.comp.as_mut() else {
                     return (fail(ResultErr::Stale, "no keyboard open"), None);
                 };
@@ -1244,6 +1260,87 @@ mod tests {
             sent(&fake),
             vec![format!("{}{a}.{c}", back(a.len() + 1 + b.len()))]
         );
+    }
+
+    /// Taps on the keys of `word`, each `dx` of its key's half-width right of the centre.
+    fn taps_off(layout: &Layout, word: &str, dx: f32, seq0: u64) -> Vec<KbStroke> {
+        word.chars()
+            .enumerate()
+            .map(|(i, ch)| {
+                let key = layout.keys().iter().find(|k| k.cp == ch as u32).unwrap();
+                let c = key.centre();
+                let x = (c[0] + dx * f32::from(key.w) / 2.0) as i16;
+                tap_at(x, c[1] as i16, seq0 + i as u64)
+            })
+            .collect()
+    }
+
+    fn with_symbols() -> Layout {
+        let mut keys = Layout::stopwatch_qwerty().keys().to_vec();
+        for (i, sym) in ['_', '.'].into_iter().enumerate() {
+            keys.push(agentlink_keys::Key {
+                cp: sym as u32,
+                x: 160 + 50 * i as i16,
+                y: 400,
+                w: 40,
+                h: 40,
+            });
+        }
+        Layout::new(keys)
+    }
+
+    /// Hardware finding (issue 20261206-4c7d): `check _ dram . py` tapped at key centres typed
+    /// `check_seam.oh`.
+    #[tokio::test]
+    async fn centred_taps_spell_a_word_missing_from_the_lexicon() {
+        let (mut k, _, term, layout) = open_with(with_symbols()).await;
+        let t = target(None);
+        let mut line = None;
+        for (i, part) in ["check", "_", "dram", ".", "py"].into_iter().enumerate() {
+            let seq = 10 * i as u64;
+            let strokes = match part {
+                "_" => vec![tap_at(180, 420, seq)],
+                "." => vec![tap_at(230, 420, seq)],
+                w => taps_off(&layout, w, 0.0, seq),
+            };
+            for kb in strokes {
+                line = k.stroke(&term, &t, &kb).await.line;
+            }
+        }
+        assert_eq!(line.as_deref(), Some("check_dram.py"));
+        // standalone, after a space: still as tapped
+        for w in ["dram", "py"] {
+            k.stroke(&term, &t, &tap_at(233, 359, 90)).await;
+            let mut r = None;
+            for kb in taps_off(&layout, w, 0.0, 100) {
+                r = Some(k.stroke(&term, &t, &kb).await);
+            }
+            assert_eq!(r.unwrap().cands[0], w);
+        }
+    }
+
+    #[tokio::test]
+    async fn sloppy_taps_glued_to_a_symbol_spell_as_tapped_and_alone_correct() {
+        let (mut k, _, term, layout) = open_with(with_symbols()).await;
+        let t = target(None);
+        // 60% of the half-width off centre: on the key, but not centred
+        let sloppy = taps_off(&layout, "dram", 0.6, 1);
+        let mut r = None;
+        for kb in &sloppy {
+            r = Some(k.stroke(&term, &t, kb).await);
+        }
+        let r = r.unwrap();
+        let word = r.cands[0].clone();
+        assert_ne!(word, "dram", "{:?}", r.cands);
+        assert_eq!(r.cands[1], "dram", "the literal stays in the list");
+        k.stroke(&term, &t, &tap_at(230, 420, 10)).await;
+        let mut r = None;
+        for kb in taps_off(&layout, "dram", 0.6, 11) {
+            r = Some(k.stroke(&term, &t, &kb).await);
+        }
+        let r = r.unwrap();
+        assert_eq!(r.cands[0], "dram", "{:?}", r.cands);
+        assert_eq!(r.line, Some(format!("{word}.dram")));
     }
 
     #[tokio::test]

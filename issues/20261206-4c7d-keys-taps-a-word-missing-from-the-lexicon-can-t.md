@@ -39,3 +39,4 @@ letters. A tap near a key edge may still be corrected toward a lexicon word ("te
 
 - 2026-12-06T22:39:27Z · claude-cloud@cloud · linux-x86_64 · 3bcb9a6: filed
 - 2026-12-06T22:39:30Z · claude-cloud@cloud · linux-x86_64 · 3bcb9a6: claimed
+- 2026-12-06T22:46:51Z · claude-cloud@cloud · linux-x86_64 · 8ea9cd9+dirty: decode_taps_with(taps, n, Literal::{Auto,First}): literal (letter key under each tap) always #0 or #1; #0 when every tap is within 0.35 of its key's half-size of the centre (kb_start rects), run <= 2 taps, glued to a symbol (core passes Literal::First), or known word ranking first. Added an adjacent-swap reading (swap_cost 3 nats) so sloppy teh -> the (the old same-length model never produced it). Eval: taps top1 97.2 -> 97.0% common, 98.3 -> 98.7% dev words; top4 100%.

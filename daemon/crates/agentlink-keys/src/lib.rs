@@ -14,6 +14,7 @@
 //! Decoder::set_context(&mut self, &Context)              // cheap; hundreds of tokens
 //! Decoder::decode_stroke(&self, &[Point], n) -> Vec<Candidate>
 //! Decoder::decode_taps(&self, &[Point], n) -> Vec<Candidate>
+//! Decoder::decode_taps_with(&self, &[Point], n, Literal) -> Vec<Candidate>  // Auto | First
 //! Decoder::is_tap(&[Point]) -> bool                      // extent < 18 px
 //! Candidate { word: String, score: f32 }                 // log score, higher is better
 //! ```
@@ -37,6 +38,6 @@ mod lexicon;
 pub mod synth;
 
 pub use context::Context;
-pub use decode::{Candidate, Decoder, Params, TAP_SLOP_PX};
+pub use decode::{Candidate, Decoder, Literal, Params, TAP_SLOP_PX};
 pub use layout::{extent, integrate_dt, pack_points, unpack_points, Error, Key, Layout, Point};
 pub use lexicon::{dev_words, rank_prior, Lexicon};

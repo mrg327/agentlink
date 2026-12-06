@@ -1,6 +1,8 @@
 use agentlink_keys::eval::{eval_strokes, eval_taps};
 use agentlink_keys::synth::{synth_stroke, synth_taps, Rng, SynthParams};
-use agentlink_keys::{pack_points, unpack_points, Context, Decoder, Layout, Lexicon, Point};
+use agentlink_keys::{
+    pack_points, unpack_points, Context, Decoder, Layout, Lexicon, Literal, Point,
+};
 
 fn decoder() -> Decoder {
     Decoder::new(Layout::stopwatch_qwerty(), Lexicon::english())
@@ -164,11 +166,11 @@ fn tap_policy() {
     // exact taps on a known word: literal first
     let taps = synth_taps(dec.layout(), "the", &mut rng, &sp).unwrap();
     assert_eq!(dec.decode_taps(&taps, 4)[0].word, "the");
-    // exact taps on a non-word: a correction first, literal kept right behind
+    // exact taps on a non-word: spelled as tapped, the correction right behind
     let taps = synth_taps(dec.layout(), "thr", &mut rng, &sp).unwrap();
     let c = dec.decode_taps(&taps, 4);
-    assert_eq!(c[1].word, "thr", "{c:?}");
-    assert_ne!(c[0].word, "thr");
+    assert_eq!(c[0].word, "thr", "{c:?}");
+    assert_eq!(c[1].word, "the", "{c:?}");
     // a single tap is one letter
     let taps = synth_taps(dec.layout(), "a", &mut rng, &sp).unwrap();
     assert_eq!(dec.decode_taps(&taps, 4)[0].word, "a");
@@ -233,4 +235,106 @@ fn custom_layout_works() {
     let mut rng = Rng::new(2);
     let s = synth_stroke(dec.layout(), "jade", &mut rng, &SynthParams::default()).unwrap();
     assert_eq!(dec.decode_stroke(&s, 3)[0].word, "jade");
+}
+
+/// Taps on the keys of `word`, each offset by `off` (in half-widths, half-heights of its key).
+fn taps_off(dec: &Decoder, word: &str, off: &[(f32, f32)]) -> Vec<Point> {
+    word.chars()
+        .zip(off.iter().cycle())
+        .map(|(ch, (dx, dy))| {
+            let Some(k) = dec.layout().keys().iter().find(|k| k.cp == ch as u32) else {
+                panic!("no key for {ch}");
+            };
+            let c = k.centre();
+            Point {
+                x: (c[0] + dx * f32::from(k.w) / 2.0) as i16,
+                y: (c[1] + dy * f32::from(k.h) / 2.0) as i16,
+                t_ms: 0,
+            }
+        })
+        .collect()
+}
+
+fn words(c: &[agentlink_keys::Candidate]) -> Vec<&str> {
+    c.iter().map(|c| c.word.as_str()).collect()
+}
+
+/// Hardware finding (issue 20261206-4c7d): `dram` and `py` tapped at their key centres became
+/// `seam` and `oh`.
+#[test]
+fn centred_taps_spell_words_missing_from_the_lexicon() {
+    let dec = decoder();
+    // within tap_centre (0.35) of the half-size, in every direction
+    let near = [(0.0, 0.0), (0.3, -0.3), (-0.3, 0.3), (0.3, 0.3)];
+    for w in ["dram", "py", "thr", "kbd", "esp", "idf"] {
+        for lit in [Literal::Auto, Literal::First] {
+            let c = dec.decode_taps_with(&taps_off(&dec, w, &near), 4, lit);
+            assert_eq!(c[0].word, w, "{lit:?} {:?}", words(&c));
+        }
+    }
+}
+
+#[test]
+fn sloppy_taps_correct_to_a_word_unless_glued_or_short() {
+    let dec = decoder();
+    // on the key, but off its centre
+    let edge = [(0.6, 0.0), (-0.5, 0.5), (0.0, -0.6)];
+    for (tapped, want) in [
+        ("teh", "the"),
+        ("thw", "the"),
+        ("hrllo", "hello"),
+        ("woeld", "world"),
+    ] {
+        let c = dec.decode_taps(&taps_off(&dec, tapped, &edge), 4);
+        assert_eq!(c[0].word, want, "{:?}", words(&c));
+        assert_eq!(c[1].word, tapped, "{:?}", words(&c));
+        // glued to a symbol: a code token is likely, so as tapped
+        let c = dec.decode_taps_with(&taps_off(&dec, tapped, &edge), 4, Literal::First);
+        assert_eq!(c[0].word, tapped, "{:?}", words(&c));
+        assert_eq!(c[1].word, want, "{:?}", words(&c));
+    }
+    // one or two taps are spelled as tapped however sloppy
+    for w in ["py", "rs", "q"] {
+        let c = dec.decode_taps(&taps_off(&dec, w, &edge), 4);
+        assert_eq!(c[0].word, w, "{:?}", words(&c));
+    }
+}
+
+#[test]
+fn the_literal_spelling_is_always_a_candidate() {
+    let dec = decoder();
+    let lex = Lexicon::english();
+    let sp = SynthParams {
+        tap_sigma: 0.45,
+        ..SynthParams::default()
+    };
+    let mut rng = Rng::new(7);
+    let mut list: Vec<String> = lex.top_words(400).iter().map(ToString::to_string).collect();
+    list.extend(["dram", "py", "kbd", "xyzzy", "qq"].map(String::from));
+    for w in &list {
+        let Some(taps) = synth_taps(dec.layout(), w, &mut rng, &sp) else {
+            panic!("{w} is off the layout");
+        };
+        let literal: Option<String> = taps
+            .iter()
+            .map(|p| {
+                let k = dec.layout().key_at(p.x, p.y)?;
+                char::from_u32(k.cp).filter(|c| c.is_alphabetic())
+            })
+            .collect();
+        // a tap off every letter key spells its nearest one: not checked here
+        let Some(literal) = literal else { continue };
+        for (n, lit) in [(2, Literal::Auto), (4, Literal::Auto), (4, Literal::First)] {
+            let c = dec.decode_taps_with(&taps, n, lit);
+            let at = c.iter().position(|c| c.word == literal);
+            assert!(
+                at.is_some_and(|i| i <= 1),
+                "{w} as {literal}: {:?}",
+                words(&c)
+            );
+            if lit == Literal::First {
+                assert_eq!(at, Some(0));
+            }
+        }
+    }
 }
