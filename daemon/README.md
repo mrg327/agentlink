@@ -172,7 +172,8 @@ Bluetooth on or to remove an old bond (`[y/N]`: Enter keeps it), calls `Device1.
 (`Enter the 6 digits shown on the device:`, three tries at wrong digits), and sets `Trusted`. macOS and
 Windows show their own passkey prompt when the daemon's link asks for encryption. Either way it then sends
 `{"ctl":"ble_pair"}` and keeps that connection open: while it is open, and for 3 minutes at most, the daemon connects to that device even though it is not known yet, it
-skips the reconnect cooldown, gets a 90 s connect timeout,
+skips the reconnect cooldown, gets a 90 s connect timeout (an auto-connect already under way when the window
+opens gets it too, and is never disconnected while the window is open: issue 20261206-5325),
 and a link that has not said hello yet is dropped and remade, so the device sends a fresh Security Request.
 The window ends when `agentlink pair` does, also when it is stopped with Ctrl-C or killed (the daemon sees the
 connection close), and a link to that device that has still not said hello is then dropped, so the device is
@@ -190,7 +191,9 @@ A device that is not paired with this PC links over Bluetooth but never says hel
 (`agentlink-core/src/ble/pairing.rs`, issue 20261127-f77e) when the link sends no hello within 8 s, when a GATT
 step fails with insufficient authentication or encryption, or when the device drops the link before its hello.
 It logs that once per device and `agentlink status` shows it until a hello clears it (90 s after its last link,
-10 minutes for an auth refusal). A device in range that the daemon has never linked shows the same way (`why`:
+10 minutes for an auth refusal). A known device whose bond is gone on both sides may not refuse with an auth
+error: its link comes up and stalls, or drops, without a hello. After 3 such tries in a row it is held off for
+10 minutes too (each further miss holds it again), until a hello or `agentlink pair`; it stays on the known list. A device in range that the daemon has never linked shows the same way (`why`:
 `unknown`), since it is not connected to until `agentlink pair`:
 
 ```text

@@ -128,11 +128,17 @@ impl Pairing {
     /// The device refused `peer`'s link for missing pairing, and the transport will not try it again
     /// for `retry`: the flag shows that long, not just for [`LINGER`].
     pub fn refused(&self, peer: &str, transport: &'static str, retry: Duration) {
-        self.flag(peer, transport, Why::Auth);
-        self.refused_at(peer, Instant::now(), retry);
+        self.held(peer, transport, Why::Auth, retry);
     }
 
-    fn refused_at(&self, peer: &str, now: Instant, retry: Duration) {
+    /// `peer`'s link failed as a lost bond does (`why`), and the transport will not try it again for
+    /// `retry`: the flag shows that long, not just for [`LINGER`].
+    pub fn held(&self, peer: &str, transport: &'static str, why: Why, retry: Duration) {
+        self.flag(peer, transport, why);
+        self.held_at(peer, Instant::now(), retry);
+    }
+
+    fn held_at(&self, peer: &str, now: Instant, retry: Duration) {
         let mut e = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = e.get_mut(peer) {
             entry.ended.get_or_insert(now);
@@ -293,7 +299,7 @@ mod tests {
         let t = Instant::now();
         let retry = LINGER * 7;
         p.flag_at(PEER, "ble", Why::Auth, t);
-        p.refused_at(PEER, t, retry);
+        p.held_at(PEER, t, retry);
         let s = p.status_at(t + LINGER * 3);
         assert_eq!(s.len(), 1);
         assert_eq!(s[0]["why"], "auth");

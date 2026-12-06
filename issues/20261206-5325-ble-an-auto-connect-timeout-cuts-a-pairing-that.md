@@ -45,3 +45,4 @@ Should happen:
 
 - 2026-12-06T06:00:16Z · claude-cloud@cloud · linux-x86_64 · 8d50287: filed
 - 2026-12-06T06:00:19Z · claude-cloud@cloud · linux-x86_64 · 8d50287: claimed
+- 2026-12-06T06:02:49Z · claude-cloud@cloud · linux-x86_64 · 79d5f12+dirty: Cause confirmed in central.rs accept: tokio::time::timeout(wait) fixed wait at attempt start; on expiry p.disconnect() cut the BlueZ link the pair window had started. Fix: run_attempt re-reads the window on each relink and at the deadline (Deadline: pair timeout from when a window opens, short timeout back if abandoned); no disconnect while the window is open (timeout and open() error paths). Lost bond: Strikes, 3 misses in a row (link up at timeout, or link dropped with no frame) hold the device off AUTH_COOLDOWN; stays on the known list.

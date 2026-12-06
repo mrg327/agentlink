@@ -60,8 +60,13 @@ const NOT_OURS_COOLDOWN: Duration = Duration::from_secs(60);
 const AUTH_COOLDOWN: Duration = Duration::from_secs(600);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// While `agentlink pair` waits on the device: the OS may hold `connect` / `subscribe` until the
-/// user has typed the passkey into its prompt.
+/// user has typed the passkey into its prompt. An attempt already under way when the window opens
+/// gets it from then on ([`Deadline`]).
 const PAIR_CONNECT_TIMEOUT: Duration = Duration::from_secs(90);
+/// Tries in a row that reached a known device but ended without a hello (the link was up when the
+/// connect timed out, or it dropped before its hello) before the device is held off for
+/// `AUTH_COOLDOWN`, as an auth refusal is: that is how a bond lost on both sides fails ([`Strikes`]).
+const STRIKES: u32 = 3;
 const LIVENESS_POLL: Duration = Duration::from_secs(2);
 
 /// What the BLE transport looks for: a GATT service, its characteristics and name prefixes.
@@ -113,6 +118,116 @@ fn connects(known: bool, pairing: bool, cooling: bool) -> bool {
 
 type Active = Arc<Mutex<HashSet<String>>>;
 
+/// When a connection attempt gives up: `CONNECT_TIMEOUT` after it started, or `PAIR_CONNECT_TIMEOUT`
+/// after a pair window for its device opened, also one that opened while the attempt was under way.
+/// A window that its CLI abandoned puts the short timeout back.
+#[derive(Debug, Clone, Copy)]
+struct Deadline {
+    started: Instant,
+    /// When the attempt went into pair mode.
+    paired: Option<Instant>,
+    /// `CONNECT_TIMEOUT` and `PAIR_CONNECT_TIMEOUT` (shorter in tests).
+    short: Duration,
+    long: Duration,
+}
+
+impl Deadline {
+    fn new(now: Instant, pairing: bool) -> Self {
+        Self::with(now, pairing, CONNECT_TIMEOUT, PAIR_CONNECT_TIMEOUT)
+    }
+
+    fn with(now: Instant, pairing: bool, short: Duration, long: Duration) -> Self {
+        Self {
+            started: now,
+            paired: pairing.then_some(now),
+            short,
+            long,
+        }
+    }
+
+    /// Looks again at the window: `pairing` (`seen::pairing`) or `abandoned` (`seen::abandoned`).
+    fn update(&mut self, pairing: bool, abandoned: bool, now: Instant) {
+        if pairing {
+            self.paired.get_or_insert(now);
+        } else if abandoned {
+            self.paired = None;
+        }
+    }
+
+    fn pairing(&self) -> bool {
+        self.paired.is_some()
+    }
+
+    fn until(&self) -> Instant {
+        match self.paired {
+            Some(t) => t + self.long,
+            None => self.started + self.short,
+        }
+    }
+}
+
+/// Runs a connection attempt until it ends, or `None` once its [`Deadline`] passes; also whether it
+/// ended in pair mode. `window` says whether a pair window for the device is open and whether its CLI
+/// abandoned one (`seen::pairing`, `seen::abandoned`). It is asked again whenever `relink` changes
+/// (`ble_pair` opened or closed a window) and when the deadline comes, so an auto-connect under way
+/// when `agentlink pair` starts is not cut, and disconnected, in the middle of the pairing.
+async fn run_attempt<T>(
+    attempt: impl Future<Output = T>,
+    mut wait: Deadline,
+    mut window: impl FnMut() -> (bool, bool),
+    mut relink: tokio::sync::watch::Receiver<u64>,
+) -> (Option<T>, bool) {
+    tokio::pin!(attempt);
+    loop {
+        let until = tokio::time::Instant::from_std(wait.until());
+        tokio::select! {
+            r = &mut attempt => return (Some(r), wait.pairing()),
+            () = tokio::time::sleep_until(until) => {}
+            Ok(()) = relink.changed() => {}
+        }
+        let (pairing, abandoned) = window();
+        let now = Instant::now();
+        wait.update(pairing, abandoned, now);
+        if now >= wait.until() {
+            return (None, wait.pairing());
+        }
+    }
+}
+
+/// Known devices whose last tries reached them but ended without a hello. A bond lost on both sides
+/// fails this way, not always with an auth error: the device asks for security the PC cannot give,
+/// and the link stalls or drops. After [`STRIKES`] in a row the device is held off for
+/// `AUTH_COOLDOWN` (each further miss holds it again), until a hello or an `agentlink pair` window.
+/// It stays on the known list: a device out of range mid-handshake, rebooting, or a stuck `BlueZ`
+/// look the same, and dropping it would make a still-bonded device wait for `agentlink pair`.
+#[derive(Debug, Default)]
+struct Strikes(HashMap<String, (u32, Option<Instant>)>);
+
+impl Strikes {
+    /// Counts a miss for `key`; true when it holds the device off (from [`STRIKES`] on).
+    fn add(&mut self, key: &str, now: Instant) -> bool {
+        let (n, until) = self.0.entry(key.to_owned()).or_default();
+        *n += 1;
+        if *n < STRIKES {
+            return false;
+        }
+        *until = Some(now + AUTH_COOLDOWN);
+        true
+    }
+
+    /// The device said something: its bond is fine.
+    fn clear(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+
+    fn holds(&self, key: &str, now: Instant) -> bool {
+        self.0
+            .get(key)
+            .and_then(|(_, until)| *until)
+            .is_some_and(|u| now < u)
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -134,6 +249,8 @@ pub struct BleTransport {
     pairing: Arc<Pairing>,
     /// The devices connected to on their own (known.rs); a served link adds its device.
     known: Arc<Mutex<Known>>,
+    /// Misses that look like a lost bond, shared with the links (they count a silent drop).
+    strikes: Arc<Mutex<Strikes>>,
 }
 
 impl std::fmt::Debug for BleTransport {
@@ -170,6 +287,7 @@ impl BleTransport {
             write_len,
             pairing,
             known: Arc::new(Mutex::new(known)),
+            strikes: Arc::default(),
         }
     }
 
@@ -225,10 +343,9 @@ impl BleTransport {
             if found.is_some() || lock(&self.active).contains(&key) {
                 continue;
             }
-            let cooling = self
-                .cooldown
-                .get(&key)
-                .is_some_and(|until| Instant::now() < *until);
+            let now = Instant::now();
+            let cooling = self.cooldown.get(&key).is_some_and(|until| now < *until)
+                || lock(&self.strikes).holds(&key, now);
             if connects(known, seen::pairing(&name, &addr), cooling) {
                 found = Some((p, name, addr));
             }
@@ -289,33 +406,30 @@ impl Transport for BleTransport {
                     };
                     let peer = label(&name, &addr);
                     self.log_attempt(&key, &peer);
-                    let pairing = seen::pairing(&name, &addr);
-                    let wait = if pairing {
-                        PAIR_CONNECT_TIMEOUT
-                    } else {
-                        CONNECT_TIMEOUT
-                    };
+                    let wait = Deadline::new(Instant::now(), seen::pairing(&name, &addr));
                     let setup = Setup {
                         cfg: self.cfg.clone(),
                         write_len: self.write_len,
                         pairing: Arc::clone(&self.pairing),
                         known: Arc::clone(&self.known),
+                        strikes: Arc::clone(&self.strikes),
                     };
                     let mut cooldown = CONNECT_COOLDOWN;
-                    match tokio::time::timeout(wait, open(p.clone(), name, addr, setup, guard))
-                        .await
-                    {
-                        Ok(Ok(link)) => {
+                    let attempt = open(p.clone(), name.clone(), addr.clone(), setup, guard);
+                    let window = || (seen::pairing(&name, &addr), seen::abandoned(&name, &addr));
+                    let (got, pairing) = run_attempt(attempt, wait, window, seen::relink()).await;
+                    match got {
+                        Some(Ok(link)) => {
                             self.attempts.remove(&key);
                             self.cooldown.remove(&key);
                             return Ok(Box::new(link));
                         }
-                        Ok(Err(e)) if is_auth_error(&format!("{e:#}")) && pairing => {
+                        Some(Err(e)) if is_auth_error(&format!("{e:#}")) && pairing => {
                             tracing::debug!("ble connect to {peer} failed: {e:#}");
                             self.pairing.flag(&peer, "ble", Why::Auth);
                             self.pairing.ended(&peer);
                         }
-                        Ok(Err(e)) if is_auth_error(&format!("{e:#}")) => {
+                        Some(Err(e)) if is_auth_error(&format!("{e:#}")) => {
                             // No reconnect loop: each try may show a passkey on the device.
                             tracing::info!(
                                 "ble: {peer} refused the link for missing pairing ({e:#}); not trying again for {}s or until `agentlink pair`",
@@ -324,17 +438,34 @@ impl Transport for BleTransport {
                             self.pairing.refused(&peer, "ble", AUTH_COOLDOWN);
                             cooldown = AUTH_COOLDOWN;
                         }
-                        Ok(Err(e)) if e.downcast_ref::<NotOurs>().is_some() => {
+                        Some(Err(e)) if e.downcast_ref::<NotOurs>().is_some() => {
                             tracing::info!(
                                 "ble: {peer} has no agentlink service ({e:#}); trying again in {}s",
                                 NOT_OURS_COOLDOWN.as_secs()
                             );
                             cooldown = NOT_OURS_COOLDOWN;
                         }
-                        Ok(Err(e)) => tracing::warn!("ble connect to {peer} failed: {e:#}"),
-                        Err(_) => {
+                        Some(Err(e)) => tracing::warn!("ble connect to {peer} failed: {e:#}"),
+                        None if pairing => {
+                            // Never disconnect here: the OS link is the one being paired. The next
+                            // try (a window skips the cooldown) finds it connected and goes on.
+                            tracing::info!(
+                                "ble connect to {peer} still pairing after {}s; trying again on the same link",
+                                PAIR_CONNECT_TIMEOUT.as_secs()
+                            );
+                        }
+                        None => {
                             tracing::warn!("ble connect to {peer} timed out");
+                            // Up but silent: the device answered and then stalled, as with a lost bond.
+                            // Out of range, the link never comes up.
+                            let up = tokio::time::timeout(LIVENESS_POLL, p.is_connected()).await;
                             let _ = p.disconnect().await;
+                            if matches!(up, Ok(Ok(true)))
+                                && lock(&self.strikes).add(&key, Instant::now())
+                            {
+                                hold_off(&self.pairing, &peer, Why::NoHello);
+                                cooldown = AUTH_COOLDOWN;
+                            }
                         }
                     }
                     // `guard` was moved into `open`, so the failed attempt already freed `active`.
@@ -386,6 +517,17 @@ struct Setup {
     write_len: Option<usize>,
     pairing: Arc<Pairing>,
     known: Arc<Mutex<Known>>,
+    strikes: Arc<Mutex<Strikes>>,
+}
+
+/// Holds off a known device whose tries keep reaching it without a hello ([`Strikes`]), as an auth
+/// refusal is, and shows it as not paired meanwhile.
+fn hold_off(pairing: &Pairing, peer: &str, why: Why) {
+    tracing::info!(
+        "ble: {peer} answered but said no hello {STRIKES} times in a row (its bond lost?); not trying again for {}s or until `agentlink pair`",
+        AUTH_COOLDOWN.as_secs()
+    );
+    pairing.held(peer, "ble", why, AUTH_COOLDOWN);
 }
 
 async fn open(
@@ -419,7 +561,10 @@ async fn open(
     let (rx_char, mut notifications) = match setup.await {
         Ok(v) => v,
         Err(e) => {
-            let _ = p.disconnect().await;
+            // Leave a link `agentlink pair` is pairing up: the next try goes on with it.
+            if !seen::pairing(&name, &addr) {
+                let _ = p.disconnect().await;
+            }
             return Err(e);
         }
     };
@@ -481,6 +626,7 @@ async fn open(
         last_chunk: chunk,
         pairing: s.pairing,
         known: s.known,
+        strikes: s.strikes,
         relink: seen::relink(),
         heard: false,
         guard,
@@ -499,6 +645,7 @@ struct BleLink {
     last_chunk: usize,
     pairing: Arc<Pairing>,
     known: Arc<Mutex<Known>>,
+    strikes: Arc<Mutex<Strikes>>,
     /// `agentlink pair` asked for a fresh link (seen.rs); followed only until the first frame.
     relink: tokio::sync::watch::Receiver<u64>,
     heard: bool,
@@ -509,6 +656,13 @@ impl Drop for BleLink {
     fn drop(&mut self) {
         // A flag raised on this link (a write refused for missing pairing) starts to age now.
         self.pairing.ended(&self.peer());
+        // Silent to the end, outside a pair window: one more miss that looks like a lost bond.
+        if !self.heard
+            && !seen::pairing(&self.name, &self.addr)
+            && lock(&self.strikes).add(&self.guard.key, Instant::now())
+        {
+            hold_off(&self.pairing, &self.peer(), Why::Dropped);
+        }
         let p = self.p.clone();
         tokio::spawn(async move {
             let _ = p.disconnect().await;
@@ -525,6 +679,7 @@ impl Link for BleLink {
     /// The device said hello over this encrypted link and was admitted: connect to it on its own
     /// from now on.
     fn served(&mut self, uid: &str) {
+        lock(&self.strikes).clear(&self.guard.key);
         let peer = Peer {
             uid: uid.to_ascii_lowercase(),
             addr: self.addr.to_ascii_uppercase(),
@@ -728,6 +883,112 @@ mod tests {
             "a pair window skips the cooldown"
         );
         assert!(connects(true, true, true));
+    }
+
+    #[test]
+    fn a_pair_window_gives_an_attempt_under_way_the_pairing_timeout() {
+        let t = Instant::now();
+        let s = |n| Duration::from_secs(n);
+        let mut w = Deadline::new(t, false);
+        assert_eq!(w.until(), t + CONNECT_TIMEOUT);
+        // `agentlink pair` opens a window 14 s into an auto-connect
+        w.update(true, false, t + s(14));
+        assert!(w.pairing());
+        assert_eq!(w.until(), t + s(14) + PAIR_CONNECT_TIMEOUT);
+        // later looks at the same window keep its start
+        w.update(true, false, t + s(30));
+        assert_eq!(w.until(), t + s(14) + PAIR_CONNECT_TIMEOUT);
+        // a window that ran out but was not abandoned keeps pair mode
+        w.update(false, false, t + s(40));
+        assert!(w.pairing());
+        // the CLI went away: the short timeout is back, and has passed
+        w.update(false, true, t + s(50));
+        assert!(!w.pairing());
+        assert_eq!(w.until(), t + CONNECT_TIMEOUT);
+        let p = Deadline::new(t, true);
+        assert_eq!(p.until(), t + PAIR_CONNECT_TIMEOUT);
+    }
+
+    /// The race found on hardware: an auto-connect started before `agentlink pair`, and its short
+    /// timeout cut (and disconnected) the pairing the window had started.
+    #[tokio::test]
+    async fn an_attempt_is_not_cut_by_a_window_that_opens_under_it() {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        let ms = Duration::from_millis;
+        // 0: no window, 1: open, 2: abandoned
+        let state = Arc::new(AtomicU8::new(0));
+        let window = {
+            let state = Arc::clone(&state);
+            move || {
+                let v = state.load(Ordering::SeqCst);
+                (v == 1, v == 2)
+            }
+        };
+        let slow = |d| async move {
+            tokio::time::sleep(d).await;
+            "linked"
+        };
+        let (tx, rx) = tokio::sync::watch::channel(0u64);
+        let tx = Arc::new(tx);
+        let open_at = |d, v| {
+            let (state, tx) = (Arc::clone(&state), Arc::clone(&tx));
+            tokio::spawn(async move {
+                tokio::time::sleep(d).await;
+                state.store(v, Ordering::SeqCst);
+                tx.send_modify(|n| *n += 1);
+            })
+        };
+
+        // no window: the short timeout ends it
+        let w = Deadline::with(Instant::now(), false, ms(150), ms(3000));
+        let got = run_attempt(slow(ms(600)), w, window.clone(), rx.clone()).await;
+        assert_eq!(got, (None, false));
+
+        // a window opens 50 ms in: the attempt runs on to its end, in pair mode
+        let opened = open_at(ms(50), 1);
+        let w = Deadline::with(Instant::now(), false, ms(150), ms(3000));
+        let got = run_attempt(slow(ms(600)), w, window.clone(), rx.clone()).await;
+        assert_eq!(got, (Some("linked"), true));
+        opened.await.unwrap();
+
+        // the window opened before the attempt watched `relink`: seen when the short timeout comes
+        state.store(1, Ordering::SeqCst);
+        let w = Deadline::with(Instant::now(), false, ms(150), ms(3000));
+        let got = run_attempt(slow(ms(400)), w, window.clone(), rx.clone()).await;
+        assert_eq!(got, (Some("linked"), true));
+
+        // abandoned by its CLI: the short timeout is back
+        state.store(0, Ordering::SeqCst);
+        let opened = open_at(ms(30), 1);
+        let gone = open_at(ms(300), 2);
+        let started = Instant::now();
+        let w = Deadline::with(started, false, ms(150), ms(3000));
+        let got = run_attempt(slow(ms(2000)), w, window, rx).await;
+        assert_eq!(got, (None, false));
+        assert!(started.elapsed() < ms(1500), "{:?}", started.elapsed());
+        opened.await.unwrap();
+        gone.await.unwrap();
+    }
+
+    #[test]
+    fn misses_like_a_lost_bond_hold_a_device_off() {
+        let t = Instant::now();
+        let mut s = Strikes::default();
+        assert!(!s.add("watch", t));
+        assert!(!s.add("watch", t));
+        assert!(!s.holds("watch", t));
+        assert!(s.add("watch", t), "the third miss in a row holds it off");
+        assert!(s.holds("watch", t + (AUTH_COOLDOWN / 2)));
+        assert!(!s.holds("reader", t));
+        // one try after the hold; a further miss holds it again at once
+        let later = t + AUTH_COOLDOWN;
+        assert!(!s.holds("watch", later));
+        assert!(s.add("watch", later));
+        assert!(s.holds("watch", later));
+        // a hello clears the count
+        s.clear("watch");
+        assert!(!s.holds("watch", later));
+        assert!(!s.add("watch", later));
     }
 
     #[test]

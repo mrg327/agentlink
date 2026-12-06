@@ -85,7 +85,11 @@ The data bytes, joined, are the vector's `cbor_hex`; 19 per fragment, 3 in the l
 - **Reconnect:** the daemon keeps one link per known device and connects again 5 s after a link drops
   or a connection fails. A known device that refuses the link for missing pairing (its bond was removed
   on the device) is tried again only after 10 minutes, or once `agentlink pair` opens a window for it,
-  and `agentlink status` shows it as not paired meanwhile. The device advertises again (connectable) as
+  and `agentlink status` shows it as not paired meanwhile. So is one whose tries reach it 3 times in a
+  row without a `hello` (the link up when the connect times out, or dropped before its `hello`): a bond
+  lost on both sides fails that way. It stays known; `agentlink devices forget UID` drops it. A connect
+  already under way when an `agentlink pair` window opens for its device gets the 90 s pairing timeout,
+  and the daemon never disconnects a link while that window is open. The device advertises again (connectable) as
   soon as a link ends.
 
 ## Link behaviour
