@@ -233,13 +233,16 @@ pub fn run(json: bool, opts: &Opts) -> Result<()> {
     let w = os_pair(&mut ui, opts, &seen)?;
     if daemon.is_err() {
         ui.say(
-            "Bonded. Start agentlinkd, then run agentlink pair again (keep the bond when asked) to trust and link the device.",
+            "Bonded. Start agentlinkd, then run agentlink pair again (Enter keeps the bond) to trust and link the device.",
         );
         finish(json, &w, None);
         return Ok(());
     }
-    // best effort: an older daemon ignores it, and pairing works without it, only slower
-    let _ = crate::status::ctl(&json!({"ctl": "ble_pair", "name": w.name, "addr": w.addr}));
+    // The window lasts while this connection is open, so it ends when this command does, also on
+    // Ctrl-C or a kill (agentlink-core ble/seen.rs). Best effort: an older daemon ignores it (and
+    // keeps the window for its 3 minutes), and pairing works without it, only slower.
+    let _window =
+        crate::status::hold(&json!({"ctl": "ble_pair", "name": w.name, "addr": w.addr})).ok();
     let wait = if cfg!(target_os = "linux") {
         WELCOME_WAIT
     } else {

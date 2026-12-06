@@ -3,8 +3,26 @@
 use anyhow::Result;
 
 /// One control request (`{"ctl": ...}`) over the hook socket, and the daemon's one-line reply.
-#[cfg(unix)]
 pub(crate) fn ctl(req: &serde_json::Value) -> Result<serde_json::Value> {
+    hold(req).map(|(reply, _conn)| reply)
+}
+
+/// The connection a [`hold`] keeps open; the daemon sees it close when it is dropped or the
+/// process ends, however it ends.
+#[derive(Debug)]
+pub(crate) struct Held(
+    #[cfg(unix)]
+    #[expect(dead_code, reason = "never read: held so the connection stays open")]
+    std::os::unix::net::UnixStream,
+    #[cfg(windows)]
+    #[expect(dead_code, reason = "never read: held so the pipe stays open")]
+    std::fs::File,
+);
+
+/// [`ctl`], keeping the connection open: what the request opened in the daemon (a `ble_pair`
+/// window) lasts until the returned [`Held`] is dropped or this process exits or is killed.
+#[cfg(unix)]
+pub(crate) fn hold(req: &serde_json::Value) -> Result<(serde_json::Value, Held)> {
     use anyhow::Context;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
@@ -20,16 +38,16 @@ pub(crate) fn ctl(req: &serde_json::Value) -> Result<serde_json::Value> {
     s.set_read_timeout(Some(Duration::from_secs(3)))?;
     s.write_all(format!("{req}\n").as_bytes())?;
     let mut line = String::new();
-    BufReader::new(s)
+    BufReader::new(&s)
         .read_line(&mut line)
         .context("no reply from daemon")?;
-    Ok(serde_json::from_str(&line)?)
+    Ok((serde_json::from_str(&line)?, Held(s)))
 }
 
 /// Windows: the same request over the daemon's named pipe (agentlinkd ipc.rs). The reply is read
 /// on a helper thread, so a silent daemon cannot hold the CLI.
 #[cfg(windows)]
-pub(crate) fn ctl(req: &serde_json::Value) -> Result<serde_json::Value> {
+pub(crate) fn hold(req: &serde_json::Value) -> Result<(serde_json::Value, Held)> {
     use anyhow::Context;
     use std::io::{BufRead, BufReader, Write};
     use std::time::Duration;
@@ -55,6 +73,7 @@ pub(crate) fn ctl(req: &serde_json::Value) -> Result<serde_json::Value> {
         }
     };
     pipe.write_all(format!("{req}\n").as_bytes())?;
+    let kept = pipe.try_clone()?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut line = String::new();
@@ -64,7 +83,7 @@ pub(crate) fn ctl(req: &serde_json::Value) -> Result<serde_json::Value> {
     let line = rx
         .recv_timeout(Duration::from_secs(3))
         .context("no reply from daemon")??;
-    Ok(serde_json::from_str(&line)?)
+    Ok((serde_json::from_str(&line)?, Held(kept)))
 }
 
 /// The daemon's pipe; must match `paths::hook_pipe_name` in agentlinkd and `pipe_name` in
@@ -87,7 +106,7 @@ fn pipe_name(socket: &std::path::Path) -> String {
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(crate) fn ctl(_req: &serde_json::Value) -> Result<serde_json::Value> {
+pub(crate) fn hold(_req: &serde_json::Value) -> Result<(serde_json::Value, Held)> {
     anyhow::bail!("control requests are not implemented on this platform yet")
 }
 

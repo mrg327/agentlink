@@ -132,6 +132,7 @@ where
     let src = if via == Via::Local { "hook" } else { "remote" };
     let prompts = prompt::Env::system(registry.clone(), broker.clone(), trace.clone());
     let mut attach_guard = None;
+    let mut pair_guard = None;
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             // a malformed shell line may still hold the command line, a Stop line the agent's message
@@ -165,10 +166,16 @@ where
             }
             // core's BLE transport: the devices it sees, and the pairing window (ble/seen.rs)
             Some("ble_seen") => Some(crate::ble::seen::json()),
-            Some("ble_pair") => Some(crate::ble::seen::want(crate::ble::seen::Want {
-                name: v["name"].as_str().map(str::to_owned),
-                addr: v["addr"].as_str().map(str::to_owned),
-            })),
+            Some("ble_pair") => {
+                let (reply, guard) = crate::ble::seen::want(crate::ble::seen::Want {
+                    name: v["name"].as_str().map(str::to_owned),
+                    addr: v["addr"].as_str().map(str::to_owned),
+                });
+                // the window lasts while this connection stays open: a CLI that exits, is
+                // stopped or is killed closes it
+                pair_guard = Some(guard);
+                Some(reply)
+            }
             // a device module's request (`ota`, `bench`, …)
             Some(name) => match env.modules.ctl(name, &v) {
                 Some(Ctl::Reply(reply)) => Some(reply),
@@ -331,6 +338,7 @@ where
         let _ = w.write_all(reply.as_bytes()).await;
     }
     drop(attach_guard);
+    drop(pair_guard); // ends the pairing window this connection opened
 }
 
 /// `{"ctl":"graph","sid":N}` (`agentlink graph`): the session's agent graph as the `graph` message's body.
@@ -1719,5 +1727,47 @@ mod tests {
         let last = drain(&mut rx).pop().unwrap();
         assert_eq!((last.fc, last.la, last.lr), (Some(2), None, None));
         assert_eq!(reg.snapshot()[0].la, None);
+    }
+
+    /// A `ble_pair` window lasts while the connection that opened it stays open: a CLI stopped with
+    /// Ctrl-C or killed closes it.
+    #[tokio::test]
+    async fn the_pair_window_closes_with_its_connection() {
+        use crate::ble::seen;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let rig = rig();
+        let env = Arc::new(ConnEnv {
+            jobs: Arc::new(crate::jobs::Jobs::new(
+                Arc::clone(&rig.registry),
+                crate::jobs::Config::default(),
+            )),
+            registry: Arc::clone(&rig.registry),
+            broker: Arc::clone(&rig.broker),
+            trace: rig.trace.clone(),
+            status: Arc::new(|| json!({})),
+            token_file: "/nonexistent/agentlink-test/remote.token".into(),
+            home: "/nonexistent/agentlink-test".into(),
+            modules: crate::ctx::Modules::default(),
+        });
+        let (name, addr) = ("AgentLink-7E57", "AA:BB:CC:DD:7E:57");
+        let (cli, daemon) = tokio::io::duplex(4096);
+        let conn = tokio::spawn(handle_conn(daemon, env, Peer::Local));
+        let (r, mut w) = tokio::io::split(cli);
+        let req = json!({"ctl": "ble_pair", "name": name, "addr": addr});
+        w.write_all(format!("{req}\n").as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        tokio::io::BufReader::new(r)
+            .read_line(&mut reply)
+            .await
+            .unwrap();
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(reply["held"], true);
+        assert!(seen::pairing(name, addr));
+        assert!(!seen::abandoned(name, addr));
+        // the CLI goes away: its end of the connection closes
+        drop(w);
+        conn.await.unwrap();
+        assert!(!seen::pairing(name, addr));
+        assert!(seen::abandoned(name, addr));
     }
 }

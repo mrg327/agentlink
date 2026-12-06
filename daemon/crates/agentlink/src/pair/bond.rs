@@ -5,7 +5,7 @@
 use super::{Found, Term};
 use anyhow::{bail, Result};
 use std::fmt;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::time::Duration;
 
 /// Tries at the digits before giving up (the device shows new ones each time).
@@ -64,11 +64,43 @@ pub(crate) trait Keypad: Send {
     fn passkey(&mut self, device: &str) -> Option<u32>;
 }
 
+/// The answer a yes/no question takes when the user just presses Enter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Choice {
+    Yes,
+    No,
+}
+
+impl Choice {
+    /// `[Y/n]` or `[y/N]`.
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Yes => "[Y/n]",
+            Self::No => "[y/N]",
+        }
+    }
+
+    /// The answer `line` gives: `y…` or `n…`, else this default.
+    pub(crate) fn read(self, line: &str) -> bool {
+        match line.trim().to_ascii_lowercase().chars().next() {
+            Some('y') => true,
+            Some('n') => false,
+            _ => self == Self::Yes,
+        }
+    }
+}
+
+/// Said when a new bond needs the passkey typed but nobody can type it.
+pub(crate) const NEEDS_TERMINAL: &str =
+    "agentlink pair needs a terminal to type the device's 6-digit passkey: run it in one";
+
 /// What the bond tells and asks the user.
 pub(crate) trait Ui {
     fn say(&mut self, line: &str);
-    /// A yes/no question, yes by default.
-    fn ask(&mut self, question: &str) -> bool;
+    /// A yes/no question; `default` is the answer to a bare Enter, and to no terminal at all.
+    fn ask(&mut self, question: &str, default: Choice) -> bool;
+    /// Whether someone can answer: stdin is a terminal.
+    fn interactive(&self) -> bool;
     fn keypad(&self) -> Box<dyn Keypad>;
 }
 
@@ -77,14 +109,21 @@ impl Ui for Term {
         Term::say(self, line);
     }
 
-    fn ask(&mut self, question: &str) -> bool {
-        eprint!("{question} [Y/n] ");
+    fn ask(&mut self, question: &str, default: Choice) -> bool {
+        if !self.interactive() {
+            return default == Choice::Yes;
+        }
+        eprint!("{question} {} ", default.hint());
         let _ = std::io::stderr().flush(); // best effort: the prompt shows on the next write anyway
         let mut line = String::new();
         match std::io::stdin().lock().read_line(&mut line) {
             Ok(0) | Err(_) => false,
-            Ok(_) => !line.trim().to_ascii_lowercase().starts_with('n'),
+            Ok(_) => default.read(&line),
         }
+    }
+
+    fn interactive(&self) -> bool {
+        std::io::stdin().is_terminal()
     }
 
     fn keypad(&self) -> Box<dyn Keypad> {
@@ -185,13 +224,14 @@ pub(crate) enum Bonded {
     Kept,
 }
 
-/// Makes the bond with `w`: Bluetooth on, an old bond removed if the user wants, the passkey asked
-/// for (again after a wrong one), then trusted at the OS level.
+/// Makes the bond with `w`: Bluetooth on, an old bond kept unless the user asks to remove it, the
+/// passkey asked for (again after a wrong one), then trusted at the OS level. A new bond needs a
+/// terminal to type the passkey in, so without one it stops before pairing starts.
 pub(crate) fn bond(stack: &mut dyn Stack, ui: &mut dyn Ui, w: &Found) -> Result<Bonded> {
     match stack.ready() {
         Ok(()) => {}
         Err(StackError::Off) => {
-            if !ui.ask("Bluetooth is off. Turn it on?") {
+            if !ui.ask("Bluetooth is off. Turn it on?", Choice::Yes) {
                 bail!("Bluetooth is off");
             }
             stack.power_on()?;
@@ -199,14 +239,25 @@ pub(crate) fn bond(stack: &mut dyn Stack, ui: &mut dyn Ui, w: &Found) -> Result<
         Err(e) => return Err(e.into()),
     }
     if stack.paired(&w.addr)? {
-        if !ui.ask(&format!(
-            "{w} is already paired with this computer. Remove that bond and pair again?"
-        )) {
+        if !ui.ask(
+            &format!(
+                "{w} is already paired with this computer, so it links with no passkey. \
+                 Remove that bond and pair again?"
+            ),
+            Choice::No,
+        ) {
             stack.trust(&w.addr)?;
+            ui.say("Keeping the bond.");
             return Ok(Bonded::Kept);
+        }
+        if !ui.interactive() {
+            bail!(NEEDS_TERMINAL);
         }
         stack.remove(&w.addr)?;
         ui.say("Old bond removed.");
+    }
+    if !ui.interactive() {
+        bail!(NEEDS_TERMINAL);
     }
     for attempt in 1..=ATTEMPTS {
         ui.say(&format!("Pairing with {w}…"));
@@ -394,15 +445,19 @@ mod tests {
     struct Script {
         answers: VecDeque<bool>,
         said: Vec<String>,
+        terminal: bool,
     }
 
     impl Ui for Script {
         fn say(&mut self, line: &str) {
             self.said.push(line.into());
         }
-        fn ask(&mut self, question: &str) -> bool {
+        fn ask(&mut self, question: &str, default: Choice) -> bool {
             self.said.push(format!("? {question}"));
-            self.answers.pop_front().unwrap_or(false)
+            self.answers.pop_front().unwrap_or(default == Choice::Yes)
+        }
+        fn interactive(&self) -> bool {
+            self.terminal
         }
         fn keypad(&self) -> Box<dyn Keypad> {
             Box::new(Typed(VecDeque::new()))
@@ -413,6 +468,15 @@ mod tests {
         Script {
             answers: answers.iter().copied().collect(),
             said: Vec::new(),
+            terminal: true,
+        }
+    }
+
+    /// No terminal: every question takes its default.
+    fn no_terminal() -> Script {
+        Script {
+            terminal: false,
+            ..script(&[])
         }
     }
 
@@ -484,6 +548,40 @@ mod tests {
         let r = bond(&mut s, &mut script(&[false]), &w("AgentLink-3F2A", ADDR)).unwrap();
         assert_eq!(r, Bonded::Kept);
         assert_eq!(s.log, [format!("trust {ADDR}")]);
+    }
+
+    #[test]
+    fn a_bare_enter_keeps_the_bond() {
+        // Script answers a question with no queued answer by its default
+        let mut s = FakeStack {
+            paired: true,
+            ..FakeStack::default()
+        };
+        let mut ui = script(&[]);
+        let r = bond(&mut s, &mut ui, &w("AgentLink-3F2A", ADDR)).unwrap();
+        assert_eq!(r, Bonded::Kept);
+        assert_eq!(s.log, [format!("trust {ADDR}")]);
+        assert!(ui.said.iter().any(|l| l.contains("no passkey")));
+        assert!(!Choice::No.read("\n"));
+        assert!(!Choice::No.read("maybe"));
+        assert!(Choice::No.read(" Yes\n"));
+        assert!(Choice::Yes.read("\n"));
+        assert!(!Choice::Yes.read("no"));
+        assert_eq!(Choice::No.hint(), "[y/N]");
+    }
+
+    #[test]
+    fn without_a_terminal_a_bond_is_kept_but_never_made() {
+        let mut s = FakeStack {
+            paired: true,
+            ..FakeStack::default()
+        };
+        let r = bond(&mut s, &mut no_terminal(), &w("AgentLink-3F2A", ADDR)).unwrap();
+        assert_eq!(r, Bonded::Kept);
+        let mut s = FakeStack::default();
+        let e = bond(&mut s, &mut no_terminal(), &w("AgentLink-3F2A", ADDR)).unwrap_err();
+        assert_eq!(e.to_string(), NEEDS_TERMINAL);
+        assert!(s.log.is_empty(), "{:?}", s.log);
     }
 
     #[test]

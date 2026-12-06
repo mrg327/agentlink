@@ -587,6 +587,11 @@ impl Link for BleLink {
                         tracing::info!("ble relinking {} for pairing", self.name);
                         return Ok(None);
                     }
+                    // `agentlink pair` went away: nobody will type the passkey it shows
+                    if seen::abandoned(&self.name, &self.addr) {
+                        tracing::info!("ble dropping {}: pairing ended", self.name);
+                        return Ok(None);
+                    }
                 }
             }
         }
