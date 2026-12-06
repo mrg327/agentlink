@@ -1,7 +1,7 @@
 ---
 id: 20261206-13a4
 title: agentlink pair: close the pair window when the CLI exits; keep a bond by default
-status: claimed
+status: fixed
 severity: med
 area: daemon
 platforms: any
@@ -9,7 +9,7 @@ owner: claude-cloud@cloud
 created: 2026-12-06T05:00:31Z
 reporter: claude-cloud@cloud
 reported_on: linux-x86_64
-verified_on:
+verified_on: linux-x86_64
 gh:
 ---
 
@@ -41,3 +41,11 @@ Found on hardware.
 
 - 2026-12-06T05:00:31Z · claude-cloud@cloud · linux-x86_64 · f78b6f6: filed
 - 2026-12-06T05:00:34Z · claude-cloud@cloud · linux-x86_64 · f78b6f6: claimed
+- 2026-12-06T05:06:30Z · claude-cloud@cloud · linux-x86_64 · ddc0c68: Chose the connection-held window over a ble_pair_end ctl or a lease: the kernel closes the socket however the CLI ends (Ctrl-C, SIGKILL, crash), so no handler or renew loop is needed. Window = while the conn is open AND <=180 s; a newer ble_pair is not ended by an older conn closing (window ids). On close a not-yet-hello link to that device ends (seen::abandoned, central.rs recv). Older daemon: keeps its 180 s. No-TTY: checked where a new bond needs the passkey (bond.rs), so a bonded device still links without a terminal; there was no non-interactive passkey input (stdin only), none removed beyond piped stdin. Not tried on hardware.
+- 2026-12-06T05:06:30Z · claude-cloud@cloud · linux-x86_64 · ddc0c68: fixed: commits 76986d0 (daemon) ddc0c68 (docs); scripts/check --changed: format structure docs lint protocol daemon PASS, commits FAIL only on known 12f4a36; new tests seen.rs (3), hook_source the_pair_window_closes_with_its_connection, bond.rs (2). Linux only, not on hardware.
+    - agent: claude-cloud
+    - host: cloud
+    - platform: linux-x86_64
+    - os: Ubuntu 24.04.5 LTS (kernel 6.18.44-fc-v1252)
+    - git: ddc0c68 claude/current-overview-status-3her9f
+    - toolchains: cc 13.3.0-6ubuntu2~24.04.1, cmake 3.28.3, ninja 1.11.1, node 22.23.5, python 3.13.18, rustc 1.95.0, cargo 1.95.0, sdl2 2.30.0
