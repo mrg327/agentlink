@@ -181,7 +181,10 @@ and a link that has not said hello yet is dropped and remade, so the device send
 The window ends when `agentlink pair` does, also when it is stopped with Ctrl-C or killed (the daemon sees the
 connection close), and a link to that device that has still not said hello is then dropped, so the device is
 not left showing a passkey nobody types (issue 20261206-13a4). The device is then not auto-connected for 10 s,
-so `agentlink pair` run again at once finds it free. Linux needs a terminal to type the digits in:
+so `agentlink pair` run again at once finds it free. BlueZ may still be closing that try, and fail the new
+`Pair()` at once as cancelled or busy: when it does so within 2 s and before the passkey prompt, the CLI says
+`BlueZ was still closing the last try; trying again`, waits for the device's link to drop (2 s at least, 5 s at
+most) and calls `Pair()` once more (issue 20261206-82ab); a cancel after the prompt is never retried. Linux needs a terminal to type the digits in:
 with stdin not one, a new bond stops before pairing with `agentlink pair needs a terminal to type the
 device's 6-digit passkey: run it in one`, while a device already bonded is still linked.
 Last it polls `agentlink status` until the device is welcomed, adding its uid to `trusted-devices.txt` (with

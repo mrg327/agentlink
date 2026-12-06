@@ -6,10 +6,19 @@ use super::{Found, Term};
 use anyhow::{bail, Result};
 use std::fmt;
 use std::io::{BufRead, IsTerminal, Write};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Tries at the digits before giving up (the device shows new ones each time).
 pub(crate) const ATTEMPTS: u32 = 3;
+/// A `Pair()` that fails this fast, before asking for the passkey, met the last try's teardown.
+pub(crate) const STALE: Duration = Duration::from_secs(2);
+/// The least and most time a stale try is given to close before `Pair()` is called again.
+pub(crate) const SETTLE_MIN: Duration = Duration::from_secs(2);
+pub(crate) const SETTLE_MAX: Duration = Duration::from_secs(5);
+/// Said before the one retry after a stale try.
+pub(crate) const RETRYING: &str = "BlueZ was still closing the last try; trying again";
 
 /// Why the typed passkey was not taken.
 #[derive(Debug, PartialEq, Eq)]
@@ -158,6 +167,8 @@ impl Keypad for TermKeypad {
 pub(crate) enum PairError {
     WrongPasskey,
     Cancelled,
+    /// Another pairing of the device was under way and ended without a bond.
+    Busy,
     Timeout,
     Failed(String),
 }
@@ -167,6 +178,7 @@ impl fmt::Display for PairError {
         match self {
             Self::WrongPasskey => f.write_str("the digits did not match the device's"),
             Self::Cancelled => f.write_str("pairing was cancelled"),
+            Self::Busy => f.write_str("Bluetooth was busy with another pairing of the device"),
             Self::Timeout => f.write_str(
                 "the device did not answer in time (is it awake and near? it shows the digits only while pairing)",
             ),
@@ -215,6 +227,35 @@ pub(crate) trait Stack {
     fn pair(&mut self, addr: &str, keypad: Box<dyn Keypad>) -> Result<(), PairError>;
     /// Lets the device reconnect on its own.
     fn trust(&mut self, addr: &str) -> Result<()>;
+    /// Waits for a stale try with the device to close (see [`settled`]).
+    fn settle(&mut self, addr: &str);
+}
+
+/// Whether a `Pair()` that failed with `e` after `took` met the teardown of an earlier try (a
+/// Ctrl-C'd `agentlink pair` a moment ago) rather than a real answer, so is worth one more call.
+/// Never once the passkey was `asked` for: a cancel then is the user's own, or the device's.
+pub(crate) fn stale(e: &PairError, took: Duration, asked: bool) -> bool {
+    matches!(e, PairError::Cancelled | PairError::Busy) && took < STALE && !asked
+}
+
+/// Whether a stale try has had time to close, `waited` into the wait: the device's link is down
+/// (or unknown) and [`SETTLE_MIN`] has passed, or [`SETTLE_MAX`] has. `BlueZ` may still be busy
+/// for a moment after the link drops, so even a link already down gets the least wait.
+pub(crate) fn settled(waited: Duration, connected: Option<bool>) -> bool {
+    waited >= SETTLE_MAX || (waited >= SETTLE_MIN && connected != Some(true))
+}
+
+/// A keypad that notes whether it was asked, so a cancel after the prompt is never retried.
+struct Watched {
+    inner: Box<dyn Keypad>,
+    asked: Arc<AtomicBool>,
+}
+
+impl Keypad for Watched {
+    fn passkey(&mut self, device: &str) -> Option<u32> {
+        self.asked.store(true, Ordering::Relaxed);
+        self.inner.passkey(device)
+    }
 }
 
 /// How the bond came about.
@@ -259,18 +300,34 @@ pub(crate) fn bond(stack: &mut dyn Stack, ui: &mut dyn Ui, w: &Found) -> Result<
     if !ui.interactive() {
         bail!(NEEDS_TERMINAL);
     }
-    for attempt in 1..=ATTEMPTS {
+    let mut retried = false;
+    let mut attempt = 1;
+    while attempt <= ATTEMPTS {
         ui.say(&format!("Pairing with {w}…"));
-        match stack.pair(&w.addr, ui.keypad()) {
+        let asked = Arc::new(AtomicBool::new(false));
+        let keypad = Box::new(Watched {
+            inner: ui.keypad(),
+            asked: Arc::clone(&asked),
+        });
+        let start = Instant::now();
+        let r = stack.pair(&w.addr, keypad);
+        match r {
             Ok(()) => {
                 stack.trust(&w.addr)?;
                 return Ok(Bonded::New);
+            }
+            Err(e) if !retried && stale(&e, start.elapsed(), asked.load(Ordering::Relaxed)) => {
+                retried = true;
+                ui.say(RETRYING);
+                stack.settle(&w.addr);
+                continue;
             }
             Err(PairError::WrongPasskey) if attempt < ATTEMPTS => {
                 ui.say("Those digits did not match. The device shows new ones: try again.");
             }
             Err(e) => bail!("{e}"),
         }
+        attempt += 1;
     }
     bail!("{}", PairError::WrongPasskey)
 }
@@ -405,6 +462,8 @@ mod tests {
         ready: Vec<Result<(), StackError>>,
         paired: bool,
         results: VecDeque<Result<(), PairError>>,
+        /// Ask the keypad before answering each `pair`.
+        prompts: bool,
         log: Vec<String>,
     }
 
@@ -431,13 +490,19 @@ mod tests {
             self.paired = false;
             Ok(())
         }
-        fn pair(&mut self, addr: &str, _keypad: Box<dyn Keypad>) -> Result<(), PairError> {
+        fn pair(&mut self, addr: &str, mut keypad: Box<dyn Keypad>) -> Result<(), PairError> {
             self.log.push(format!("pair {addr}"));
+            if self.prompts {
+                let _ = keypad.passkey(addr); // the queued answer is what counts here
+            }
             self.results.pop_front().unwrap_or(Ok(()))
         }
         fn trust(&mut self, addr: &str) -> Result<()> {
             self.log.push(format!("trust {addr}"));
             Ok(())
+        }
+        fn settle(&mut self, addr: &str) {
+            self.log.push(format!("settle {addr}"));
         }
     }
 
@@ -604,5 +669,86 @@ mod tests {
         };
         let e = bond(&mut s, &mut script(&[]), &w("AgentLink-3F2A", ADDR)).unwrap_err();
         assert!(e.to_string().contains("no Bluetooth adapter"), "{e}");
+    }
+
+    #[test]
+    fn a_stale_cancel_is_retried_once_after_settling() {
+        for first in [PairError::Cancelled, PairError::Busy] {
+            let mut s = FakeStack {
+                results: VecDeque::from([Err(first), Ok(())]),
+                ..FakeStack::default()
+            };
+            let mut ui = script(&[]);
+            let r = bond(&mut s, &mut ui, &w("AgentLink-3F2A", ADDR)).unwrap();
+            assert_eq!(r, Bonded::New);
+            assert_eq!(
+                s.log,
+                [
+                    format!("pair {ADDR}"),
+                    format!("settle {ADDR}"),
+                    format!("pair {ADDR}"),
+                    format!("trust {ADDR}")
+                ]
+            );
+            assert_eq!(ui.said.iter().filter(|l| *l == RETRYING).count(), 1);
+        }
+        // only once
+        let mut s = FakeStack {
+            results: VecDeque::from([Err(PairError::Cancelled), Err(PairError::Cancelled)]),
+            ..FakeStack::default()
+        };
+        let e = bond(&mut s, &mut script(&[]), &w("AgentLink-3F2A", ADDR)).unwrap_err();
+        assert!(e.to_string().contains("cancelled"), "{e}");
+        assert_eq!(s.log.iter().filter(|l| l.starts_with("pair")).count(), 2);
+        // a retry does not use up a try at the digits
+        let mut s = FakeStack {
+            results: VecDeque::from([
+                Err(PairError::Cancelled),
+                Err(PairError::WrongPasskey),
+                Err(PairError::WrongPasskey),
+                Ok(()),
+            ]),
+            ..FakeStack::default()
+        };
+        bond(&mut s, &mut script(&[]), &w("AgentLink-3F2A", ADDR)).unwrap();
+    }
+
+    #[test]
+    fn a_cancel_after_the_prompt_is_never_retried() {
+        let mut s = FakeStack {
+            results: VecDeque::from([Err(PairError::Cancelled), Ok(())]),
+            prompts: true,
+            ..FakeStack::default()
+        };
+        let mut ui = script(&[]);
+        let e = bond(&mut s, &mut ui, &w("AgentLink-3F2A", ADDR)).unwrap_err();
+        assert!(e.to_string().contains("cancelled"), "{e}");
+        assert_eq!(s.log, [format!("pair {ADDR}")]);
+        assert!(!ui.said.iter().any(|l| l == RETRYING));
+    }
+
+    #[test]
+    fn only_a_quick_cancel_or_busy_before_the_prompt_is_stale() {
+        let quick = Duration::from_millis(40);
+        assert!(stale(&PairError::Cancelled, quick, false));
+        assert!(stale(&PairError::Busy, quick, false));
+        assert!(!stale(&PairError::Cancelled, quick, true));
+        assert!(!stale(&PairError::Cancelled, STALE, false));
+        assert!(!stale(&PairError::Timeout, quick, false));
+        assert!(!stale(&PairError::WrongPasskey, quick, false));
+        assert!(!stale(&PairError::Failed("x".into()), quick, false));
+    }
+
+    #[test]
+    fn settling_waits_for_the_link_to_drop_within_bounds() {
+        let s = Duration::from_secs;
+        // the least wait even with the link already down
+        assert!(!settled(Duration::ZERO, Some(false)));
+        assert!(!settled(Duration::from_millis(1900), None));
+        assert!(settled(s(2), Some(false)));
+        assert!(settled(s(2), None));
+        // a link still up holds the wait, up to the most
+        assert!(!settled(s(3), Some(true)));
+        assert!(settled(s(5), Some(true)));
     }
 }

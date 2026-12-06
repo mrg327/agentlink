@@ -2,7 +2,7 @@
 //! and an `Agent1` (capability `KeyboardOnly`) that asks the terminal for the passkey while
 //! `Pair()` runs. Uses the `dbus` crate btleplug already links, so there is one D-Bus stack.
 
-use super::bond::{agent, Keypad, PairError, Stack, StackError};
+use super::bond::{agent, settled, Keypad, PairError, Stack, StackError};
 use super::Found;
 use anyhow::{Context, Result};
 use dbus::arg::{prop_cast, PropMap, RefArg};
@@ -68,8 +68,13 @@ fn stack_error(e: &dbus::Error) -> StackError {
 /// What a failed `Pair()` means; `None` when another pairing of the device is already running
 /// (the device's own Security Request, answered by our agent too), which we wait out.
 fn pair_error(name: Option<&str>, message: &str) -> Option<PairError> {
+    let lower = message.to_ascii_lowercase();
     Some(match name.unwrap_or("") {
         "org.bluez.Error.InProgress" => return None,
+        "org.bluez.Error.Busy" => PairError::Busy,
+        "org.bluez.Error.Failed" if lower.contains("busy") || lower.contains("in progress") => {
+            PairError::Busy
+        }
         "org.bluez.Error.AuthenticationFailed" => PairError::WrongPasskey,
         "org.bluez.Error.AuthenticationCanceled" | "org.bluez.Error.AuthenticationRejected" => {
             PairError::Cancelled
@@ -195,12 +200,23 @@ impl Bluez {
         })
     }
 
+    /// Waits out another pairing of the device: done when it is paired, [`PairError::Busy`] when
+    /// its link is down at two polls in a row while it is not (that pairing ended without a bond).
     fn wait_paired(&self, path: &Path<'static>) -> Result<(), PairError> {
         let proxy = self.conn.with_proxy(BLUEZ, path.clone(), CALL);
         let start = Instant::now();
+        let mut down = 0;
         while start.elapsed() < PAIR_TIMEOUT {
             if proxy.get::<bool>(DEVICE, "Paired").unwrap_or(false) {
                 return Ok(());
+            }
+            if proxy.get::<bool>(DEVICE, "Connected").ok() == Some(false) {
+                down += 1;
+                if down >= 2 {
+                    return Err(PairError::Busy);
+                }
+            } else {
+                down = 0;
             }
             std::thread::sleep(POLL);
         }
@@ -292,6 +308,24 @@ impl Stack for Bluez {
             .with_proxy(BLUEZ, path, CALL)
             .set(DEVICE, "Trusted", true)
             .map_err(|e| anyhow::anyhow!("marking the device trusted: {}", text(&e)))
+    }
+
+    fn settle(&mut self, addr: &str) {
+        let path = self.device(addr).ok().flatten();
+        let start = Instant::now();
+        loop {
+            // unknown when BlueZ no longer lists the device or will not say
+            let connected = path.as_ref().and_then(|p| {
+                self.conn
+                    .with_proxy(BLUEZ, p.clone(), CALL)
+                    .get::<bool>(DEVICE, "Connected")
+                    .ok()
+            });
+            if settled(start.elapsed(), connected) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 }
 
@@ -491,6 +525,22 @@ mod tests {
             Some(PairError::Timeout)
         );
         assert_eq!(e("org.bluez.Error.InProgress"), None);
+        assert_eq!(e("org.bluez.Error.Busy"), Some(PairError::Busy));
+        assert_eq!(
+            pair_error(Some("org.bluez.Error.Failed"), "Device or resource busy"),
+            Some(PairError::Busy)
+        );
+        assert_eq!(
+            pair_error(
+                Some("org.bluez.Error.Failed"),
+                "Operation already in progress"
+            ),
+            Some(PairError::Busy)
+        );
+        assert_eq!(
+            pair_error(Some("org.bluez.Error.Failed"), "boom"),
+            Some(PairError::Failed("boom".into()))
+        );
         assert!(matches!(
             e("org.bluez.Error.ConnectionAttemptFailed"),
             Some(PairError::Failed(m)) if m.contains("awake")
