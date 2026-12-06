@@ -230,7 +230,7 @@ pub fn run(json: bool, opts: &Opts) -> Result<()> {
         Ok(_) => ui.say("agentlinkd is too old to list devices; restart it after updating."),
         Err(e) => ui.say(&format!("{e:#}; pairing without it.")),
     }
-    let w = os_pair(&mut ui, opts, &seen)?;
+    let (w, bonding) = os_pair(&mut ui, opts, &seen)?;
     if daemon.is_err() {
         ui.say(
             "Bonded. Start agentlinkd, then run agentlink pair again (Enter keeps the bond) to trust and link the device.",
@@ -240,9 +240,10 @@ pub fn run(json: bool, opts: &Opts) -> Result<()> {
     }
     // The window lasts while this connection is open, so it ends when this command does, also on
     // Ctrl-C or a kill (agentlink-core ble/seen.rs). Best effort: an older daemon ignores it (and
-    // keeps the window for its 3 minutes), and pairing works without it, only slower.
-    let _window =
-        crate::status::hold(&json!({"ctl": "ble_pair", "name": w.name, "addr": w.addr})).ok();
+    // keeps the window for its 3 minutes), and pairing works without it, only slower. It replaces
+    // the bonding window, which then closes without effect.
+    let _window = window(&w, false);
+    drop(bonding);
     let wait = if cfg!(target_os = "linux") {
         WELCOME_WAIT
     } else {
@@ -263,6 +264,23 @@ pub fn run(json: bool, opts: &Opts) -> Result<()> {
     Ok(())
 }
 
+/// The `ble_pair` request for `w`; `bonding` while this CLI bonds it through the OS itself, so the
+/// daemon keeps its hands off the device (issue 20261206-0b3d).
+fn pair_request(w: &Found, bonding: bool) -> Value {
+    let mut req = json!({"ctl": "ble_pair", "name": w.name, "addr": w.addr});
+    if bonding {
+        req["bonding"] = json!(true);
+    }
+    req
+}
+
+/// Opens a pairing window for `w` in the daemon, held until the returned connection is dropped.
+fn window(w: &Found, bonding: bool) -> Option<crate::status::Held> {
+    crate::status::hold(&pair_request(w, bonding))
+        .ok()
+        .map(|(_, held)| held)
+}
+
 /// With `--json`, the result on stdout.
 fn finish(json: bool, w: &Found, uid: Option<&str>) {
     if json {
@@ -273,9 +291,15 @@ fn finish(json: bool, w: &Found, uid: Option<&str>) {
     }
 }
 
-/// Linux: chooses the device with `BlueZ`'s help and bonds it with our own agent.
+/// Linux: chooses the device with `BlueZ`'s help and bonds it with our own agent, in a bonding
+/// window (returned, held): the daemon starts no connection to the device and drops no link to it
+/// meanwhile, so an auto-connect cannot bring the link up before our agent answers, or cut it.
 #[cfg(target_os = "linux")]
-fn os_pair(ui: &mut Term, opts: &Opts, seen: &[Found]) -> Result<Found> {
+fn os_pair(
+    ui: &mut Term,
+    opts: &Opts,
+    seen: &[Found],
+) -> Result<(Found, Option<crate::status::Held>)> {
     use bond::{Bonded, Stack, StackError};
     let mut seen = seen.to_vec();
     let mut stack = bluez::Bluez::connect()?;
@@ -297,16 +321,21 @@ fn os_pair(ui: &mut Term, opts: &Opts, seen: &[Found]) -> Result<Found> {
         bail!("BlueZ does not know {w}'s address; give it with --address");
     }
     ui.say(&format!("Found {w}."));
+    let bonding = window(&w, true);
     if bond::bond(&mut stack, ui, &w)? == Bonded::New {
         ui.say("Bonded with the device.");
     }
-    Ok(w)
+    Ok((w, bonding))
 }
 
 /// macOS / Windows: the OS shows its own passkey prompt when the daemon's link asks for
 /// encryption (the device sends a Security Request on connect).
 #[cfg(not(target_os = "linux"))]
-fn os_pair(ui: &mut Term, opts: &Opts, seen: &[Found]) -> Result<Found> {
+fn os_pair(
+    ui: &mut Term,
+    opts: &Opts,
+    seen: &[Found],
+) -> Result<(Found, Option<crate::status::Held>)> {
     if crate::status::ctl(&json!({"ctl": "status"})).is_err() {
         bail!(
             "start agentlinkd first: it finds the device, and your computer asks for the passkey when it connects"
@@ -320,7 +349,7 @@ fn os_pair(ui: &mut Term, opts: &Opts, seen: &[Found]) -> Result<Found> {
     } else {
         "  (a \"Pair device?\" notification at the bottom right: select it, then type the digits)"
     });
-    Ok(w)
+    Ok((w, None))
 }
 
 /// Polls the daemon until `w` is welcomed, trusting its uid when the daemon refuses it.
@@ -417,6 +446,19 @@ mod tests {
             name: name.into(),
             addr: addr.into(),
         }
+    }
+
+    #[test]
+    fn a_bonding_window_is_asked_for_only_while_the_os_bonds() {
+        let d = w("AgentLink-ECFD", "AA:BB:CC:DD:EC:FD");
+        let plain = pair_request(&d, false);
+        assert_eq!(
+            plain,
+            json!({"ctl": "ble_pair", "name": "AgentLink-ECFD", "addr": "AA:BB:CC:DD:EC:FD"})
+        );
+        let bonding = pair_request(&d, true);
+        assert_eq!(bonding["bonding"], true);
+        assert_eq!(bonding["name"], "AgentLink-ECFD");
     }
 
     #[test]

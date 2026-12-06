@@ -9,7 +9,7 @@ use super::{frag, seen};
 use crate::transport::{Link, Transport};
 use anyhow::Context;
 use async_trait::async_trait;
-use btleplug::api::{Central, Manager as _, Peripheral as _, ScanFilter, WriteType};
+use btleplug::api::{Central, CentralEvent, Manager as _, Peripheral as _, ScanFilter, WriteType};
 use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures_util::StreamExt;
 use std::collections::{HashMap, HashSet};
@@ -63,9 +63,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// user has typed the passkey into its prompt. An attempt already under way when the window opens
 /// gets it from then on ([`Deadline`]).
 const PAIR_CONNECT_TIMEOUT: Duration = Duration::from_secs(90);
-/// Tries in a row that reached a known device but ended without a hello (the link was up when the
-/// connect timed out, or it dropped before its hello) before the device is held off for
-/// `AUTH_COOLDOWN`, as an auth refusal is: that is how a bond lost on both sides fails ([`Strikes`]).
+/// Tries in a row that reached a known device but ended without a hello (its link came up during a
+/// try that then failed or timed out, or it dropped before its hello) before the device is held off
+/// for `AUTH_COOLDOWN`, as an auth refusal is: that is how a bond lost on both sides fails
+/// ([`Strikes`]).
 const STRIKES: u32 = 3;
 const LIVENESS_POLL: Duration = Duration::from_secs(2);
 
@@ -111,9 +112,35 @@ impl BleConfig {
 /// Whether the transport connects to an agentlink device it sees: the one an open `agentlink pair`
 /// window names, or one this PC has linked before (`known`) that is not cooling down after a failed
 /// try. Never a device it has not linked: connecting makes an unbonded device start pairing and
-/// show a passkey, which nobody answers outside `agentlink pair`.
-fn connects(known: bool, pairing: bool, cooling: bool) -> bool {
-    pairing || (known && !cooling)
+/// show a passkey, which nobody answers outside `agentlink pair`. Never one the CLI bonds through
+/// the OS now ([`Window::Bonding`]): its link is the OS's, and a second connect races `Pair()`.
+fn connects(known: bool, window: Window, cooling: bool) -> bool {
+    match window {
+        Window::Bonding => false,
+        Window::Open => true,
+        Window::None => known && !cooling,
+    }
+}
+
+/// The `agentlink pair` window for a device (seen.rs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Window {
+    None,
+    Open,
+    /// The CLI bonds it through the OS (`seen::bonding`).
+    Bonding,
+}
+
+impl Window {
+    fn of(name: &str, addr: &str) -> Self {
+        if seen::bonding(name, addr) {
+            Self::Bonding
+        } else if seen::pairing(name, addr) {
+            Self::Open
+        } else {
+            Self::None
+        }
+    }
 }
 
 type Active = Arc<Mutex<HashSet<String>>>;
@@ -228,6 +255,24 @@ impl Strikes {
     }
 }
 
+/// When each device's link last came up, from the adapter's events. btleplug's `BlueZ` `connect` is
+/// `Device1.Connect()` and then a wait for the services, so it never returns once the device drops
+/// the link first: at the timeout the link is down again. This tells that try (the device answered
+/// and hung up, as with a lost bond) from one out of range, whose link never came up.
+#[derive(Debug, Default)]
+struct Ups(HashMap<String, Instant>);
+
+impl Ups {
+    fn note(&mut self, key: String, now: Instant) {
+        self.0.insert(key, now);
+    }
+
+    /// Whether `key`'s link came up at `since` or later.
+    fn since(&self, key: &str, since: Instant) -> bool {
+        self.0.get(key).is_some_and(|t| *t >= since)
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -251,6 +296,8 @@ pub struct BleTransport {
     known: Arc<Mutex<Known>>,
     /// Misses that look like a lost bond, shared with the links (they count a silent drop).
     strikes: Arc<Mutex<Strikes>>,
+    /// When each device's link last came up (the adapter's events).
+    ups: Arc<Mutex<Ups>>,
 }
 
 impl std::fmt::Debug for BleTransport {
@@ -288,6 +335,7 @@ impl BleTransport {
             pairing,
             known: Arc::new(Mutex::new(known)),
             strikes: Arc::default(),
+            ups: Arc::default(),
         }
     }
 
@@ -313,6 +361,20 @@ impl BleTransport {
             .start_scan(self.filter())
             .await
             .context("starting bluetooth scan (permission?)")?;
+        match adapter.events().await {
+            Ok(mut events) => {
+                let ups = Arc::clone(&self.ups);
+                tokio::spawn(async move {
+                    while let Some(e) = events.next().await {
+                        if let CentralEvent::DeviceConnected(id) = e {
+                            lock(&ups).note(format!("{id:?}"), Instant::now());
+                        }
+                    }
+                });
+            }
+            // A link up at the timeout still counts as a miss ([`Strikes`]).
+            Err(e) => tracing::debug!("ble adapter events: {e:#}"),
+        }
         self.adapter = Some(adapter.clone());
         Ok(adapter)
     }
@@ -345,12 +407,23 @@ impl BleTransport {
             }
             let now = Instant::now();
             let cooling = self.cooldown.get(&key).is_some_and(|until| now < *until)
-                || lock(&self.strikes).holds(&key, now);
-            if connects(known, seen::pairing(&name, &addr), cooling) {
+                || lock(&self.strikes).holds(&key, now)
+                || seen::quiet(&name, &addr);
+            if connects(known, Window::of(&name, &addr), cooling) {
                 found = Some((p, name, addr));
             }
         }
         Ok(found)
+    }
+
+    /// Counts a try that reached `key` but ended without a hello; true when it holds the device off
+    /// ([`Strikes`]).
+    fn strike(&self, key: &str, peer: &str, why: Why) -> bool {
+        let held = lock(&self.strikes).add(key, Instant::now());
+        if held {
+            hold_off(&self.pairing, peer, why);
+        }
+        held
     }
 
     /// Logs a connection attempt: the first three after a link, then every tenth.
@@ -406,7 +479,8 @@ impl Transport for BleTransport {
                     };
                     let peer = label(&name, &addr);
                     self.log_attempt(&key, &peer);
-                    let wait = Deadline::new(Instant::now(), seen::pairing(&name, &addr));
+                    let started = Instant::now();
+                    let wait = Deadline::new(started, seen::pairing(&name, &addr));
                     let setup = Setup {
                         cfg: self.cfg.clone(),
                         write_len: self.write_len,
@@ -445,7 +519,16 @@ impl Transport for BleTransport {
                             );
                             cooldown = NOT_OURS_COOLDOWN;
                         }
-                        Some(Err(e)) => tracing::warn!("ble connect to {peer} failed: {e:#}"),
+                        Some(Err(e)) => {
+                            tracing::warn!("ble connect to {peer} failed: {e:#}");
+                            // The link came up and the try failed anyway: a lost bond fails so.
+                            if !pairing
+                                && lock(&self.ups).since(&key, started)
+                                && self.strike(&key, &peer, Why::Dropped)
+                            {
+                                cooldown = AUTH_COOLDOWN;
+                            }
+                        }
                         None if pairing => {
                             // Never disconnect here: the OS link is the one being paired. The next
                             // try (a window skips the cooldown) finds it connected and goes on.
@@ -455,15 +538,22 @@ impl Transport for BleTransport {
                             );
                         }
                         None => {
-                            tracing::warn!("ble connect to {peer} timed out");
-                            // Up but silent: the device answered and then stalled, as with a lost bond.
-                            // Out of range, the link never comes up.
-                            let up = tokio::time::timeout(LIVENESS_POLL, p.is_connected()).await;
+                            // The device answered and then hung up or stalled, as with a lost bond:
+                            // its link came up during the try (and may be down again), or is up but
+                            // silent. Out of range, the link never comes up.
+                            let came_up = lock(&self.ups).since(&key, started);
+                            let up = came_up
+                                || matches!(
+                                    tokio::time::timeout(LIVENESS_POLL, p.is_connected()).await,
+                                    Ok(Ok(true))
+                                );
+                            if came_up {
+                                tracing::warn!("ble connect to {peer} timed out; its link came up during the try");
+                            } else {
+                                tracing::warn!("ble connect to {peer} timed out");
+                            }
                             let _ = p.disconnect().await;
-                            if matches!(up, Ok(Ok(true)))
-                                && lock(&self.strikes).add(&key, Instant::now())
-                            {
-                                hold_off(&self.pairing, &peer, Why::NoHello);
+                            if up && self.strike(&key, &peer, Why::NoHello) {
                                 cooldown = AUTH_COOLDOWN;
                             }
                         }
@@ -663,6 +753,10 @@ impl Drop for BleLink {
         {
             hold_off(&self.pairing, &self.peer(), Why::Dropped);
         }
+        // While the CLI bonds the device through the OS, the OS link is the one being paired.
+        if seen::bonding(&self.name, &self.addr) {
+            return;
+        }
         let p = self.p.clone();
         tokio::spawn(async move {
             let _ = p.disconnect().await;
@@ -736,6 +830,11 @@ impl Link for BleLink {
                     return Ok(m);
                 }
                 Ok(()) = self.relink.changed(), if !self.heard => {
+                    // The CLI bonds it through the OS (Linux): leave the link to `Pair()`; its
+                    // plain window, once bonded, relinks.
+                    if seen::bonding(&self.name, &self.addr) {
+                        continue;
+                    }
                     // A device that never said hello is waiting on pairing: a new link makes it
                     // send a fresh Security Request, so the OS prompts while the user is looking.
                     if seen::pairing(&self.name, &self.addr) {
@@ -863,26 +962,31 @@ mod tests {
 
     #[test]
     fn only_known_devices_or_the_one_being_paired_are_connected_to() {
-        // (known, pairing, cooling) -> connects
-        assert!(connects(true, false, false), "known, idle");
+        // (known, window, cooling) -> connects
+        assert!(connects(true, Window::None, false), "known, idle");
         assert!(
-            !connects(true, false, true),
+            !connects(true, Window::None, true),
             "known, cooling down after a failed try"
         );
         assert!(
-            !connects(false, false, false),
+            !connects(false, Window::None, false),
             "unknown: listed, never connected"
         );
-        assert!(!connects(false, false, true));
+        assert!(!connects(false, Window::None, true));
         assert!(
-            connects(false, true, false),
+            connects(false, Window::Open, false),
             "unknown, named by `agentlink pair`"
         );
         assert!(
-            connects(false, true, true),
+            connects(false, Window::Open, true),
             "a pair window skips the cooldown"
         );
-        assert!(connects(true, true, true));
+        assert!(connects(true, Window::Open, true));
+        assert!(
+            !connects(true, Window::Bonding, false),
+            "the CLI bonds it through the OS: hands off"
+        );
+        assert!(!connects(false, Window::Bonding, true));
     }
 
     #[test]
@@ -968,6 +1072,21 @@ mod tests {
         assert!(started.elapsed() < ms(1500), "{:?}", started.elapsed());
         opened.await.unwrap();
         gone.await.unwrap();
+    }
+
+    /// Found on hardware: the device drops an unbonded link 0.3 s in, the connect then waits out its
+    /// timeout, and the link is down by then. Only its link coming up during the try tells that
+    /// from a device out of range.
+    #[test]
+    fn a_link_that_came_up_during_a_try_is_told_apart() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let mut ups = Ups::default();
+        assert!(!ups.since("reader", t), "never up: out of range");
+        ups.note("reader".into(), t + s(1));
+        assert!(ups.since("reader", t), "up 1 s into the try");
+        assert!(!ups.since("reader", t + s(20)), "up during an earlier try");
+        assert!(!ups.since("watch", t));
     }
 
     #[test]

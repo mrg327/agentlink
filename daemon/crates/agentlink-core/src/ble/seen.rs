@@ -5,7 +5,10 @@
 //!
 //! The pairing window lasts while the CLI that opened it keeps its connection open ([`PairGuard`]),
 //! and at most `PAIR_WINDOW`: a CLI stopped with Ctrl-C or killed closes it, so the device is not
-//! left asking for a passkey nobody types.
+//! left asking for a passkey nobody types. On Linux the CLI bonds the device itself (`BlueZ`
+//! `Pair()`), and opens a *bonding* window first: the transport keeps its hands off the device
+//! meanwhile ([`bonding`]). After a window closes the device is left alone for `QUIET` ([`quiet`]),
+//! so an `agentlink pair` run again at once does not meet an auto-connect (issue 20261206-0b3d).
 //!
 //! The reply lists them under `devices`, and again under `watches` for an `agentlink-pair` from
 //! before BLE moved into core.
@@ -29,6 +32,9 @@ const FORGET_AFTER: Duration = Duration::from_secs(60);
     reason = "Duration::from_mins needs Rust 1.91, the MSRV is 1.88"
 )]
 const PAIR_WINDOW: Duration = Duration::from_secs(180);
+/// How long a device is not auto-connected after its window closed: its link drops then, and an
+/// `agentlink pair` run again at once must find the radio free.
+const QUIET: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone)]
 struct Seen {
@@ -70,16 +76,20 @@ struct State {
     pair: Option<Window>,
     /// The device of the last window closed by its CLI going away: a silent link to it ends.
     abandoned: Option<Want>,
+    /// When that window closed.
+    closed: Option<Instant>,
     /// The id of the last window opened.
     windows: u64,
 }
 
-/// An open pairing window: the device, until when, and its id (one per `ble_pair`).
+/// An open pairing window: the device, until when, and its id (one per `ble_pair`); `bonding` while
+/// the CLI bonds the device through the OS itself.
 #[derive(Debug)]
 struct Window {
     want: Want,
     until: Instant,
     id: u64,
+    bonding: bool,
 }
 
 /// Holds a pairing window open; dropping it (the CLI's connection closed) ends the window unless a
@@ -149,26 +159,29 @@ pub fn linked(id: &str, on: bool) {
     });
 }
 
-/// `{"ctl":"ble_pair"}`: opens the pairing window for the wanted device and relinks a silent link.
-/// The window lasts while the returned guard is held: the caller keeps it for as long as the
-/// connection that asked stays open.
-pub fn want(want: Want) -> (Value, PairGuard) {
-    let id = with(|s| open(s, want, Instant::now()));
+/// `{"ctl":"ble_pair"}`: opens the pairing window for the wanted device and relinks a silent link;
+/// with `bonding` (`"bonding": true`) the CLI bonds it through the OS first, and the transport
+/// leaves it alone until a plain `ble_pair` replaces the window. The window lasts while the returned
+/// guard is held: the caller keeps it for as long as the connection that asked stays open.
+pub fn want(want: Want, bonding: bool) -> (Value, PairGuard) {
+    let id = with(|s| open(s, want, bonding, Instant::now()));
     RELINK.send_modify(|n| *n += 1);
     (
-        json!({"ok": true, "window_s": PAIR_WINDOW.as_secs(), "held": true}),
+        json!({"ok": true, "window_s": PAIR_WINDOW.as_secs(), "held": true, "bonding": bonding}),
         PairGuard { id },
     )
 }
 
 /// Opens a window in `s` from `now`, replacing any other; returns its id.
-fn open(s: &mut State, want: Want, now: Instant) -> u64 {
+fn open(s: &mut State, want: Want, bonding: bool, now: Instant) -> u64 {
     s.windows += 1;
     s.abandoned = None;
+    s.closed = None;
     s.pair = Some(Window {
         want,
         until: now + PAIR_WINDOW,
         id: s.windows,
+        bonding,
     });
     s.windows
 }
@@ -184,6 +197,7 @@ fn close(s: &mut State, id: u64, now: Instant) -> bool {
     };
     let open = now < w.until;
     s.abandoned = Some(w.want);
+    s.closed = Some(now);
     open
 }
 
@@ -197,6 +211,29 @@ fn in_window(s: &State, name: &str, addr: &str, now: Instant) -> bool {
     s.pair
         .as_ref()
         .is_some_and(|w| now < w.until && w.want.matches(name, addr))
+}
+
+/// Whether the CLI bonds the device `name` at `addr` through the OS now (`BlueZ` `Pair()` on Linux):
+/// the transport starts no connection to it and disconnects no link to it, since the OS link is the
+/// one being paired; an attempt already under way runs on as in any window.
+pub fn bonding(name: &str, addr: &str) -> bool {
+    with(|s| in_bonding(s, name, addr, Instant::now()))
+}
+
+fn in_bonding(s: &State, name: &str, addr: &str, now: Instant) -> bool {
+    in_window(s, name, addr, now) && s.pair.as_ref().is_some_and(|w| w.bonding)
+}
+
+/// Whether the device `name` at `addr` is not to be auto-connected yet because its window closed
+/// less than `QUIET` ago: a cancelled `agentlink pair` run again at once finds the radio free.
+pub fn quiet(name: &str, addr: &str) -> bool {
+    with(|s| quiet_at(s, name, addr, Instant::now()))
+}
+
+fn quiet_at(s: &State, name: &str, addr: &str, now: Instant) -> bool {
+    s.pair.is_none()
+        && s.abandoned.as_ref().is_some_and(|w| w.matches(name, addr))
+        && s.closed.is_some_and(|c| now < c + QUIET)
 }
 
 /// Whether the device `name` at `addr` was being paired by a CLI that has gone away: a link to it
@@ -343,7 +380,7 @@ mod tests {
     fn closing_the_window_ends_pairing_and_abandons_the_device() {
         let now = Instant::now();
         let mut s = State::default();
-        let id = open(&mut s, wanted(), now);
+        let id = open(&mut s, wanted(), false, now);
         assert!(in_window(&s, NAME, ADDR, now));
         assert!(!in_window(&s, "AgentLink-0001", ADDR, now));
         assert!(close(&mut s, id, now));
@@ -357,22 +394,60 @@ mod tests {
     fn an_older_connection_closing_leaves_a_newer_window_open() {
         let now = Instant::now();
         let mut s = State::default();
-        let first = open(&mut s, wanted(), now);
-        let second = open(&mut s, wanted(), now);
+        let first = open(&mut s, wanted(), false, now);
+        let second = open(&mut s, wanted(), false, now);
         assert!(!close(&mut s, first, now));
         assert!(in_window(&s, NAME, ADDR, now));
         assert_eq!(s.abandoned, None);
         assert!(close(&mut s, second, now));
         // a new window forgets the abandoned device
-        open(&mut s, wanted(), now);
+        open(&mut s, wanted(), false, now);
         assert_eq!(s.abandoned, None);
+    }
+
+    #[test]
+    fn a_bonding_window_keeps_the_transport_off_until_a_plain_one_replaces_it() {
+        let now = Instant::now();
+        let mut s = State::default();
+        open(&mut s, wanted(), true, now);
+        assert!(
+            in_window(&s, NAME, ADDR, now),
+            "still a window: long timeout"
+        );
+        assert!(in_bonding(&s, NAME, ADDR, now));
+        assert!(!in_bonding(&s, "AgentLink-0001", ADDR, now));
+        // bonded: the CLI opens a plain window, and the transport links the device
+        let id = open(&mut s, wanted(), false, now);
+        assert!(in_window(&s, NAME, ADDR, now));
+        assert!(!in_bonding(&s, NAME, ADDR, now));
+        assert!(close(&mut s, id, now));
+        assert!(!in_bonding(&s, NAME, ADDR, now));
+    }
+
+    /// The race found on hardware: `agentlink pair` stopped with Ctrl-C and run again at once met an
+    /// auto-connect that started as the cancelled link dropped.
+    #[test]
+    fn a_closed_window_leaves_its_device_alone_for_a_while() {
+        let now = Instant::now();
+        let mut s = State::default();
+        assert!(!quiet_at(&s, NAME, ADDR, now));
+        let id = open(&mut s, wanted(), true, now);
+        assert!(!quiet_at(&s, NAME, ADDR, now), "a window is not quiet");
+        close(&mut s, id, now);
+        assert!(quiet_at(&s, NAME, ADDR, now + QUIET / 2));
+        assert!(!quiet_at(&s, "AgentLink-0001", ADDR, now));
+        assert!(!quiet_at(&s, NAME, ADDR, now + QUIET));
+        // the CLI run again opens a window at once
+        open(&mut s, wanted(), true, now + Duration::from_secs(1));
+        assert!(!quiet_at(&s, NAME, ADDR, now + Duration::from_secs(1)));
+        assert!(in_bonding(&s, NAME, ADDR, now + Duration::from_secs(1)));
     }
 
     #[test]
     fn the_window_still_runs_out_while_held() {
         let now = Instant::now();
         let mut s = State::default();
-        let id = open(&mut s, wanted(), now);
+        let id = open(&mut s, wanted(), false, now);
         let later = now + PAIR_WINDOW + Duration::from_secs(1);
         assert!(!in_window(&s, NAME, ADDR, later));
         // closing a window that ran out does not relink anything

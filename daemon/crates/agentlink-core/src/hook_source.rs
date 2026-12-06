@@ -167,10 +167,13 @@ where
             // core's BLE transport: the devices it sees, and the pairing window (ble/seen.rs)
             Some("ble_seen") => Some(crate::ble::seen::json()),
             Some("ble_pair") => {
-                let (reply, guard) = crate::ble::seen::want(crate::ble::seen::Want {
-                    name: v["name"].as_str().map(str::to_owned),
-                    addr: v["addr"].as_str().map(str::to_owned),
-                });
+                let (reply, guard) = crate::ble::seen::want(
+                    crate::ble::seen::Want {
+                        name: v["name"].as_str().map(str::to_owned),
+                        addr: v["addr"].as_str().map(str::to_owned),
+                    },
+                    v["bonding"] == true,
+                );
                 // the window lasts while this connection stays open: a CLI that exits, is
                 // stopped or is killed closes it
                 pair_guard = Some(guard);
