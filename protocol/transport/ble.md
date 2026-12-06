@@ -75,11 +75,11 @@ The data bytes, joined, are the vector's `cbor_hex`; 19 per fragment, 3 in the l
 - **Who is connected to:** a device the scan finds is listed (`agentlink pair`, `agentlink status`), but
   the daemon connects on its own only to a device it has linked before: one whose link was admitted
   after its `hello` (encrypted and trusted), recorded in `~/.agentlink/known-ble-devices.txt` by
-  peripheral id and address. It also connects to the device an open `agentlink pair` window names (3
-  minutes). Never to another: connecting makes an unbonded device start pairing and show a passkey,
+  peripheral id and address. It also connects to the device an open `agentlink pair` window names (while
+  that command runs, 3 minutes at most; Ctrl-C or a kill ends it). Never to another: connecting makes an unbonded device start pairing and show a passkey,
   which nobody answers outside `agentlink pair` (issue 20261206-69d9). So each device is paired once
-  with `agentlink pair`, a device bonded before this list existed included (it keeps its bond: no
-  passkey). `agentlink devices forget UID` drops the device from the list.
+  with `agentlink pair`, a device bonded before this list existed included (it keeps its bond by default: Enter,
+  no passkey). `agentlink devices forget UID` drops the device from the list.
 - **GATT:** after connecting the daemon discovers services and needs both `rx` and `tx`. A device named
   like ours without them is tried again only after 60 s.
 - **Reconnect:** the daemon keeps one link per known device and connects again 5 s after a link drops

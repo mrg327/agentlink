@@ -131,7 +131,7 @@ has linked before (`~/.agentlink/known-ble-devices.txt`, `agentlink-core/src/ble
 its link is admitted after its hello), and to the device an open `agentlink pair` window names; a device it
 only sees is listed by `agentlink pair` and `agentlink status`, never connected to, since connecting makes an
 unbonded device show a passkey nobody answers (issue 20261206-69d9). **Pair each device once with `agentlink
-pair`**, also one bonded and trusted before this list existed (on Linux answer `n` to keep the bond: no
+pair`**, also one bonded and trusted before this list existed (it keeps the bond by default: press Enter, no
 passkey); until then the log says ``ble: no known devices; run `agentlink pair` once per device``. One link per
 device, reconnected after 5 s when it drops (60 s for a device whose GATT has no agentlink service; 10
 minutes, or until `agentlink pair`, for a known device that refuses the link for missing pairing). After the hello the link goes to the module that
@@ -168,15 +168,20 @@ passkey on its screen. The StopWatch's module applies the same list to the links
 core's BLE transport links. It asks the daemon which devices its BLE transport sees (`{"ctl":"ble_seen"}`,
 `agentlink-core/src/ble/seen.rs`), so the CLI never scans beside it, and picks the only one or the named one. Linux: it registers a BlueZ `Agent1`
 (KeyboardOnly) over the system D-Bus for the pairing (the `dbus` crate btleplug already links), offers to turn
-Bluetooth on or to remove an old bond, calls `Device1.Pair()`, reads the six digits from the terminal
+Bluetooth on or to remove an old bond (`[y/N]`: Enter keeps it), calls `Device1.Pair()`, reads the six digits from the terminal
 (`Enter the 6 digits shown on the device:`, three tries at wrong digits), and sets `Trusted`. macOS and
 Windows show their own passkey prompt when the daemon's link asks for encryption. Either way it then sends
-`{"ctl":"ble_pair"}`: for 3 minutes the daemon connects to that device even though it is not known yet, it
+`{"ctl":"ble_pair"}` and keeps that connection open: while it is open, and for 3 minutes at most, the daemon connects to that device even though it is not known yet, it
 skips the reconnect cooldown, gets a 90 s connect timeout,
 and a link that has not said hello yet is dropped and remade, so the device sends a fresh Security Request.
+The window ends when `agentlink pair` does, also when it is stopped with Ctrl-C or killed (the daemon sees the
+connection close), and a link to that device that has still not said hello is then dropped, so the device is
+not left showing a passkey nobody types (issue 20261206-13a4). Linux needs a terminal to type the digits in:
+with stdin not one, a new bond stops before pairing with `agentlink pair needs a terminal to type the
+device's 6-digit passkey: run it in one`, while a device already bonded is still linked.
 Last it polls `agentlink status` until the device is welcomed, adding its uid to `trusted-devices.txt` (with
 the name and address as the comment) if the daemon refused it; the welcome makes it a known device. Against a
-device already bonded it keeps the bond when asked (`n` on Linux; macOS and Windows ask nothing), so it links
+device already bonded it keeps the bond (Enter or `n` on Linux, `y` removes it; macOS and Windows ask nothing), so it links
 and records the device without a passkey. On failure it says why in plain words (no
 adapter, Bluetooth off, BlueZ not running, digits wrong, timed out) and prints the manual steps.
 `--json` prints `{ok, name, addr, uid, welcomed}`.
