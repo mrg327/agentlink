@@ -105,7 +105,7 @@ The data bytes, joined, are the vector's `cbor_hex`; 19 per fragment, 3 in the l
 - **USB first:** a device core serves itself that is linked on USB and BLE at once is served on USB only;
   its BLE link gets no `welcome` until the USB link goes, and a served BLE link is closed when the device
   says `hello` on USB. The device's own arbitration (PROTOCOL.md §3) still applies.
-- **Liveness:** the protocol's rule (PROTOCOL.md §3, *Liveness*) applies; BLE has no extra ping.
+- **Liveness:** the protocol's rule (PROTOCOL.md §3, *Liveness*) applies: the daemon sends no ping on BLE, so the device pings after 60 s without a frame (4 s while another transport is up). A device that only re-handshakes after a silence, as on USB, loops on an idle BLE link.
 
 ## Device-specific choices
 
