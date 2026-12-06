@@ -1,7 +1,9 @@
 //! The BLE central (protocol/transport/ble.md): btleplug scans for devices advertising the service
-//! (or a name with one of the prefixes), connects, subscribes to `tx`, and carries one whole frame
-//! per [`Link::send`] / [`Link::recv`] in fragments (frag.rs).
+//! (or a name with one of the prefixes), connects to those it has linked before (known.rs) and to
+//! the one `agentlink pair` is pairing, subscribes to `tx`, and carries one whole frame per
+//! [`Link::send`] / [`Link::recv`] in fragments (frag.rs).
 
+use super::known::{Known, Peer};
 use super::pairing::{is_auth_error, Pairing, Why};
 use super::{frag, seen};
 use crate::transport::{Link, Transport};
@@ -48,6 +50,14 @@ const CONNECT_COOLDOWN: Duration = Duration::from_secs(5);
     reason = "Duration::from_mins needs Rust 1.91, the MSRV is 1.88"
 )]
 const NOT_OURS_COOLDOWN: Duration = Duration::from_secs(60);
+/// A known device that refused the link for missing pairing (its bond was removed on the device)
+/// is tried again only after this long, or once `agentlink pair` opens a window for it: each try
+/// may put a passkey on its screen.
+#[expect(
+    clippy::duration_suboptimal_units,
+    reason = "Duration::from_mins needs Rust 1.91, the MSRV is 1.88"
+)]
+const AUTH_COOLDOWN: Duration = Duration::from_secs(600);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// While `agentlink pair` waits on the device: the OS may hold `connect` / `subscribe` until the
 /// user has typed the passkey into its prompt.
@@ -56,8 +66,9 @@ const LIVENESS_POLL: Duration = Duration::from_secs(2);
 
 /// What the BLE transport looks for: a GATT service, its characteristics and name prefixes.
 ///
-/// The name prefixes are linked to as well when a scan does not report the service (some stacks
-/// list it only after connecting). The default is the agentlink standard
+/// The name prefixes count as well when a scan does not report the service (some stacks list it
+/// only after connecting). A device that matches is listed for `agentlink pair`, but connected to
+/// only once this PC has linked it (known.rs) or while `agentlink pair` pairs it. The default is the agentlink standard
 /// (protocol/transport/ble.md); `Core::ble` replaces it for a device with its own UUIDs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BleConfig {
@@ -67,7 +78,7 @@ pub struct BleConfig {
     pub rx: Uuid,
     /// The characteristic the daemon subscribes to (device → daemon).
     pub tx: Uuid,
-    /// Advertised name prefixes connected to as well (`AGENTLINK_BLE_NAME` pins one whole name).
+    /// Advertised name prefixes that count as well (`AGENTLINK_BLE_NAME` pins one whole name).
     pub name_prefixes: Vec<String>,
 }
 
@@ -83,13 +94,21 @@ impl Default for BleConfig {
 }
 
 impl BleConfig {
-    /// Whether an advertisement is a device to link: it lists the service, or its name has one of
-    /// the prefixes; with `pin`, only that exact name.
+    /// Whether an advertisement is an agentlink device: it lists the service, or its name has one
+    /// of the prefixes; with `pin`, only that exact name. It is connected to only per [`connects`].
     fn wants(&self, name: &str, services: &[Uuid], pin: Option<&str>) -> bool {
         let ours = services.contains(&self.service)
             || self.name_prefixes.iter().any(|p| name.starts_with(p));
         ours && pin.is_none_or(|p| p == name)
     }
+}
+
+/// Whether the transport connects to an agentlink device it sees: the one an open `agentlink pair`
+/// window names, or one this PC has linked before (`known`) that is not cooling down after a failed
+/// try. Never a device it has not linked: connecting makes an unbonded device start pairing and
+/// show a passkey, which nobody answers outside `agentlink pair`.
+fn connects(known: bool, pairing: bool, cooling: bool) -> bool {
+    pairing || (known && !cooling)
 }
 
 type Active = Arc<Mutex<HashSet<String>>>;
@@ -98,8 +117,8 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Links to every device that advertises the service, one link each, and links again when one
-/// comes back. Core runs it from `Core::run` (feature `ble`) unless `AGENTLINK_BLE=0`.
+/// Links to every known device that advertises the service, one link each, and links again when
+/// one comes back ([`connects`]). Core runs it from `Core::run` (feature `ble`) unless `AGENTLINK_BLE=0`.
 pub struct BleTransport {
     cfg: BleConfig,
     adapter: Option<Adapter>,
@@ -113,6 +132,8 @@ pub struct BleTransport {
     write_len: Option<usize>,
     /// Where a link that fails for missing pairing is flagged (pairing.rs).
     pairing: Arc<Pairing>,
+    /// The devices connected to on their own (known.rs); a served link adds its device.
+    known: Arc<Mutex<Known>>,
 }
 
 impl std::fmt::Debug for BleTransport {
@@ -124,10 +145,19 @@ impl std::fmt::Debug for BleTransport {
 }
 
 impl BleTransport {
-    /// A transport for `cfg`, flagging unpaired devices in `pairing`.
-    pub(crate) fn new(cfg: BleConfig, pairing: Arc<Pairing>) -> Self {
+    /// A transport for `cfg`, flagging unpaired devices in `pairing`, with the known-devices list
+    /// in `home` (in memory only without one).
+    pub(crate) fn new(
+        cfg: BleConfig,
+        pairing: Arc<Pairing>,
+        home: Option<&std::path::Path>,
+    ) -> Self {
         seen::started(Arc::clone(&pairing));
         let write_len = parse_write_len(std::env::var("AGENTLINK_BLE_WRITE_LEN").ok().as_deref());
+        let known = Known::new(home);
+        if known.is_empty() {
+            tracing::info!("ble: no known devices; run `agentlink pair` once per device");
+        }
         Self {
             cfg,
             adapter: None,
@@ -139,6 +169,7 @@ impl BleTransport {
                 .filter(|s| !s.is_empty()),
             write_len,
             pairing,
+            known: Arc::new(Mutex::new(known)),
         }
     }
 
@@ -168,13 +199,14 @@ impl BleTransport {
         Ok(adapter)
     }
 
-    /// Finds a not-yet-linked device advertising our service, and notes every one it sees for
-    /// `agentlink pair` (seen.rs).
+    /// Finds a not-yet-linked device to connect to ([`connects`]), and notes every agentlink
+    /// device it sees for `agentlink pair` and `agentlink status` (seen.rs).
     async fn find_candidate(
         &mut self,
         adapter: &Adapter,
     ) -> anyhow::Result<Option<(Peripheral, String, String)>> {
         let mut found = None;
+        lock(&self.known).refresh();
         for p in adapter.peripherals().await? {
             let key = format!("{:?}", p.id());
             let Some(props) = p.properties().await? else {
@@ -188,7 +220,8 @@ impl BleTransport {
                 continue;
             }
             let addr = props.address.to_string();
-            seen::note(&key, &name, &addr, props.rssi);
+            let known = lock(&self.known).contains(&key, &addr);
+            seen::note(&key, &name, &addr, props.rssi, known);
             if found.is_some() || lock(&self.active).contains(&key) {
                 continue;
             }
@@ -196,10 +229,9 @@ impl BleTransport {
                 .cooldown
                 .get(&key)
                 .is_some_and(|until| Instant::now() < *until);
-            if cooling && !seen::pairing(&name, &addr) {
-                continue;
+            if connects(known, seen::pairing(&name, &addr), cooling) {
+                found = Some((p, name, addr));
             }
-            found = Some((p, name, addr));
         }
         Ok(found)
     }
@@ -257,7 +289,8 @@ impl Transport for BleTransport {
                     };
                     let peer = label(&name, &addr);
                     self.log_attempt(&key, &peer);
-                    let wait = if seen::pairing(&name, &addr) {
+                    let pairing = seen::pairing(&name, &addr);
+                    let wait = if pairing {
                         PAIR_CONNECT_TIMEOUT
                     } else {
                         CONNECT_TIMEOUT
@@ -266,6 +299,7 @@ impl Transport for BleTransport {
                         cfg: self.cfg.clone(),
                         write_len: self.write_len,
                         pairing: Arc::clone(&self.pairing),
+                        known: Arc::clone(&self.known),
                     };
                     let mut cooldown = CONNECT_COOLDOWN;
                     match tokio::time::timeout(wait, open(p.clone(), name, addr, setup, guard))
@@ -276,10 +310,19 @@ impl Transport for BleTransport {
                             self.cooldown.remove(&key);
                             return Ok(Box::new(link));
                         }
-                        Ok(Err(e)) if is_auth_error(&format!("{e:#}")) => {
+                        Ok(Err(e)) if is_auth_error(&format!("{e:#}")) && pairing => {
                             tracing::debug!("ble connect to {peer} failed: {e:#}");
                             self.pairing.flag(&peer, "ble", Why::Auth);
                             self.pairing.ended(&peer);
+                        }
+                        Ok(Err(e)) if is_auth_error(&format!("{e:#}")) => {
+                            // No reconnect loop: each try may show a passkey on the device.
+                            tracing::info!(
+                                "ble: {peer} refused the link for missing pairing ({e:#}); not trying again for {}s or until `agentlink pair`",
+                                AUTH_COOLDOWN.as_secs()
+                            );
+                            self.pairing.refused(&peer, "ble", AUTH_COOLDOWN);
+                            cooldown = AUTH_COOLDOWN;
                         }
                         Ok(Err(e)) if e.downcast_ref::<NotOurs>().is_some() => {
                             tracing::info!(
@@ -342,6 +385,7 @@ struct Setup {
     cfg: BleConfig,
     write_len: Option<usize>,
     pairing: Arc<Pairing>,
+    known: Arc<Mutex<Known>>,
 }
 
 async fn open(
@@ -436,9 +480,10 @@ async fn open(
         degraded: false,
         last_chunk: chunk,
         pairing: s.pairing,
+        known: s.known,
         relink: seen::relink(),
         heard: false,
-        _guard: guard,
+        guard,
     })
 }
 
@@ -453,10 +498,11 @@ struct BleLink {
     degraded: bool,
     last_chunk: usize,
     pairing: Arc<Pairing>,
+    known: Arc<Mutex<Known>>,
     /// `agentlink pair` asked for a fresh link (seen.rs); followed only until the first frame.
     relink: tokio::sync::watch::Receiver<u64>,
     heard: bool,
-    _guard: ActiveGuard,
+    guard: ActiveGuard,
 }
 
 impl Drop for BleLink {
@@ -474,6 +520,21 @@ impl Drop for BleLink {
 impl Link for BleLink {
     fn peer(&self) -> String {
         label(&self.name, &self.addr)
+    }
+
+    /// The device said hello over this encrypted link and was admitted: connect to it on its own
+    /// from now on.
+    fn served(&mut self, uid: &str) {
+        let peer = Peer {
+            uid: uid.to_ascii_lowercase(),
+            addr: self.addr.to_ascii_uppercase(),
+            key: self.guard.key.clone(),
+        };
+        match lock(&self.known).record(peer, &self.name) {
+            Ok(true) => tracing::info!("ble: {} is a known device now", self.peer()),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("ble: cannot record {} as known: {e}", self.peer()),
+        }
     }
 
     async fn send(&mut self, frame: Vec<u8>) -> anyhow::Result<()> {
@@ -638,6 +699,30 @@ mod tests {
         };
         assert!(own.wants("Pad-1", &[], None));
         assert!(!own.wants("AgentLink-6282", &[], None));
+    }
+
+    #[test]
+    fn only_known_devices_or_the_one_being_paired_are_connected_to() {
+        // (known, pairing, cooling) -> connects
+        assert!(connects(true, false, false), "known, idle");
+        assert!(
+            !connects(true, false, true),
+            "known, cooling down after a failed try"
+        );
+        assert!(
+            !connects(false, false, false),
+            "unknown: listed, never connected"
+        );
+        assert!(!connects(false, false, true));
+        assert!(
+            connects(false, true, false),
+            "unknown, named by `agentlink pair`"
+        );
+        assert!(
+            connects(false, true, true),
+            "a pair window skips the cooldown"
+        );
+        assert!(connects(true, true, true));
     }
 
     #[test]

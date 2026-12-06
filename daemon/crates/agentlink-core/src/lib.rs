@@ -220,7 +220,11 @@ impl Core {
         out.insert("host".into(), json!(ctx.host));
         out.insert("devices".into(), json!(devices));
         // BLE devices that link but are not paired (ble/pairing.rs)
-        out.insert("unpaired".into(), json!(ctx.pairing.status()));
+        // and those in range it has never linked, so does not connect to (ble/known.rs)
+        let mut unpaired = ctx.pairing.status();
+        let unknown = ble::seen::unknown(&unpaired);
+        unpaired.extend(unknown);
+        out.insert("unpaired".into(), json!(unpaired));
         out.extend(ctx.modules().status());
         out.insert("sessions".into(), json!(ctx.registry.snapshot()));
         out.insert("remotes".into(), json!(ctx.registry.remotes()));
@@ -306,7 +310,8 @@ impl Core {
                 cfg.service,
                 cfg.name_prefixes
             );
-            let t = ble::BleTransport::new(cfg, Arc::clone(&ctx.pairing));
+            let t =
+                ble::BleTransport::new(cfg, Arc::clone(&ctx.pairing), ctx.trust_home.as_deref());
             tokio::spawn(accept_loop(Box::new(t), Arc::clone(&ctx)));
         } else {
             tracing::info!("ble transport off (AGENTLINK_BLE)");

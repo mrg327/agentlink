@@ -1,11 +1,13 @@
 //! Core's BLE transport (protocol/transport/ble.md): one GATT service with `rx` and `tx`
-//! characteristics, messages cut into 1-byte-header fragments. The daemon is the central; it links
-//! to every device that advertises the agentlink service, or a name starting `AgentLink-` or
-//! `CrossPoint-` ([`BleConfig`]), and hands each link to the module whose
+//! characteristics, messages cut into 1-byte-header fragments. The daemon is the central; it lists
+//! every device that advertises the agentlink service, or a name starting `AgentLink-` or
+//! `CrossPoint-` ([`BleConfig`]), connects only to those it has linked before and to the one
+//! `agentlink pair` is pairing, and hands each link to the module whose
 //! [`crate::DeviceModule::claims`] takes its hello's device class, or serves it itself.
 //!
 //! - `central.rs` (feature `ble`): scanning, connecting and reconnecting, the write size.
 //! - `frag.rs`: fragmentation and reassembly.
+//! - `known.rs` (feature `ble`): the devices linked before, the only ones connected to on their own.
 //! - `seen.rs`: the devices seen and the pairing window, for `agentlink pair`.
 //! - `pairing.rs`: devices that link but are not paired, for `agentlink status`.
 //!
@@ -18,6 +20,8 @@
 mod central;
 #[cfg(feature = "ble")]
 pub(crate) mod frag;
+#[cfg(feature = "ble")]
+mod known;
 #[cfg_attr(
     not(feature = "ble"),
     expect(

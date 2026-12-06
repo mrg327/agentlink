@@ -33,6 +33,8 @@ struct Seen {
     rssi: Option<i16>,
     last: Instant,
     linked: bool,
+    /// On the known list (known.rs): the transport connects to it on its own.
+    known: bool,
 }
 
 /// The device `agentlink pair` is pairing, by name or address (either may be absent).
@@ -86,8 +88,9 @@ pub fn unavailable(error: Option<String>) {
     with(|s| s.error = error);
 }
 
-/// A device advertising our service, seen in a scan poll.
-pub fn note(id: &str, name: &str, addr: &str, rssi: Option<i16>) {
+/// A device advertising our service, seen in a scan poll; `known` when the transport connects to it
+/// on its own (known.rs).
+pub fn note(id: &str, name: &str, addr: &str, rssi: Option<i16>, known: bool) {
     with(|s| {
         let linked = s.devices.get(id).is_some_and(|w| w.linked);
         s.devices.insert(
@@ -98,6 +101,7 @@ pub fn note(id: &str, name: &str, addr: &str, rssi: Option<i16>) {
                 rssi,
                 last: Instant::now(),
                 linked,
+                known,
             },
         );
     });
@@ -137,6 +141,52 @@ pub fn relink() -> watch::Receiver<u64> {
     rx
 }
 
+/// The devices in range that the transport does not connect to, because this PC has never linked
+/// them (known.rs), as `agentlink status` lists not-paired devices (pairing.rs `Pairing::status`);
+/// a peer in `flagged` already is left out.
+pub fn unknown(flagged: &[Value]) -> Vec<Value> {
+    let v = with(|s| view(s, Instant::now()));
+    // Outside the lock: `pairing` takes it.
+    let mut out = unknown_in(&v, flagged);
+    for u in &mut out {
+        u["pairing"] = json!(pairing(
+            u["name"].as_str().unwrap_or(""),
+            u["addr"].as_str().unwrap_or("")
+        ));
+    }
+    out
+}
+
+/// [`unknown`] from a [`view`].
+fn unknown_in(view: &Value, flagged: &[Value]) -> Vec<Value> {
+    view["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["known"] == false && d["linked"] == false)
+        .filter_map(|d| {
+            let (name, addr) = (d["name"].as_str()?, d["addr"].as_str()?);
+            let peer = format!("{name} [{addr}]");
+            if flagged.iter().any(|f| f["peer"] == peer.as_str()) {
+                return None;
+            }
+            Some(json!({
+                "transport": "ble",
+                "peer": peer,
+                "name": name,
+                "addr": addr,
+                "why": UNKNOWN,
+                "for_s": d["seen_s"],
+                "linked": false,
+                "hint": super::pairing::HINT,
+            }))
+        })
+        .collect()
+}
+
+/// The not-paired reason of a device in range that this PC has never linked.
+const UNKNOWN: &str = "unknown";
+
 /// `{"ctl":"ble_seen"}`.
 pub fn json() -> Value {
     let (mut v, unpaired) = with(|s| (view(s, Instant::now()), s.unpaired.clone()));
@@ -149,7 +199,10 @@ pub fn json() -> Value {
                 w["name"].as_str().unwrap_or(""),
                 w["addr"].as_str().unwrap_or("")
             );
-            w["unpaired"] = unpaired_why(&flags, &peer);
+            w["unpaired"] = match unpaired_why(&flags, &peer) {
+                Value::Null if w["known"] == false && w["linked"] == false => json!(UNKNOWN),
+                why => why,
+            };
         }
     }
     v["watches"] = v["devices"].clone();
@@ -176,6 +229,7 @@ fn view(s: &State, now: Instant) -> Value {
                 "addr": w.addr,
                 "rssi": w.rssi,
                 "linked": w.linked,
+                "known": w.known,
                 "seen_s": now.saturating_duration_since(w.last).as_secs(),
             })
         })
@@ -213,6 +267,7 @@ mod tests {
             rssi: Some(-60),
             last: now.checked_sub(Duration::from_secs(age)).unwrap(),
             linked,
+            known: true,
         };
         let mut s = State {
             running: true,
@@ -231,6 +286,36 @@ mod tests {
         assert_eq!(ids, ["fresh", "held"]);
         assert_eq!(v["ble"], true);
         assert_eq!(v["devices"][0]["seen_s"], 5);
+    }
+
+    #[test]
+    fn devices_never_linked_are_listed_as_unknown() {
+        let now = Instant::now();
+        let d = |name: &str, known, linked| Seen {
+            name: name.into(),
+            addr: "AA:BB:CC:DD:EE:FF".into(),
+            rssi: None,
+            last: now,
+            linked,
+            known,
+        };
+        let mut s = State::default();
+        s.devices
+            .insert("watch".into(), d("AgentLink-6282", true, false));
+        s.devices
+            .insert("reader".into(), d("AgentLink-ECFD", false, false));
+        s.devices
+            .insert("held".into(), d("AgentLink-0001", false, true));
+        s.devices
+            .insert("flagged".into(), d("AgentLink-0002", false, false));
+        let flagged = vec![json!({"peer": "AgentLink-0002 [AA:BB:CC:DD:EE:FF]", "why": "auth"})];
+        let u = unknown_in(&view(&s, now), &flagged);
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0]["name"], "AgentLink-ECFD");
+        assert_eq!(u[0]["peer"], "AgentLink-ECFD [AA:BB:CC:DD:EE:FF]");
+        assert_eq!(u[0]["why"], "unknown");
+        assert_eq!(u[0]["hint"], "agentlink pair");
+        assert_eq!(u[0]["linked"], false);
     }
 
     #[test]

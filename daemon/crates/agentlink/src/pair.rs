@@ -4,7 +4,8 @@
 //! service, or a name starting `AgentLink-` or `CrossPoint-`, can be paired. The daemon says which
 //! devices it sees (`{"ctl":"ble_seen"}`), so the CLI does not scan beside it. Linux drives `BlueZ`
 //! over D-Bus with its own passkey agent (pair/bluez.rs); macOS and Windows show their own passkey
-//! prompt.
+//! prompt. The welcome makes the device known, so the daemon connects to it on its own from then on
+//! (agentlink-core ble/known.rs); a device bonded already keeps its bond, so it needs no passkey.
 
 #[cfg(target_os = "linux")]
 mod bluez;
@@ -191,6 +192,9 @@ pub(crate) fn unpaired_lines(reply: &Value) -> Vec<String> {
                 "no_hello" => "it links but stays silent, as an unpaired device does",
                 "auth" => "the device refused the link for missing pairing",
                 "dropped" => "the device dropped the link before saying hello",
+                "unknown" => {
+                    "this computer has not linked it yet, so does not connect to it on its own"
+                }
                 other => other,
             };
             Some(format!(

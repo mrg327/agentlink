@@ -124,10 +124,17 @@ Which finished sessions buzz on the watch (PROTOCOL §6j, issue 20261126-27b7). 
 
 Core's BLE transport (`agentlink-core/src/ble.rs`, `ble/`, cargo feature `ble`, on by default; issue
 20261205-8702) is the central of protocol/transport/ble.md. It scans for the agentlink service
-(`a9e1f000-7c3b-4d52-9e18-b06a35c4d2f1`, `rx` …f001, `tx` …f002) and also connects to an advertised name
+(`a9e1f000-7c3b-4d52-9e18-b06a35c4d2f1`, `rx` …f001, `tx` …f002) and also lists an advertised name
 starting `AgentLink-` (the StopWatch) or `CrossPoint-` (the Xteink readers); `Core::ble(BleConfig)` replaces
-the UUIDs and prefixes for a device with its own. One link per device, reconnected after 5 s when it drops
-(60 s for a device whose GATT has no agentlink service). After the hello the link goes to the module that
+the UUIDs and prefixes for a device with its own. It connects on its own only to **known** devices, those it
+has linked before (`~/.agentlink/known-ble-devices.txt`, `agentlink-core/src/ble/known.rs`: a device joins once
+its link is admitted after its hello), and to the device an open `agentlink pair` window names; a device it
+only sees is listed by `agentlink pair` and `agentlink status`, never connected to, since connecting makes an
+unbonded device show a passkey nobody answers (issue 20261206-69d9). **Pair each device once with `agentlink
+pair`**, also one bonded and trusted before this list existed (on Linux answer `n` to keep the bond: no
+passkey); until then the log says ``ble: no known devices; run `agentlink pair` once per device``. One link per
+device, reconnected after 5 s when it drops (60 s for a device whose GATT has no agentlink service; 10
+minutes, or until `agentlink pair`, for a known device that refuses the link for missing pairing). After the hello the link goes to the module that
 claims the device's class (SPLIT.md §3.13: the StopWatch's module takes `watch` and `sim`); any other device,
 such as an X4 reader (`desk`), is served by core with the base protocol, if it is trusted (below). Grep the
 log for `ble: connecting to NAME [ADDR] (attempt N)`, `ble linked to …`, `device connected: NAME [ADDR] (ble,
@@ -147,7 +154,8 @@ The list's old name, `trusted-watches.txt`, is still read (both files count; new
 list is empty, the first device over Bluetooth is added; the loopback WebSocket (the simulator) is always
 served. Anything else gets no welcome, no snapshot and no commands, and `agentlink status` lists it with
 `trusted: false`. `agentlink devices` lists both files, `agentlink devices trust UID` and `forget UID` edit
-them; a refused link looks at the list again every 2 s and is served once its uid is listed, otherwise a
+them (`forget` also drops the device from `known-ble-devices.txt`, so the daemon stops connecting to it); a
+refused link looks at the list again every 2 s and is served once its uid is listed, otherwise a
 change applies when the device next connects. `forget` also removes the Bluetooth bond on Linux (BlueZ
 `RemoveDevice`, by the address `agentlink pair` noted in the file or the daemon links the device on) and says
 where to remove it on macOS and Windows. A device should only talk over an encrypted link paired with the
@@ -163,17 +171,22 @@ core's BLE transport links. It asks the daemon which devices its BLE transport s
 Bluetooth on or to remove an old bond, calls `Device1.Pair()`, reads the six digits from the terminal
 (`Enter the 6 digits shown on the device:`, three tries at wrong digits), and sets `Trusted`. macOS and
 Windows show their own passkey prompt when the daemon's link asks for encryption. Either way it then sends
-`{"ctl":"ble_pair"}`: for 3 minutes that device skips the reconnect cooldown, gets a 90 s connect timeout,
+`{"ctl":"ble_pair"}`: for 3 minutes the daemon connects to that device even though it is not known yet, it
+skips the reconnect cooldown, gets a 90 s connect timeout,
 and a link that has not said hello yet is dropped and remade, so the device sends a fresh Security Request.
 Last it polls `agentlink status` until the device is welcomed, adding its uid to `trusted-devices.txt` (with
-the name and address as the comment) if the daemon refused it. On failure it says why in plain words (no
+the name and address as the comment) if the daemon refused it; the welcome makes it a known device. Against a
+device already bonded it keeps the bond when asked (`n` on Linux; macOS and Windows ask nothing), so it links
+and records the device without a passkey. On failure it says why in plain words (no
 adapter, Bluetooth off, BlueZ not running, digits wrong, timed out) and prints the manual steps.
 `--json` prints `{ok, name, addr, uid, welcomed}`.
 
 A device that is not paired with this PC links over Bluetooth but never says hello, so the daemon flags it
 (`agentlink-core/src/ble/pairing.rs`, issue 20261127-f77e) when the link sends no hello within 8 s, when a GATT
 step fails with insufficient authentication or encryption, or when the device drops the link before its hello.
-It logs that once per device and `agentlink status` shows it until a hello clears it (90 s after its last link):
+It logs that once per device and `agentlink status` shows it until a hello clears it (90 s after its last link,
+10 minutes for an auth refusal). A device in range that the daemon has never linked shows the same way (`why`:
+`unknown`), since it is not connected to until `agentlink pair`:
 
 ```text
 devices: 0
@@ -182,7 +195,7 @@ devices: 0
 ```
 
 `devices:` counts only the watches served. `--json` has the flags under `unpaired` (`transport`, `peer`,
-`name`, `addr`, `why`: `no_hello` / `auth` / `dropped`, `for_s`, `linked`, `hint`) and untrusted watches
+`name`, `addr`, `why`: `no_hello` / `auth` / `dropped` / `unknown`, `for_s`, `linked`, `hint`) and untrusted watches
 in `devices` with `trusted: false`. While `agentlink pair` waits on a watch (its `ble_pair` window), the
 watch's entry has `pairing: true` and reads `pairing (agentlink pair is waiting for the passkey)` instead;
 `ble_seen` lists them under `devices` (and `watches`, for an older `agentlink-pair`) with each one's `unpaired` reason, which `agentlink pair` prints before it pairs. There is
@@ -191,6 +204,7 @@ only) watches WebSocket links the same way.
 
 ## Files written
 
+- `~/.agentlink/known-ble-devices.txt`: the BLE devices the daemon connects to on its own, `uid<TAB>address<TAB>peripheral id # name, date` (`agentlink-core/src/ble/known.rs`).
 - `~/.agentlink/trace/YYYY-MM-DD.jsonl`: `{ts_us, ts, src, dir, kind, sid?, rid?, msg, bytes?}` for every hook event, registry transition and protocol message (decoded JSON plus raw hex).
 - `~/.agentlink/audit.jsonl`: append-only record of focus actions and approval decisions.
 - `~/.agentlink/power-reports.csv`: one row per watch power report (columns in docs/design/POWER.md).

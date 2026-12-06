@@ -485,8 +485,10 @@ pub async fn run_link(
     {
         return Ok(());
     }
-    // USB first: core's own device on BLE waits while it is on USB too (arbiter.rs).
     let uid = hex::encode(hello.1.dev.uid);
+    // Admitted after its hello: BLE connects to this device on its own from now on.
+    c.link.served(&uid);
+    // USB first: core's own device on BLE waits while it is on USB too (arbiter.rs).
     let yields = c.served.owner.is_core() && transport == "ble";
     if yields && !standby(&shared, &mut c, &info, &uid).await? {
         return Ok(());

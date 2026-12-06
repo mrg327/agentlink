@@ -2,7 +2,8 @@
 //! `trusted-devices.txt` in the agentlink home, one device uid (hex) per line; the daemon reads it on
 //! every connection (agentlink-core trust.rs), so a change applies when the device next connects.
 //! The list's old name, `trusted-watches.txt`, is still read (both files count), never added to,
-//! and a uid is forgotten from both.
+//! and a uid is forgotten from both. Forgetting also drops the device from `known-ble-devices.txt`
+//! (agentlink-core ble/known.rs), so the daemon no longer connects to it on its own.
 
 use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,8 @@ use std::path::{Path, PathBuf};
 /// The list (written to) and its old name (read), as agentlink-core trust.rs names them.
 const FILE: &str = "trusted-devices.txt";
 const LEGACY_FILE: &str = "trusted-watches.txt";
+/// The BLE devices the daemon connects to on its own (agentlink-core ble/known.rs): `uid<TAB>…`.
+const KNOWN_FILE: &str = "known-ble-devices.txt";
 
 fn files(home: &Path) -> [PathBuf; 2] {
     [home.join(FILE), home.join(LEGACY_FILE)]
@@ -160,11 +163,26 @@ fn remove_from(home: &Path, u: &str) -> Result<Vec<String>> {
     Ok(gone)
 }
 
+/// Removes `uid`'s lines from the known BLE devices; the lines removed.
+fn drop_known(home: &Path, u: &str) -> Result<Vec<String>> {
+    let p = home.join(KNOWN_FILE);
+    let text = std::fs::read_to_string(&p).unwrap_or_default();
+    let (out, kept): (Vec<&str>, Vec<&str>) = text.lines().partition(|l| {
+        let uid = l.split('#').next().unwrap_or("").split('\t').next();
+        uid.is_some_and(|x| x.trim().eq_ignore_ascii_case(u))
+    });
+    if !out.is_empty() {
+        std::fs::write(&p, kept.join("\n") + "\n")?;
+    }
+    Ok(out.into_iter().map(str::to_owned).collect())
+}
+
 /// Removes a device from the list.
 pub fn forget(uid: &str) -> Result<()> {
     let u = check_uid(uid)?;
     let home = crate::home();
-    let gone = remove_from(&home, &u)?;
+    let mut gone = remove_from(&home, &u)?;
+    gone.extend(drop_known(&home, &u)?);
     if gone.is_empty() {
         bail!("{u} is not in {}", home.join(FILE).display());
     }
@@ -247,6 +265,30 @@ mod tests {
         assert_eq!(addresses(&gone.join("\n")), ["28:84:85:44:62:82"]);
         assert_eq!(parse(&read_all(&home)), ["c0ffee"]);
         assert!(remove_from(&home, "2884854462820000").unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Forgetting a device stops the daemon connecting to it on its own: its known line goes.
+    #[test]
+    fn forget_drops_the_known_ble_device() {
+        let home = scratch("known");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join(KNOWN_FILE),
+            "# BLE devices\n\
+             2884854462820000\t28:84:85:44:62:82\tPeripheralId(watch) # AgentLink-6282, 2026-12-06\n\
+             c0ffee\tAA:BB:CC:DD:EC:FD\tPeripheralId(reader) # AgentLink-ECFD, 2026-12-06\n",
+        )
+        .unwrap();
+        let gone = drop_known(&home, "C0FFEE").unwrap();
+        assert_eq!(addresses(&gone.join("\n")), ["AA:BB:CC:DD:EC:FD"]);
+        let left = std::fs::read_to_string(home.join(KNOWN_FILE)).unwrap();
+        assert!(
+            left.starts_with("# BLE devices\n2884854462820000\t"),
+            "{left}"
+        );
+        assert!(!left.contains("c0ffee"));
+        assert!(drop_known(&home, "c0ffee").unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&home);
     }
 }

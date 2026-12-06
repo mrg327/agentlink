@@ -46,6 +46,8 @@ struct Entry {
     since: Instant,
     /// When the link ended; `None` while it is open.
     ended: Option<Instant>,
+    /// Shown until then even after [`LINGER`]: the transport does not retry the device before.
+    hold: Option<Instant>,
 }
 
 /// The not-paired devices, keyed by link peer (`name [address]` on BLE).
@@ -105,6 +107,7 @@ impl Pairing {
                 why,
                 since: now,
                 ended: None,
+                hold: None,
             },
         );
         true
@@ -119,6 +122,21 @@ impl Pairing {
         let mut e = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = e.get_mut(peer) {
             entry.ended.get_or_insert(now);
+        }
+    }
+
+    /// The device refused `peer`'s link for missing pairing, and the transport will not try it again
+    /// for `retry`: the flag shows that long, not just for [`LINGER`].
+    pub fn refused(&self, peer: &str, transport: &'static str, retry: Duration) {
+        self.flag(peer, transport, Why::Auth);
+        self.refused_at(peer, Instant::now(), retry);
+    }
+
+    fn refused_at(&self, peer: &str, now: Instant, retry: Duration) {
+        let mut e = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = e.get_mut(peer) {
+            entry.ended.get_or_insert(now);
+            entry.hold = Some(now + retry);
         }
     }
 
@@ -148,7 +166,10 @@ impl Pairing {
         let e = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         let mut shown: Vec<_> = e
             .iter()
-            .filter(|(_, x)| x.ended.is_none_or(|t| now.duration_since(t) < LINGER))
+            .filter(|(_, x)| {
+                x.ended.is_none_or(|t| now.duration_since(t) < LINGER)
+                    || x.hold.is_some_and(|h| now < h)
+            })
             .collect();
         shown.sort_by_key(|(_, x)| x.since);
         shown
@@ -264,6 +285,22 @@ mod tests {
         assert_eq!(p.status_at(later)[0]["for_s"], 0);
         p.hello(PEER);
         assert!(p.flag_at(PEER, "ble", Why::Dropped, later));
+    }
+
+    #[test]
+    fn a_refused_device_stays_flagged_while_it_is_not_retried() {
+        let p = Pairing::default();
+        let t = Instant::now();
+        let retry = LINGER * 7;
+        p.flag_at(PEER, "ble", Why::Auth, t);
+        p.refused_at(PEER, t, retry);
+        let s = p.status_at(t + LINGER * 3);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0]["why"], "auth");
+        assert_eq!(s[0]["linked"], false);
+        assert!(shown(&p, t + retry).is_empty());
+        p.hello(PEER);
+        assert!(shown(&p, t).is_empty());
     }
 
     #[test]

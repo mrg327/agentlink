@@ -24,4 +24,8 @@ pub trait Link: Send {
 
     /// Next frame, or `None` when the peer closed. Must be cancel-safe (used in `select!`).
     async fn recv(&mut self) -> anyhow::Result<Option<Vec<u8>>>;
+
+    /// The device said hello (its `uid` in hex) and was admitted: the link is authenticated and
+    /// trusted. A transport that connects on its own remembers the device here (BLE: ble/known.rs).
+    fn served(&mut self, _uid: &str) {}
 }
