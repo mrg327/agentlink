@@ -580,7 +580,7 @@ items 1-2 exist.
 passkey, say) the Security Request fails, the BLE link stays up and the watch never sends `hello`. The
 daemon flags such a link as not paired when no `hello` comes within 8 s, when a GATT step fails with
 insufficient authentication or encryption, or when the watch drops the link before its `hello`; it logs it
-once per watch and `agentlink status` shows `watch <name> (BLE) not paired: run agentlink pair` until a
+once per watch and `agentlink status` shows `device <name> (BLE) not paired: run agentlink pair` until a
 `hello` clears it (`agentlink-core/src/ble/pairing.rs`, issue 20261127-f77e; core's since 20261205-8702). Only the name and address are kept.
 
 ## 9. Sizing sanity (StopWatch over BLE)

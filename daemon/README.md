@@ -177,8 +177,8 @@ It logs that once per device and `agentlink status` shows it until a hello clear
 
 ```text
 devices: 0
-  watch AgentLink-1234 (BLE) not paired: run agentlink pair
-  watch AgentLink-5678 (BLE) not trusted: run agentlink devices trust 0102030405060708
+  device AgentLink-1234 (BLE) not paired: run agentlink pair
+  device AgentLink-5678 (BLE) not trusted: run agentlink devices trust 0102030405060708
 ```
 
 `devices:` counts only the watches served. `--json` has the flags under `unpaired` (`transport`, `peer`,
