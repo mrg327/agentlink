@@ -1,11 +1,11 @@
 ---
 id: 20261205-8702
 title: Generic BLE transport in core
-status: open
+status: claimed
 severity: med
 area: daemon
 platforms: any
-owner:
+owner: claude-cloud@cloud
 created: 2026-12-05T07:50:13Z
 reporter: claude-code/cloud@cloud
 reported_on: linux-x86_64
@@ -29,3 +29,4 @@ Rest of 20261205-9e39: the BLE transport (fragmentation, seen list, pairing hook
 ## Log
 
 - 2026-12-05T07:50:13Z · claude-code/cloud@cloud · linux-x86_64 · a62f913: filed
+- 2026-12-06T03:09:55Z · claude-cloud@cloud · linux-x86_64 · 6251649: claimed
