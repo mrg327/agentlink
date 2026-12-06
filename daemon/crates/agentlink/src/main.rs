@@ -1,15 +1,18 @@
 //! agentlink: the CLI window into the daemon (DESIGN §0: auditability).
 //!
 //! A command it does not have runs as `agentlink-<name>` from next to this binary or from `PATH`,
-//! as git does, so a device adds its own commands (the watch's `pair`, `ota`, ...) without core
-//! carrying them (docs/design/SPLIT.md §3.4). `agentlink --help` lists the ones it finds.
+//! as git does, so a device adds its own commands (the watch's `ota`, `power`, ...) without core
+//! carrying them (docs/design/SPLIT.md §3.4). `agentlink --help` lists the ones it finds. Pairing
+//! over Bluetooth (`pair`, `devices`) is core's, for every device on core's BLE transport.
 
 #![forbid(unsafe_code)]
 
+mod devices;
 mod external;
 mod graph;
 mod hooks;
 mod notify;
+mod pair;
 mod remote;
 mod remotes;
 mod shell_init;
@@ -96,9 +99,40 @@ enum Cmd {
         #[arg(value_enum)]
         mode: Option<notify::Mode>,
     },
+    /// Pair a Bluetooth device: type the 6 digits it shows, and it is bonded, trusted and linked
+    /// (PROTOCOL.md §8). Any device advertising the agentlink service, or named `AgentLink-…` or
+    /// `CrossPoint-…`.
+    Pair {
+        /// The device's advertised name (AgentLink-XXXX, CrossPoint-XXXX); needed when several are
+        /// near.
+        #[arg(long)]
+        name: Option<String>,
+        /// The device's Bluetooth address (AA:BB:CC:DD:EE:FF).
+        #[arg(long)]
+        address: Option<String>,
+    },
+    /// The devices served over Bluetooth (PROTOCOL.md §8); with no subcommand, list them.
+    Devices {
+        #[command(subcommand)]
+        cmd: Option<DevicesCmd>,
+    },
     /// A device's command: runs `agentlink-<name>` with the rest of the arguments.
     #[command(external_subcommand)]
     External(Vec<OsString>),
+}
+
+#[derive(Subcommand)]
+enum DevicesCmd {
+    /// Serve this device over Bluetooth (its uid, as `agentlink status` shows it).
+    Trust {
+        /// The device's uid (hex).
+        uid: String,
+    },
+    /// Stop serving this device over Bluetooth, and remove its Bluetooth bond where the OS lets us.
+    Forget {
+        /// The device's uid (hex).
+        uid: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -240,6 +274,15 @@ fn main() -> Result<()> {
             None => ssh::run(port.unwrap_or(remotes::DEFAULT_PORT), &dest, &[], &args),
         },
         Cmd::ShellInit { shell } => shell_init::run(&shell),
+        Cmd::Pair { name, address } => pair::run(cli.json, &pair::Opts { name, address }),
+        Cmd::Devices { cmd } => match cmd {
+            None => {
+                devices::list(cli.json);
+                Ok(())
+            }
+            Some(DevicesCmd::Trust { uid }) => devices::trust(&uid),
+            Some(DevicesCmd::Forget { uid }) => devices::forget(&uid),
+        },
         Cmd::External(args) => external::run(&args, cli.json),
     }
 }
@@ -283,13 +326,32 @@ mod tests {
 
     #[test]
     fn an_unknown_command_is_a_device_command() {
-        let c = Cli::try_parse_from(["agentlink", "--json", "pair", "--name", "AgentLink-1A2B"])
-            .unwrap();
+        let c = Cli::try_parse_from(["agentlink", "--json", "ota", "build/agentlink.bin"]).unwrap();
         assert!(c.json);
         let Cmd::External(args) = c.cmd else {
             panic!("not external")
         };
-        assert_eq!(args, ["pair", "--name", "AgentLink-1A2B"]);
+        assert_eq!(args, ["ota", "build/agentlink.bin"]);
+    }
+
+    /// Pairing is core's (issue 20261205-8702), for any BLE device: not a device command.
+    #[test]
+    fn pair_and_devices_are_cores() {
+        let c = Cli::try_parse_from(["agentlink", "--json", "pair", "--name", "CrossPoint-00A2"])
+            .unwrap();
+        assert!(c.json);
+        let Cmd::Pair { name, address } = c.cmd else {
+            panic!("not pair")
+        };
+        assert_eq!((name.as_deref(), address), (Some("CrossPoint-00A2"), None));
+        let c = Cli::try_parse_from(["agentlink", "devices", "--json", "trust", "ab12"]).unwrap();
+        assert!(c.json);
+        assert!(matches!(
+            c.cmd,
+            Cmd::Devices {
+                cmd: Some(DevicesCmd::Trust { .. })
+            }
+        ));
     }
 
     #[test]

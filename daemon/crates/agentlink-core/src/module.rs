@@ -11,7 +11,8 @@
 //! hooks (`admit`, `readmit`, `on_hello`, `on_link`, `on_message`, `outbound`, `link_down`, the
 //! hold) run for that link only; no other module sees it. A link no module claims is served by core
 //! itself with the base protocol: admitted on `usb` (a cable is physical, like the watch's
-//! USB-first rule) and `ws` (loopback only), refused on any other transport.
+//! USB-first rule), `ws` (loopback only) and `ble` when the device is trusted ([`crate::trust`]),
+//! refused on any other transport.
 //!
 //! ```
 //! use agentlink_core::{Admit, DeviceModule, LinkInfo};
@@ -163,8 +164,8 @@ pub trait DeviceModule: Send + Sync {
     /// A short name for logs.
     fn name(&self) -> &'static str;
 
-    /// The transports the host accepts links on, beside core's own (WebSocket, and USB with the
-    /// `usb` feature).
+    /// The transports the host accepts links on, beside core's own (WebSocket, USB with the `usb`
+    /// feature, BLE with the `ble` feature).
     fn transports(&self) -> Vec<Box<dyn Transport>> {
         Vec::new()
     }
@@ -174,7 +175,8 @@ pub trait DeviceModule: Send + Sync {
     ///
     /// Asked on each hello. The first module, in registration order, that claims a link owns it,
     /// and its per-link hooks run for that link only. A link no module claims is served by core's
-    /// generic path (base protocol; admitted on `usb` and `ws`, refused elsewhere). A new hello on
+    /// generic path (base protocol; admitted on `usb` and `ws`, on `ble` when trusted, refused
+    /// elsewhere). A new hello on
     /// a live link that would change its owner ends the link. By default a module claims nothing.
     fn claims(&self, _link: &LinkInfo, _hello: &Hello) -> bool {
         false

@@ -3,9 +3,10 @@
 //! sources (hooks, …) → registry → device links (USB, BLE, WebSocket), with everything traced to
 //! `~/.agentlink/trace/`. A device plugs in as a [`DeviceModule`]; core's protocol host speaks to
 //! every link, so admission, privacy filtering and tracing apply to whatever a module sends. Core
-//! has two transports of its own: the WebSocket (loopback only) and, with the `usb` feature (on by
-//! default), USB serial. A device that speaks the base protocol over either needs no module: a link
-//! no module claims ([`DeviceModule::claims`]) is served by core.
+//! has three transports of its own: the WebSocket (loopback only), USB serial (feature `usb`) and
+//! BLE (feature `ble`), both features on by default. A device that speaks the base protocol over
+//! any of them needs no module: a link no module claims ([`DeviceModule::claims`]) is served by
+//! core, on BLE only when the device is trusted ([`trust`]).
 //!
 //! A daemon with a device is a few lines (the `agentlinkd` binary is this, with the StopWatch):
 //!
@@ -30,7 +31,9 @@
 
 #![warn(missing_docs)]
 
+mod arbiter;
 mod ask;
+mod ble;
 mod broker;
 mod copilot_desktop;
 mod ctx;
@@ -68,13 +71,19 @@ mod ws;
 
 pub mod text;
 mod transport;
+pub mod trust;
 
+#[cfg(feature = "ble")]
+pub use ble::{BleConfig, NAME_PREFIXES, RX_UUID, SERVICE_UUID, TX_UUID};
 pub use module::{
     Admit, Ctl, Device, DeviceModule, Host, LinkInfo, LinkTx, PreHello, Stream, ToLink, CAPS_MINOR,
 };
 pub use transport::{Link, Transport};
 #[cfg(feature = "usb")]
 pub use usb::{UsbId, ESP_USB_JTAG};
+/// The UUID type of [`BleConfig`].
+#[cfg(feature = "ble")]
+pub use uuid::Uuid;
 
 use anyhow::Result;
 use ctx::CoreCtx;
@@ -93,6 +102,9 @@ pub struct Core {
     /// The USB ids core's USB transport opens ports for.
     #[cfg(feature = "usb")]
     usb_ids: Arc<std::sync::Mutex<Vec<UsbId>>>,
+    /// What core's BLE transport looks for.
+    #[cfg(feature = "ble")]
+    ble: Arc<std::sync::Mutex<BleConfig>>,
 }
 
 impl std::fmt::Debug for Core {
@@ -113,29 +125,36 @@ impl Core {
     /// Core state from the environment (`AGENTLINK_HOME`, …), tracing to its home. Nothing listens
     /// until [`Core::run`].
     pub fn new() -> Self {
-        Self::with_trace(trace::Trace::new(paths::trace_dir(), paths::audit_log()))
+        Self::with_trace(
+            trace::Trace::new(paths::trace_dir(), paths::audit_log()),
+            Some(paths::home()),
+        )
     }
 
-    /// Like [`Core::new`], but writes no trace and no audit log: for tests and tools.
+    /// Like [`Core::new`], but writes no trace, no audit log and no trusted-devices list (a device
+    /// core serves on BLE is judged against an empty list): for tests and tools.
     pub fn untraced() -> Self {
-        Self::with_trace(trace::Trace::null())
+        Self::with_trace(trace::Trace::null(), None)
     }
 
-    fn with_trace(trace: trace::Trace) -> Self {
+    fn with_trace(trace: trace::Trace, trust_home: Option<std::path::PathBuf>) -> Self {
         let registry = Arc::new(registry::Registry::new(trace.clone()));
         let broker = Arc::new(broker::Broker::new(Arc::clone(&registry)));
-        let ctx = Arc::new(CoreCtx::new(
+        let mut ctx = CoreCtx::new(
             registry,
             broker,
             trace,
             focus::default_driver(),
             focus::default_scroll_driver(),
-        ));
+        );
+        ctx.trust_home = trust_home;
         Core {
-            ctx,
+            ctx: Arc::new(ctx),
             started: registry::now_unix(),
             #[cfg(feature = "usb")]
             usb_ids: Arc::new(std::sync::Mutex::new(vec![ESP_USB_JTAG])),
+            #[cfg(feature = "ble")]
+            ble: Arc::default(),
         }
     }
 
@@ -148,6 +167,14 @@ impl Core {
         if !ids.contains(&id) {
             ids.push(id);
         }
+    }
+
+    /// Replaces what core's BLE transport looks for: by default the agentlink service and
+    /// characteristics ([`SERVICE_UUID`], [`RX_UUID`], [`TX_UUID`]) and the names in
+    /// [`NAME_PREFIXES`]. For a device with UUIDs of its own; call it before [`Core::run`].
+    #[cfg(feature = "ble")]
+    pub fn ble(&self, cfg: BleConfig) {
+        *self.ble.lock().unwrap_or_else(PoisonError::into_inner) = cfg;
     }
 
     /// What a module gets from core: its home, the trace, the requests waiting.
@@ -192,6 +219,8 @@ impl Core {
         );
         out.insert("host".into(), json!(ctx.host));
         out.insert("devices".into(), json!(devices));
+        // BLE devices that link but are not paired (ble/pairing.rs)
+        out.insert("unpaired".into(), json!(ctx.pairing.status()));
         out.extend(ctx.modules().status());
         out.insert("sessions".into(), json!(ctx.registry.snapshot()));
         out.insert("remotes".into(), json!(ctx.registry.remotes()));
@@ -203,8 +232,9 @@ impl Core {
     }
 
     /// Runs the daemon until Ctrl-C or SIGTERM: the hook socket, the WebSocket transport, the USB
-    /// transport (feature `usb`, unless `AGENTLINK_USB=0`) and every module's transports, and the
-    /// protocol host on every link. The caller sets up logging (`tracing`).
+    /// transport (feature `usb`, unless `AGENTLINK_USB=0`), the BLE transport (feature `ble`, unless
+    /// `AGENTLINK_BLE=0`) and every module's transports, and the protocol host on every link. The
+    /// caller sets up logging (`tracing`).
     ///
     /// # Errors
     ///
@@ -263,6 +293,23 @@ impl Core {
             tracing::info!("usb transport looking for {ids:04x?}");
             let t = usb::UsbTransport::new(ids);
             tokio::spawn(accept_loop(Box::new(t), Arc::clone(&ctx)));
+        }
+        #[cfg(feature = "ble")]
+        if ble::enabled() {
+            let cfg = self
+                .ble
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            tracing::info!(
+                "ble transport looking for service {} or names {:?}",
+                cfg.service,
+                cfg.name_prefixes
+            );
+            let t = ble::BleTransport::new(cfg, Arc::clone(&ctx.pairing));
+            tokio::spawn(accept_loop(Box::new(t), Arc::clone(&ctx)));
+        } else {
+            tracing::info!("ble transport off (AGENTLINK_BLE)");
         }
         for t in modules.transports() {
             tokio::spawn(accept_loop(t, Arc::clone(&ctx)));

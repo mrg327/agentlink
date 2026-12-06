@@ -163,7 +163,13 @@ where
                 attach_guard = guard.or(attach_guard); // dropping the old guard closes it
                 Some(reply)
             }
-            // a device module's request (`ota`, `bench`, `ble_seen`, `ble_pair`, …)
+            // core's BLE transport: the devices it sees, and the pairing window (ble/seen.rs)
+            Some("ble_seen") => Some(crate::ble::seen::json()),
+            Some("ble_pair") => Some(crate::ble::seen::want(crate::ble::seen::Want {
+                name: v["name"].as_str().map(str::to_owned),
+                addr: v["addr"].as_str().map(str::to_owned),
+            })),
+            // a device module's request (`ota`, `bench`, …)
             Some(name) => match env.modules.ctl(name, &v) {
                 Some(Ctl::Reply(reply)) => Some(reply),
                 Some(Ctl::Stream(start)) => {

@@ -64,7 +64,7 @@ for your password to trust it for code signing. From then on `install` signs wit
 (remove the old agentlinkd entry under Privacy & Security > Accessibility, then allow it again) rebuilds keep
 the grants.
 
-Environment: `AGENTLINK_HOME` (default `~/.agentlink`), `AGENTLINK_ANSWER_WINDOW_S` (daemon: how long a blocking hook holds the terminal prompt for the watch, default 60, 5-300, 0 = never; also `~/.agentlink/answer_window`, read per request; see docs/design/ANSWER-WINDOW.md), `AGENTLINK_PRESENCE` (daemon: `on`/`off`, optionally with the idle limit in seconds, also `~/.agentlink/presence`; off = alerts and the window as before presence; see docs/design/PRESENCE.md), `AGENTLINK_KEEP_AWAKE` (daemon: `ac` (default), `always`, `off`; whether to hold an idle-sleep inhibitor while a session works or a job runs, also `~/.agentlink/keep_awake`), `AGENTLINK_PRESENCE_FILE` (TEST ONLY: a file that stands in for the presence and power sources, see PRESENCE.md section 4), `AGENTLINK_WAIT_MS` (hook: pins that hook's window, max 300000; an older daemon's whole window, default 15000), `AGENTLINK_WS_ADDR` (default `127.0.0.1:7878`, loopback only: another address is refused at start, PROTOCOL.md §8.4), `AGENTLINK_USB=0` / `AGENTLINK_BLE=0` (disable a transport), `AGENTLINK_USB_PORT` (a serial port or a pty instead of discovery), `AGENTLINK_USB_IDS` (`vid:pid,…` in hex, default `303a:1001`), `AGENTLINK_BLE_NAME`, `AGENTLINK_BLE_WRITE_LEN` (see below), `AGENTLINK_PIPE` (Windows hook pipe name; default `\\.\pipe\agentlink-<USERNAME>-<fnv64 of socket path>`), `AGENTLINK_REMOTE` (hook: `tcp:<loopback>:<port>`, see docs/design/REMOTE.md), `AGENTLINK_SSH`, `RUST_LOG`.
+Environment: `AGENTLINK_HOME` (default `~/.agentlink`), `AGENTLINK_ANSWER_WINDOW_S` (daemon: how long a blocking hook holds the terminal prompt for the watch, default 60, 5-300, 0 = never; also `~/.agentlink/answer_window`, read per request; see docs/design/ANSWER-WINDOW.md), `AGENTLINK_PRESENCE` (daemon: `on`/`off`, optionally with the idle limit in seconds, also `~/.agentlink/presence`; off = alerts and the window as before presence; see docs/design/PRESENCE.md), `AGENTLINK_KEEP_AWAKE` (daemon: `ac` (default), `always`, `off`; whether to hold an idle-sleep inhibitor while a session works or a job runs, also `~/.agentlink/keep_awake`), `AGENTLINK_PRESENCE_FILE` (TEST ONLY: a file that stands in for the presence and power sources, see PRESENCE.md section 4), `AGENTLINK_WAIT_MS` (hook: pins that hook's window, max 300000; an older daemon's whole window, default 15000), `AGENTLINK_WS_ADDR` (default `127.0.0.1:7878`, loopback only: another address is refused at start, PROTOCOL.md §8.4), `AGENTLINK_USB=0` / `AGENTLINK_BLE=0` (disable a transport), `AGENTLINK_USB_PORT` (a serial port or a pty instead of discovery), `AGENTLINK_USB_IDS` (`vid:pid,…` in hex, default `303a:1001`), `AGENTLINK_BLE_NAME` (link only the BLE device advertising this whole name), `AGENTLINK_BLE_WRITE_LEN` (see below), `AGENTLINK_PIPE` (Windows hook pipe name; default `\\.\pipe\agentlink-<USERNAME>-<fnv64 of socket path>`), `AGENTLINK_REMOTE` (hook: `tcp:<loopback>:<port>`, see docs/design/REMOTE.md), `AGENTLINK_SSH`, `RUST_LOG`.
 
 BLE write size: each write-without-response carries ATT MTU − 3 bytes (fragment header included), read per frame from btleplug's negotiated MTU (CoreBluetooth: `maximumWriteValueLength(.withoutResponse)` + 3, sampled after service discovery; BlueZ: the characteristic's `MTU`; WinRT: `GattSession.MaxPduSize`). It is clamped to 20…244 B: 244 matches the firmware's MTU of 247, and a backend that has not seen the MTU exchange reports 23, which gives the old 20 B. If a larger write fails, the frame is resent at 20 B and the link stays at 20 B. Older firmware is unaffected: fragments are reassembled by header, not size, and every firmware build negotiates MTU 247. `AGENTLINK_BLE_WRITE_LEN=<2..244>` pins the size and disables the fallback. With MTU 247, a 1.5 KB frame takes 7 writes instead of 79. `RUST_LOG=agentlinkd=debug` logs `ble tx N B in K writes of <= C B` per frame and `ble rx N B in K notifications`.
 
@@ -120,39 +120,60 @@ Which finished sessions buzz on the watch (PROTOCOL §6j, issue 20261126-27b7). 
 
 `agentlink power [--hours H | --all] [--device <id>] [--csv FILE]` reads `~/.agentlink/power-reports.csv`, where the daemon logs every `power` report a watch with proto 0.19 sends (PROTOCOL §6f, docs/design/POWER.md): the battery now (volts, a LiPo open-circuit estimate), the discharge per hour since the last unplug, and each power state's share of the time and fitted drain; `--json` too. `agentlink status` shows each device's last report. The daemon never writes `~/.agentlink/power.csv`. End to end: `python3 daemon/tools/power_e2e.py` in the StopWatch's repository.
 
-## Trusted watches
+## BLE
 
-Any device can advertise an `AgentLink-` name, so the daemon serves a Bluetooth watch only when it is in
-`~/.agentlink/trusted-watches.txt` (one device uid per line; PROTOCOL.md §8, `agentlink-stopwatch/src/trust.rs`). A
-watch on USB is added on its own; while the list is empty, the first watch over Bluetooth is added; the
-simulator on 127.0.0.1 is always served. Anything else gets no welcome, no snapshot and no commands, and
-`agentlink status` lists it with `trusted: false`. `agentlink devices` lists the file, `agentlink devices trust
-UID` and `forget UID` edit it; a refused link looks at the file again every 2 s and is served once its uid is
-listed, otherwise a change applies when the watch next connects. `forget` also removes the Bluetooth bond on
-Linux (BlueZ `RemoveDevice`, by the address `agentlink pair` noted in the file or the daemon links the watch
-on) and says where to remove it on macOS and Windows. The watch itself only talks over an encrypted link
-paired with the passkey on its screen. End to end: `daemon/tools/trust_e2e.py` in the StopWatch's repository.
+Core's BLE transport (`agentlink-core/src/ble.rs`, `ble/`, cargo feature `ble`, on by default; issue
+20261205-8702) is the central of protocol/transport/ble.md. It scans for the agentlink service
+(`a9e1f000-7c3b-4d52-9e18-b06a35c4d2f1`, `rx` …f001, `tx` …f002) and also connects to an advertised name
+starting `AgentLink-` (the StopWatch) or `CrossPoint-` (the Xteink readers); `Core::ble(BleConfig)` replaces
+the UUIDs and prefixes for a device with its own. One link per device, reconnected after 5 s when it drops
+(60 s for a device whose GATT has no agentlink service). After the hello the link goes to the module that
+claims the device's class (SPLIT.md §3.13: the StopWatch's module takes `watch` and `sim`); any other device,
+such as an X4 reader (`desk`), is served by core with the base protocol, if it is trusted (below). Grep the
+log for `ble: connecting to NAME [ADDR] (attempt N)`, `ble linked to …`, `device connected: NAME [ADDR] (ble,
+served by core)` (or `served by stopwatch`), `ble link to … lost` and `device disconnected: …`.
+
+USB first: a device core serves on both USB and BLE gets one link. Its BLE link waits silent (`device on
+standby: …`) while the same uid is served on USB, and a served BLE link ends when the device says hello on
+USB (`agentlink-core/src/arbiter.rs`). The StopWatch chooses for itself (its firmware answers one link, and
+its firmware updates go over USB), so this applies to links no module claims.
+
+## Trusted devices
+
+Any device can advertise an agentlink name, so the daemon serves a Bluetooth device only when it is in
+`~/.agentlink/trusted-devices.txt` (one device uid per line; PROTOCOL.md §8, `agentlink-core/src/trust.rs`).
+The list's old name, `trusted-watches.txt`, is still read (both files count; new uids go into
+`trusted-devices.txt`), so a watch paired before keeps working. A device on USB is added on its own; while the
+list is empty, the first device over Bluetooth is added; the loopback WebSocket (the simulator) is always
+served. Anything else gets no welcome, no snapshot and no commands, and `agentlink status` lists it with
+`trusted: false`. `agentlink devices` lists both files, `agentlink devices trust UID` and `forget UID` edit
+them; a refused link looks at the list again every 2 s and is served once its uid is listed, otherwise a
+change applies when the device next connects. `forget` also removes the Bluetooth bond on Linux (BlueZ
+`RemoveDevice`, by the address `agentlink pair` noted in the file or the daemon links the device on) and says
+where to remove it on macOS and Windows. A device should only talk over an encrypted link paired with the
+passkey on its screen. The StopWatch's module applies the same list to the links it claims. End to end:
+`daemon/tools/trust_e2e.py` in the StopWatch's repository.
 
 ## Pairing
 
-`agentlink pair [--name AgentLink-XXXX] [--address ADDR]` (PROTOCOL.md §8, `agentlink-stopwatch-cli/src/pair.rs`). It asks
-the daemon which watches its BLE transport sees (`{"ctl":"ble_seen"}`, `agentlink-stopwatch/src/ble/seen.rs`), so the
-CLI never scans beside it, and picks the only one or the named one. Linux: it registers a BlueZ `Agent1`
+`agentlink pair [--name NAME] [--address ADDR]` (PROTOCOL.md §8, `agentlink/src/pair.rs`), for any device
+core's BLE transport links. It asks the daemon which devices its BLE transport sees (`{"ctl":"ble_seen"}`,
+`agentlink-core/src/ble/seen.rs`), so the CLI never scans beside it, and picks the only one or the named one. Linux: it registers a BlueZ `Agent1`
 (KeyboardOnly) over the system D-Bus for the pairing (the `dbus` crate btleplug already links), offers to turn
 Bluetooth on or to remove an old bond, calls `Device1.Pair()`, reads the six digits from the terminal
-(`Enter the 6 digits shown on the watch:`, three tries at wrong digits), and sets `Trusted`. macOS and
+(`Enter the 6 digits shown on the device:`, three tries at wrong digits), and sets `Trusted`. macOS and
 Windows show their own passkey prompt when the daemon's link asks for encryption. Either way it then sends
-`{"ctl":"ble_pair"}`: for 3 minutes that watch skips the reconnect cooldown, gets a 90 s connect timeout,
-and a link that has not said hello yet is dropped and remade, so the watch sends a fresh Security Request.
-Last it polls `agentlink status` until the watch is welcomed, adding its uid to `trusted-watches.txt` (with
+`{"ctl":"ble_pair"}`: for 3 minutes that device skips the reconnect cooldown, gets a 90 s connect timeout,
+and a link that has not said hello yet is dropped and remade, so the device sends a fresh Security Request.
+Last it polls `agentlink status` until the device is welcomed, adding its uid to `trusted-devices.txt` (with
 the name and address as the comment) if the daemon refused it. On failure it says why in plain words (no
 adapter, Bluetooth off, BlueZ not running, digits wrong, timed out) and prints the manual steps.
 `--json` prints `{ok, name, addr, uid, welcomed}`.
 
-A watch that is not paired with this PC links over Bluetooth but never says hello, so the daemon flags it
-(`agentlink-stopwatch/src/pairing.rs`, issue 20261127-f77e) when the link sends no hello within 8 s, when a GATT step
-fails with insufficient authentication or encryption, or when the watch drops the link before its hello. It
-logs that once per watch and `agentlink status` shows it until a hello clears it (90 s after its last link):
+A device that is not paired with this PC links over Bluetooth but never says hello, so the daemon flags it
+(`agentlink-core/src/ble/pairing.rs`, issue 20261127-f77e) when the link sends no hello within 8 s, when a GATT
+step fails with insufficient authentication or encryption, or when the device drops the link before its hello.
+It logs that once per device and `agentlink status` shows it until a hello clears it (90 s after its last link):
 
 ```text
 devices: 0
@@ -164,7 +185,7 @@ devices: 0
 `name`, `addr`, `why`: `no_hello` / `auth` / `dropped`, `for_s`, `linked`, `hint`) and untrusted watches
 in `devices` with `trusted: false`. While `agentlink pair` waits on a watch (its `ble_pair` window), the
 watch's entry has `pairing: true` and reads `pairing (agentlink pair is waiting for the passkey)` instead;
-`ble_seen` gives each watch its `unpaired` reason, which `agentlink pair` prints before it pairs. There is
+`ble_seen` lists them under `devices` (and `watches`, for an older `agentlink-pair`) with each one's `unpaired` reason, which `agentlink pair` prints before it pairs. There is
 no desktop notification. `AGENTLINK_TRUST_WS_AS_BLE` (test
 only) watches WebSocket links the same way.
 
@@ -173,7 +194,8 @@ only) watches WebSocket links the same way.
 - `~/.agentlink/trace/YYYY-MM-DD.jsonl`: `{ts_us, ts, src, dir, kind, sid?, rid?, msg, bytes?}` for every hook event, registry transition and protocol message (decoded JSON plus raw hex).
 - `~/.agentlink/audit.jsonl`: append-only record of focus actions and approval decisions.
 - `~/.agentlink/power-reports.csv`: one row per watch power report (columns in docs/design/POWER.md).
-- `~/.agentlink/trusted-watches.txt`: the watches served over Bluetooth (Trusted watches above).
+- `~/.agentlink/trusted-devices.txt`: the devices served over Bluetooth (Trusted devices above); an older
+  `trusted-watches.txt` is still read.
 - `~/.agentlink/notify`: which finishes buzz on the watch, written by `agentlink notify` (Notify above).
 
 ## Status

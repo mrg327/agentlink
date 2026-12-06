@@ -474,25 +474,38 @@ pub async fn run_link(
         done_buzz: None,
     };
 
-    let Some(hello) = await_hello(&mut c, &info).await? else {
+    let Some(hello) = await_hello(&shared, &mut c, &info).await? else {
         return Ok(());
     };
     // The first module that claims the device owns the link; none: core serves it (SPLIT.md §3.13).
     c.served.owner = c.modules.claim(&info, &hello.1);
     // Admission comes before any session data reaches the link (SPLIT.md §3.7).
-    if c.served.owner.admit(&info, &hello.1) == Admit::Refuse
+    if c.served.owner.admit(&shared, &info, &hello.1) == Admit::Refuse
         && !refuse(&shared, &mut c, &info, &hello.1).await?
     {
+        return Ok(());
+    }
+    // USB first: core's own device on BLE waits while it is on USB too (arbiter.rs).
+    let uid = hex::encode(hello.1.dev.uid);
+    let yields = c.served.owner.is_core() && transport == "ble";
+    if yields && !standby(&shared, &mut c, &info, &uid).await? {
         return Ok(());
     }
     let link_id = shared.next_link.fetch_add(1, Ordering::Relaxed);
     c.served.id = link_id;
     let mut dev_key = None;
     let mut updates = handshake(&shared, &mut c, hello, link_id, &info, &mut dev_key).await?;
+    let _usb = (transport == "usb").then(|| shared.usb.hold(&uid));
     let owner = c.served.owner.name();
     tracing::info!("device connected: {peer} ({transport}, served by {owner})");
 
-    let result = serve(&shared, &mut c, &mut updates, link_id, &info, &mut dev_key).await;
+    let result = tokio::select! {
+        r = serve(&shared, &mut c, &mut updates, link_id, &info, &mut dev_key) => r,
+        () = shared.usb.until(&uid, true), if yields => {
+            tracing::info!("{peer}: the device is on usb now, ending its ble link");
+            Ok(())
+        }
+    };
     if let Some(key) = dev_key {
         let mut devices = shared.devices.lock().unwrap();
         // A newer link for the same device may already have replaced our entry.
@@ -505,10 +518,19 @@ pub async fn run_link(
     result
 }
 
-/// Waits for the link's hello; `None` when the link ends first. A module that watches silent links
-/// (the watch's pairing) hears when the hello is late, arrives, or never comes.
-async fn await_hello(c: &mut Conn, info: &LinkInfo) -> Result<Option<(u64, Hello)>> {
-    let late = c.modules.hello_timeout(info);
+/// Waits for the link's hello; `None` when the link ends first. Core's BLE pairing flags
+/// (ble/pairing.rs) and a module that watches silent links hear when the hello is late, arrives,
+/// or never comes.
+async fn await_hello(
+    shared: &CoreCtx,
+    c: &mut Conn,
+    info: &LinkInfo,
+) -> Result<Option<(u64, Hello)>> {
+    let ble = (crate::trust::judged(info) == "ble").then(|| shared.pairing.hello_timeout());
+    let late = match (c.modules.hello_timeout(info), ble) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
     let timeout = tokio::time::sleep(late.unwrap_or_default());
     tokio::pin!(timeout);
     let mut flagged = false;
@@ -522,6 +544,7 @@ async fn await_hello(c: &mut Conn, info: &LinkInfo) -> Result<Option<(u64, Hello
             },
             () = &mut timeout, if late.is_some() && !flagged => {
                 flagged = true;
+                crate::ble::pre_hello(&shared.pairing, info, PreHello::Late);
                 c.modules.pre_hello(info, PreHello::Late);
             }
         }
@@ -530,8 +553,32 @@ async fn await_hello(c: &mut Conn, info: &LinkInfo) -> Result<Option<(u64, Hello
         Ok(Some(_)) => PreHello::Hello,
         _ => PreHello::Ended,
     };
+    crate::ble::pre_hello(&shared.pairing, info, ev);
     c.modules.pre_hello(info, ev);
     got
+}
+
+/// A BLE link of core's own device while the same device is on USB (arbiter.rs): no welcome, and
+/// what it sends is dropped, until the USB link goes. Returns `true` then, so the link is served
+/// from its hello on, and `false` when the BLE link ends first.
+async fn standby(shared: &CoreCtx, c: &mut Conn, info: &LinkInfo, uid: &str) -> Result<bool> {
+    if !shared.usb.on_usb(uid) {
+        return Ok(true);
+    }
+    let peer = &info.peer;
+    tracing::info!("device on standby: {peer} (ble; device {uid} is served on usb)");
+    loop {
+        tokio::select! {
+            r = c.recv() => if r?.is_none() {
+                tracing::info!("device disconnected: {peer} (standby)");
+                return Ok(false);
+            }, // what it sends meanwhile is dropped unread
+            () = shared.usb.until(uid, false) => {
+                tracing::info!("{peer}: device {uid} left usb, serving it on ble");
+                return Ok(true);
+            }
+        }
+    }
 }
 
 /// How often a refused device's link asks its module again.
@@ -559,7 +606,7 @@ async fn refuse(shared: &CoreCtx, c: &mut Conn, info: &LinkInfo, hello: &Hello) 
                 Err(e) => break Err(e),
             },
             _ = recheck.tick() => {
-                if c.served.owner.readmit(info, hello) {
+                if c.served.owner.readmit(shared, info, hello) {
                     break Ok(true);
                 }
             }
@@ -694,7 +741,7 @@ async fn serve(
                     shared.trace.record(&c.src, Dir::Internal, "rehandshake", None, None, json!({"peer": peer}), None);
                     // a device another module (or core) owns, or a refused one: the link ends
                     let owner = c.modules.claim(info, &h);
-                    if !owner.same(&c.served.owner) || owner.admit(info, &h) == Admit::Refuse {
+                    if !owner.same(&c.served.owner) || owner.admit(shared, info, &h) == Admit::Refuse {
                         return Ok(());
                     }
                     *updates = handshake(shared, c, (id, h), link_id, info, dev_key).await?;
@@ -4476,5 +4523,169 @@ mod tests {
                 assert_eq!(refused, !served, "{case}: {op:?} {reply:?}");
             }
         }
+    }
+
+    /// A fake device on `transport`, peer "test".
+    fn spawn_on(shared: &Arc<CoreCtx>, transport: &'static str) -> Dev {
+        let (to_daemon, rx) = mpsc::unbounded_channel();
+        let (tx, from_daemon) = mpsc::unbounded_channel();
+        let shared = Arc::clone(shared);
+        tokio::spawn(async move {
+            let _ = run_link(shared, Box::new(ChanLink { rx, tx }), transport).await;
+        });
+        Dev {
+            to_daemon,
+            from_daemon,
+        }
+    }
+
+    /// A core whose BLE links must say hello within 50 ms, with its trusted list in a scratch home.
+    fn shared_ble(name: &str) -> (Arc<CoreCtx>, std::path::PathBuf) {
+        let home = std::env::temp_dir().join(format!("al-core-ble-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let trace = Trace::null();
+        let registry = Arc::new(Registry::new(trace.clone()));
+        let mut s = CoreCtx::new(
+            Arc::clone(&registry),
+            Arc::new(Broker::new(registry)),
+            trace,
+            Arc::new(NoFocus),
+            Arc::new(FakeScroll::default()),
+        );
+        s.pairing = Arc::new(crate::ble::pairing::Pairing::new(
+            std::time::Duration::from_millis(50),
+        ));
+        s.trust_home = Some(home.clone());
+        (Arc::new(s), home)
+    }
+
+    async fn unpaired_after(shared: &CoreCtx, ms: u64) -> Vec<Value> {
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        shared.pairing.status()
+    }
+
+    /// Moved from the watch's module (issue 20261205-8702): a BLE device that links and says nothing
+    /// is not paired, until it says hello.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_ble_device_without_a_hello_is_not_paired_until_it_says_one() {
+        let (shared, home) = shared_ble("nohello");
+        let d = spawn_on(&shared, "ble");
+        assert!(unpaired_after(&shared, 10).await.is_empty());
+        let u = unpaired_after(&shared, 150).await;
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0]["why"], "no_hello");
+        assert_eq!(u[0]["linked"], true);
+        assert_eq!(u[0]["hint"], "agentlink pair");
+        assert!(fws(&shared).is_empty());
+        drop(d);
+        let u = unpaired_after(&shared, 50).await;
+        assert_eq!(u[0]["linked"], false);
+        // paired now: it links again and says hello (the first BLE device is trusted)
+        let mut again = spawn_on(&shared, "ble");
+        again
+            .to_daemon
+            .send(hello_class(DeviceClass::Desk))
+            .unwrap();
+        assert!(matches!(again.next().await.msg, Message::Welcome(_)));
+        assert!(shared.pairing.status().is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn a_ble_device_that_drops_before_its_hello_is_not_paired() {
+        let (shared, _home) = shared_ble("dropped");
+        drop(spawn_on(&shared, "ble"));
+        let u = unpaired_after(&shared, 20).await;
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0]["why"], "dropped");
+        assert_eq!(u[0]["linked"], false);
+    }
+
+    #[tokio::test]
+    async fn links_on_other_transports_are_never_flagged() {
+        let (shared, _home) = shared_ble("other");
+        let _d = spawn_on(&shared, "usb");
+        assert!(unpaired_after(&shared, 80).await.is_empty());
+    }
+
+    /// A desk-class device (the X4 reader) on BLE with no module is core's: served when trusted,
+    /// silent and listed as not trusted when not, and served once `agentlink pair` lists it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn core_serves_a_trusted_desk_on_ble_and_holds_a_stranger() {
+        let (shared, home) = shared_ble("desk");
+        std::fs::create_dir_all(&home).unwrap();
+        // the owner's watch, trusted under the old file name
+        std::fs::write(home.join(crate::trust::LEGACY_FILE), "aabbccdd00112233\n").unwrap();
+        let mut d = spawn_on(&shared, "ble");
+        d.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+        let quiet =
+            tokio::time::timeout(std::time::Duration::from_millis(300), d.from_daemon.recv()).await;
+        assert!(quiet.is_err(), "a stranger gets nothing: {quiet:?}");
+        let listed = shared.devices.lock().unwrap().clone();
+        let (key, dev) = listed.iter().next().unwrap();
+        assert_eq!(key, "untrusted:0102030405060708");
+        assert_eq!(dev["trusted"], false);
+        // `agentlink pair` adds it; the link notices within TRUST_RECHECK
+        std::fs::write(home.join(crate::trust::FILE), "0102030405060708 # pair\n").unwrap();
+        assert!(matches!(d.next().await.msg, Message::Welcome(_)));
+        assert!(matches!(d.next().await.msg, Message::Snapshot(_)));
+        assert_eq!(fws(&shared).len(), 1);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Issue 20261205-8702: a device core serves on USB and BLE at once gets one link, the USB one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_device_on_usb_and_ble_is_served_once_over_usb() {
+        let (shared, home) = shared_ble("arb");
+        // on BLE first: served there (the first BLE device is trusted)
+        let mut ble = spawn_on(&shared, "ble");
+        ble.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+        assert!(matches!(ble.next().await.msg, Message::Welcome(_)));
+        // plugged in: USB is served and the BLE link ends
+        let mut usb = spawn_on(&shared, "usb");
+        usb.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+        assert!(matches!(usb.next().await.msg, Message::Welcome(_)));
+        let ended = loop {
+            match tokio::time::timeout(std::time::Duration::from_secs(5), ble.from_daemon.recv())
+                .await
+            {
+                Ok(Some(_)) => {} // what was on its way before
+                other => break other,
+            }
+        };
+        assert!(matches!(ended, Ok(None)), "the ble link ends: {ended:?}");
+        // BLE links again: it waits, silent, while USB serves
+        let mut ble = spawn_on(&shared, "ble");
+        ble.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+        let quiet = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            ble.from_daemon.recv(),
+        )
+        .await;
+        assert!(quiet.is_err(), "standby: {quiet:?}");
+        // unplugged: BLE takes over
+        drop(usb);
+        assert!(matches!(ble.next().await.msg, Message::Welcome(_)));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The watch's module does its own choosing: its BLE link is not ended by its USB one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_claimed_device_on_usb_and_ble_keeps_both_links() {
+        let (shared, home) = shared_ble("arb-claimed");
+        shared.add_module(Arc::new(SimOwner::default()) as _);
+        let mut ble = spawn_on(&shared, "ble");
+        ble.to_daemon.send(hello_class(DeviceClass::Sim)).unwrap();
+        assert!(matches!(ble.next().await.msg, Message::Welcome(_)));
+        let mut usb = spawn_on(&shared, "usb");
+        usb.to_daemon.send(hello_class(DeviceClass::Sim)).unwrap();
+        assert!(matches!(usb.next().await.msg, Message::Welcome(_)));
+        ble.to_daemon.send(ping_bytes(9)).unwrap();
+        loop {
+            if matches!(ble.next().await.msg, Message::Pong(_)) {
+                break;
+            }
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

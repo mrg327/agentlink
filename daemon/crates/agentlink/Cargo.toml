@@ -1,6 +1,6 @@
 [package]
 name = "agentlink"
-description = "agentlink CLI: status, trace, decode, hooks, remote; device commands from PATH"
+description = "agentlink CLI: status, trace, decode, hooks, remote, pair, devices; device commands from PATH"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,3 +16,7 @@ clap.workspace = true
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+# `agentlink pair` drives BlueZ over D-Bus; the same crate btleplug links in agentlink-core on Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = "0.9"
