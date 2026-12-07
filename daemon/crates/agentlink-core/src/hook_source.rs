@@ -21,6 +21,7 @@
 //! The same line protocol is spoken on the remote sockets (see `remote`), after an auth line.
 
 use crate::broker::{request_of, Broker, Outcome};
+use crate::copilot_state;
 use crate::ipc;
 use crate::jobs::Jobs;
 use crate::module::Ctl;
@@ -43,6 +44,16 @@ pub type StatusFn = Arc<dyn Fn() -> Value + Send + Sync>;
 
 /// How often a waiting hook that understands it gets a blank keepalive line.
 const KEEPALIVE: Duration = Duration::from_secs(1);
+
+/// How often sessions nobody will end are looked for, and how long one may rest first (issue 14).
+const PRUNE_EVERY: Duration = Duration::from_secs(60);
+const MAX_IDLE_S: u64 = 12 * 3600;
+
+/// Whether Copilot dropped (archived or deleted) the session behind `ctx`: the session-state
+/// directory its record was read from is gone.
+fn copilot_gone(ctx: &HostCtx) -> bool {
+    ctx.state.as_deref().is_some_and(copilot_state::gone)
+}
 
 pub struct HookSource {
     pub socket: PathBuf,
@@ -106,6 +117,14 @@ impl AgentSource for HookSource {
             ota: self.ota,
         });
         remote::spawn_remote_socket(&self.remote_socket, env.clone());
+        let reg = Arc::clone(&env.registry);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(PRUNE_EVERY);
+            loop {
+                tick.tick().await;
+                reg.prune(crate::registry::now_unix(), MAX_IDLE_S, copilot_gone);
+            }
+        });
         loop {
             let stream = listener.accept().await?;
             tokio::spawn(handle_conn(stream, env.clone(), Peer::Local));
@@ -863,6 +882,17 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
         };
     }
     let mut ctx = host_ctx(v, cwd);
+    // A Copilot session is named as the app's sidebar names it, under its repository (issue 14):
+    // its cwd is a generated worktree or chat folder.
+    if agent_name == "copilot" && *via == Via::Local {
+        let sid = parent_of(v).or_else(|| payload["sessionId"].as_str());
+        let dir = sid.and_then(|sid| copilot_state::dir(&copilot_state::root(&ctx.env)?, sid));
+        if let Some((dir, ws)) = dir.and_then(|d| Some((d.clone(), copilot_state::read(&d)?))) {
+            p.repo = ws.name.or_else(|| ws.repo.clone()).or(p.repo);
+            p.branch = ws.repo.or(p.branch);
+            ctx.state = Some(dir);
+        }
+    }
     if agent_name == "copilot" && *via == Via::Local && v["tty"].is_null() {
         ctx.inbox = Some(key.clone());
     }
@@ -960,6 +990,7 @@ pub fn host_ctx(v: &Value, cwd: Option<String>) -> HostCtx {
             })
             .unwrap_or_default(),
         inbox: None,
+        state: None,
     }
 }
 
@@ -1230,6 +1261,83 @@ mod tests {
             (Some(SessState::Input), Some(InputSub::Approval))
         );
         assert_eq!(patch.repo.as_deref(), Some("proj"));
+    }
+
+    #[test]
+    fn a_copilot_session_takes_the_apps_name_and_repository() {
+        let home = std::env::temp_dir().join(format!("agentlink-hs-{}", std::process::id()));
+        let state = home.join("session-state");
+        std::fs::create_dir_all(state.join("app1")).unwrap();
+        let yaml = state.join("app1/workspace.yaml");
+        std::fs::write(
+            &yaml,
+            "name: Capture agent screens\nrepository: mrg327/crosspoint-agentlink\n",
+        )
+        .unwrap();
+        let env = json!({"COPILOT_HOME": home.to_str().unwrap()});
+        let line = |agent: &str, payload: Value| {
+            let mut payload = payload;
+            payload["cwd"] = json!("/nonexistent/w/matthew-ghere-vwusa-legendary-eureka");
+            json!({"agent": agent, "event": "preToolUse", "env": env, "payload": payload})
+        };
+        let label = |v: Value| {
+            let p = patch_of(v);
+            (p.repo, p.branch)
+        };
+        let named = (
+            Some("Capture agent screens".to_owned()),
+            Some("crosspoint-agentlink".to_owned()),
+        );
+        assert_eq!(label(line("copilot", json!({"sessionId": "app1"}))), named);
+        // a sub-agent is labelled as its parent
+        let sub = json!({"sessionId": "child", "parentAgentId": "app1", "agentType": "explore"});
+        assert_eq!(label(line("copilot", sub)), named);
+        // a rename, or no name yet: the next hook reads it again
+        std::fs::write(&yaml, "repository: mrg327/crosspoint-agentlink\n").unwrap();
+        assert_eq!(
+            label(line("copilot", json!({"sessionId": "app1"})))
+                .0
+                .as_deref(),
+            Some("crosspoint-agentlink")
+        );
+        // no record, another agent, or a remote line: the cwd's last component as before
+        let slug = Some("matthew-ghere-vwusa-legendary-eureka");
+        assert_eq!(
+            label(line("copilot", json!({"sessionId": "nope"})))
+                .0
+                .as_deref(),
+            slug
+        );
+        assert_eq!(
+            label(line("claude", json!({"session_id": "app1"})))
+                .0
+                .as_deref(),
+            slug
+        );
+        let remote = Via::Remote {
+            host: "h".into(),
+            os: "mac".into(),
+            attach: None,
+        };
+        let Some(SessionEvent::Update { patch, .. }) =
+            to_session_event(&line("copilot", json!({"sessionId": "app1"})), &remote)
+        else {
+            panic!()
+        };
+        assert_eq!(patch.repo.as_deref(), slug);
+        // the sweep drops it once Copilot drops its directory, and never one it found no record of
+        let ctx_of = |sid: &str| {
+            let v = line("copilot", json!({"sessionId": sid}));
+            let Some(SessionEvent::Update { ctx, .. }) = to_session_event(&v, &Via::Local) else {
+                panic!()
+            };
+            ctx
+        };
+        let (live, unknown) = (ctx_of("app1"), ctx_of("nope"));
+        assert!(!copilot_gone(&live) && !copilot_gone(&unknown));
+        std::fs::remove_dir_all(state.join("app1")).unwrap();
+        assert!(copilot_gone(&live) && !copilot_gone(&unknown));
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

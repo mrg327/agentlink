@@ -33,3 +33,4 @@ Sessions also leave the grid only on sessionEnd, so archived or abandoned app se
 
 - 2026-12-07T22:07:05Z · copilot-names@mac-work · macos-arm64 · b0e82ac+dirty: filed
 - 2026-12-07T22:07:11Z · copilot-names@mac-work · macos-arm64 · b0e82ac+dirty: claimed
+- 2026-12-07T22:07:20Z · copilot-names@mac-work · macos-arm64 · 32a22d7+dirty: workspace.yaml name -> repo label, repository -> br; sweep every 60 s drops sessions whose state dir is gone or that rested > 12 h. Smoke tests fail only with the long worktree target dir (SUN_LEN; pass with a short CARGO_TARGET_DIR); device_ws/usb e2e fail identically on b0e82ac.

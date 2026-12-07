@@ -143,8 +143,9 @@ session = {
                              ; "pi" = the pi coding agent (proto 0.23; an older device gets "other")
   st: "start"/"work"/"input"/"error"/"done"/"idle"/"ended",
   ? sub: "approval"/"question",      ; when st = input
-  repo?: tstr,               ; ≤ 32 chars, ellipsized by daemon
-  br?: tstr,                 ; ≤ 32 chars
+  repo?: tstr,               ; ≤ 32 chars, ellipsized by daemon; the session's label: the cwd's
+                             ; last component, a local Copilot session's app name (issue 14)
+  br?: tstr,                 ; ≤ 32 chars; git branch, a local Copilot session's repository
   ? tool: tstr,              ; current tool, e.g. "bash", "edit"
   t0: uint,                  ; start unix time (device computes elapsed)
   tst: uint,                 ; time of last state change
