@@ -555,6 +555,29 @@ The rest of 9e39, so the Xteink X4 reader (`desk`) links over Bluetooth as the S
   `pair/`, `devices.rs`), for any device the transport links; the StopWatch drops its `agentlink-pair`
   and `agentlink-devices` binaries.
 
+### 3.15 As built: core's firmware updates (issue 20261207-df9a)
+
+So any device, the Xteink X4 reader among them, can be updated with `agentlink ota`:
+
+- **The transfer** (`ota.rs`, `ota/window.rs`) moved from `agentlink-stopwatch` into `agentlink-core`
+  unchanged: `fw_begin`, 2 KB `fw_chunk`s with 4 in flight, the rewind on a gap, resume when a dropped
+  link comes back within 20 s, the 10 s ack timeout (a repeated `go` keeps it alive), the 90 s wait for
+  the restart and the `fw` compare, a USB link preferred, the `{"ctl":"ota"}` stream and the audit lines.
+  Core's protocol host registers every served device that claims `ota` (PROTOCOL.md §1, `CAPS_MINOR`)
+  after each handshake, gives the transfer the link's module inbox, and routes `fw_ack` to it after the
+  owning module had its look.
+- **The policy** (`ota/image.rs`, public `FwPolicy`): the image checks and choices that were the
+  watch's are fields, `max_image`, `project`, `chip`, `signed`, `delta` and `cache`.
+  `DeviceModule::firmware` gives a module's devices theirs (or `None`); a device core serves gets the
+  default for a generic ESP32 (any ESP-IDF app image up to 16 MB, unsigned allowed, patches allowed).
+- **The image cache** (`ota/fwcache.rs`) is per device: `fw/<uid>/`, with `fw/` itself (where the
+  StopWatch's build leaves images, and where every sent image went before) still read for bases.
+- **`agentlink-delta`** moved too, a leaf library crate (no IO, no async), with its fixtures in
+  `protocol/fixtures/ota/`.
+- **The CLI.** `agentlink ota IMAGE [--device NAME|UID] [--unsigned]` is core's
+  (`agentlink/src/ota.rs`); `--device` takes a uid prefix, a Bluetooth name or a board. The StopWatch's
+  `agentlink-ota` stays as a name that runs it.
+
 ## 4. Checks
 
 | Size | Test | Command |

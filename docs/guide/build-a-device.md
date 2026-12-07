@@ -118,10 +118,22 @@ Secure Connections with a passkey shown on the device) or a name starting `Agent
 devices and makes it a known device, the only kind the daemon connects to on its own; core then
 serves it with the base protocol, or hands it to the module that claims its class.
 
+**Firmware updates need no module either.** `agentlink ota build/<project>.bin` updates any linked
+device whose hello claims the `ota` feature (flag 9, in `caps.feats_more`) with proto 0.15 or later
+([PROTOCOL.md](../design/PROTOCOL.md) §6c). The firmware answers `fw_begin` and each `fw_chunk` with
+`fw_ack` (resuming a transfer of the same `sha` and `size` from what it holds), checks the image,
+acks `done`, restarts, and reports the new app version as `dev.fw` in its next hello: that is how the
+daemon tells an update from a rollback, and how it finds the base of a patch. From proto 0.21 it may
+get a patch (`fw_begin.patch`); one it cannot apply it answers `bad`, and the whole image follows.
+Refusals are the device's: `busy` (low battery, another update) or `bad` (does not fit, not signed).
+A device core serves gets the generic ESP32 policy: any ESP-IDF app image up to 16 MB; a module can
+set its own (`DeviceModule::firmware`: the slot size, the project name, the chip, a signature, patches,
+where sent images are kept).
+
 ## Path 2: a native device module
 
 Write a module when the device needs what the wire cannot give it: its own transport (or BLE UUIDs of
-its own, `Core::ble`), admission rules, messages of its own (a firmware update, a power report), control routes or
+its own, `Core::ble`), admission rules, its own firmware policy (`firmware`), messages of its own (a power report), control routes or
 fields in `agentlink status`. Core's daemon is a library crate, `agentlink-core`; a device repository
 depends on it and builds its own daemon. Every hook has a default, so a module implements only what
 it needs ([SPLIT.md](../design/SPLIT.md) §3.10, rustdoc of `agentlink_core`):
@@ -139,6 +151,7 @@ pub trait DeviceModule: Send + Sync {
     fn on_link(&self, id: u64, tx: LinkTx);                    // ToLink::Send, ToLink::Hold
     fn on_message(&self, dev: &Device<'_>, msg: Message) -> Option<Message>; // None: taken
     fn link_down(&self, id: u64);
+    fn firmware(&self, dev: &Device<'_>) -> Option<FwPolicy>;  // `agentlink ota`: what it takes
     fn outbound(&self, dev: &Device<'_>, msg: &mut Message);   // e.g. a glyph filter
     fn ctl(&self, name: &str, req: &Value) -> Option<Ctl>;     // control routes
     fn status(&self) -> Map<String, Value>;                    // keys after `devices`
@@ -167,7 +180,7 @@ fake transport, a `main`, tests against a real core and a sample CI workflow, bu
 core's workspace so it keeps up with the API. Copy it into your repository, add core as a git
 submodule at `core/` and point the crate's `agentlink-core` and `agentlink-proto` at it; its README
 lists the steps. The StopWatch's repository, [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink), is the full worked
-example: `agentlink-stopwatch` (claiming, trust, firmware updates, the glyph filter), its `agentlinkd`,
+example: `agentlink-stopwatch` (claiming, trust, its firmware policy, the glyph filter), its `agentlinkd`,
 its `agentlink-<name>` commands, and a check script that builds against the pinned core. The API is versioned with the crate: breaking it is a major version, while the
 protocol keeps its own minor, so a device built against an older core keeps working.
 

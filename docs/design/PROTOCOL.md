@@ -380,7 +380,10 @@ fw_ack   { st, next, msg? }                      device → daemon (type 26)
 st: go 0 | done 1 | busy 2 | bad 3 | fail 4 | stopped 5
 ```
 
-- Only to a device with proto ≥ 0.15, and only when asked (`agentlink ota <image.bin>`); never on its own.
+- Only to a device with proto ≥ 0.15 that claims `ota` (§1, from 0.26), and only when asked
+  (`agentlink ota <image.bin> [--device NAME|UID]`); never on its own. Core's daemon runs the transfer
+  for any device (`agentlink-core` `ota.rs`); what it checks in an image before sending is the device's
+  `FwPolicy` (its module's, or the generic ESP32 one).
 - `fw_begin` opens a transfer of a whole app image (`sha` is its SHA-256). The device answers `fw_ack go`
   with `next` = 0, or with the offset it already holds when a transfer of the same `sha` and `size` is open
   (resume after a dropped link). It answers `busy` (recording, low battery and not charging, another link
@@ -405,8 +408,9 @@ st: go 0 | done 1 | busy 2 | bad 3 | fail 4 | stopped 5
   "Base mismatch" and the daemon starts again with the whole image. Otherwise `fw_chunk.off` and `fw_ack.next`
   count patch bytes; the device rebuilds the image into the spare slot as the patch arrives and checks it
   exactly as a whole image (`sha`, signature, rollback). A transfer resumes as before (same `sha`, `size`
-  and patch). The daemon picks the base from images it has sent or built (by the `fw` in `hello`) and sends
-  the whole image when it has none or the patch is not smaller.
+  and patch). The daemon picks the base from images it has sent to that device (kept per uid) or a build left
+  in its image cache (by the `fw` in `hello`) and sends the whole image when it has none or the patch
+  is not smaller.
 - Chunks never reach the trace (it shows the size only).
 
 ## 6d. Queued messages (proto 0.17)

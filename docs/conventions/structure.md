@@ -51,7 +51,7 @@ firmware layering, S-DEP-\* and S-CORE-\*).
 ```text
    agentlinkd (main) ---------> agentlink-core --> agentlink-proto
                                       ^       \--> agentlink-keys
-                                      |
+                                      |        \-> agentlink-delta
    agentlink-device-template ---------+-----------> agentlink-proto   (examples/device-template)
    agentlink (CLI) -> agentlink-proto      agentlink-hook   (no workspace deps)
 ```
@@ -62,7 +62,7 @@ checks build it against every change to the API. Core's CLI runs a device's comm
 `agentlink-<name>` binaries found next to it or on `PATH`, as git runs `git-<name>`, so it links no
 device crate.
 
-- **S-CRATE-01** Leaf library crates (`agentlink-proto`, `agentlink-keys`) depend on
+- **S-CRATE-01** Leaf library crates (`agentlink-proto`, `agentlink-keys`, `agentlink-delta`) depend on
   no workspace crate. `checked: scripts/check structure` (reads each crate's `Cargo.toml`). Baseline: none.
   Two library crates are not leaves ([SPLIT.md](../design/SPLIT.md) §3.2): `agentlink-core`, the
   daemon's logic and the device seam (`DeviceModule`, `Transport`, `Link`), on the leaves; and a device
@@ -127,6 +127,7 @@ on its own structure page.
 | `daemon/crates/agentlink-proto/src/{enums,messages}.rs`, the `MT` region of `protocol/tools/gen_vectors.py` | `python3 protocol/tools/gen_names.py` (the CDDL, PROTO-27); a device writes its C and JS names with `--cddl … --out-dir` | `checked: scripts/check protocol` (`--check`) |
 | `protocol/vectors/**/*.json` | `uv run protocol/tools/gen_vectors.py` | `checked: protocol.yml` (regen + `git diff --exit-code`) |
 | `daemon/crates/agentlink-keys/data/english.txt` | `data/build_lexicon.py` (a SCOWL checkout) | none (input not in the repo) |
+| `protocol/fixtures/ota/{base,new}.bin`, `*.patch` | `uv run gen.py` in that directory (detools 0.53.1); `rust.patch` by `AGENTLINK_DELTA_REGEN=1 cargo test -p agentlink-delta` | `checked: cargo test -p agentlink-delta` |
 | `daemon/Cargo.lock` | cargo | tool-maintained |
 
 Hand-kept mirrors, not generated, that must move together: the `agentlink-proto` crate's bodies
