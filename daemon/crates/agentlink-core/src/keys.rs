@@ -14,10 +14,12 @@
 //!
 //! Taps: a tap stroke is a letter of the current tap-word. Each tap re-decodes the whole run of taps
 //! (`decode_taps_with`) and replaces the word it typed before, so the word being tapped is always
-//! on screen in its best spelling. A run is spelled as tapped when its taps are centred on their
-//! keys, when it is one or two taps, or when it is glued to a symbol, so a word missing from the
-//! lexicon can be typed (issue 20261206-4c7d). A swipe, a space tap or a send ends the run; a
-//! backspace tap is `kb_del`; a symbol is typed and glued; a layer switch types nothing. Strokes
+//! on screen in its best spelling. A run is spelled as tapped when every tap is inside the key
+//! nearest to it, when it is one or two taps, or when it is glued to a symbol, so a word missing
+//! from the lexicon can be typed (issues 20261206-4c7d, 20261207-ef75); the dictionary's words
+//! are the other candidates (agentlink-keys `decode_taps_with`). A swipe, a space tap or a send
+//! ends the run; a backspace tap is `kb_del`; a symbol is typed and glued; a layer switch types
+//! nothing. Strokes
 //! that queued up while the daemon was busy arrive here together (`strokes`): their letter taps
 //! join the run at once, so they cost one decode and one edit (issue 20261206-e51c).
 //!
@@ -1002,7 +1004,7 @@ mod tests {
     use super::*;
     use crate::focus::FocusError;
     use agentlink_keys::pack_points;
-    use agentlink_keys::synth::{synth_stroke, synth_taps, Rng, SynthParams};
+    use agentlink_keys::synth::{synth_stroke, synth_taps, synth_taps_within, Rng, SynthParams};
 
     /// A terminal that records what is typed and counts screen reads: each would be one
     /// `kitty @` call.
@@ -1262,6 +1264,75 @@ mod tests {
         assert_eq!(r.line.unwrap().split(' ').count(), 2);
     }
 
+    /// The e-reader's keys: 44x62 with 3 px gaps (synth.rs).
+    fn reader() -> Layout {
+        agentlink_keys::synth::gapped_qwerty(480, (44, 62), (3, 8))
+    }
+
+    /// Taps on `word`'s keys, each within 14 px across and 16 px down of the centre (the
+    /// hardware test's finger), as the e-reader sends them: touch-down and lift.
+    fn taps_within(layout: &Layout, word: &str, seed: u64, seq0: u64) -> Vec<KbStroke> {
+        let pts = synth_taps_within(layout, word, &mut Rng::new(seed), 14.0, 16.0).unwrap();
+        pts.iter()
+            .enumerate()
+            .map(|(i, p)| KbStroke {
+                kid: 1,
+                seq: seq0 + i as u64,
+                pts: pack_points(&[*p, Point { t_ms: 60, ..*p }]),
+            })
+            .collect()
+    }
+
+    fn space_tap(layout: &Layout, seq: u64) -> KbStroke {
+        let k = layout.keys().iter().find(|k| k.cp == CP_SPACE).unwrap();
+        tap_at(k.x + k.w / 2, k.y + k.h / 2, seq)
+    }
+
+    /// Hardware finding (issue 20261207-ef75): jittered taps inside their keys typed `bluest` for
+    /// `kbtest` and `pay` for `ota`. Words come out as tapped, one by one or queued up.
+    #[tokio::test]
+    async fn taps_inside_their_keys_type_what_was_tapped() {
+        let layout = reader();
+        let t = target(None);
+        for seed in 0..6 {
+            let words = ["kbtest", "ota", "agentlink", "json"];
+            let (mut k, fake, term, _) = open_with(layout.clone()).await;
+            let mut seq = 1;
+            for w in words {
+                for kb in taps_within(&layout, w, seed, seq) {
+                    k.stroke(&term, &t, &kb).await;
+                }
+                seq += 20;
+                k.stroke(&term, &t, &space_tap(&layout, seq)).await;
+                seq += 1;
+            }
+            let r = k.stroke(&term, &t, &space_tap(&layout, seq)).await;
+            assert_eq!(
+                r.line.as_deref(),
+                Some("kbtest ota agentlink json"),
+                "seed {seed}"
+            );
+            assert!(sent(&fake).concat().ends_with(" json"));
+
+            // all queued up behind one another: the same
+            let (mut k, _, term, _) = open_with(layout.clone()).await;
+            let mut batch = Vec::new();
+            let mut seq = 1;
+            for w in words {
+                batch.extend(taps_within(&layout, w, seed, seq));
+                seq += 20;
+                batch.push(space_tap(&layout, seq));
+                seq += 1;
+            }
+            let r = k.strokes(&term, &t, &batch).await;
+            assert_eq!(
+                r.line.as_deref(),
+                Some("kbtest ota agentlink json"),
+                "seed {seed}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn the_screen_is_read_again_when_the_session_state_changes() {
         let (mut k, fake, term, layout) = open().await;
@@ -1381,20 +1452,19 @@ mod tests {
         }
     }
 
+    /// Issue 20261207-ef75: taps off centre but on their keys spell as tapped, alone or glued.
     #[tokio::test]
-    async fn sloppy_taps_glued_to_a_symbol_spell_as_tapped_and_alone_correct() {
+    async fn off_centre_taps_on_their_keys_spell_as_tapped() {
         let (mut k, _, term, layout) = open_with(with_symbols()).await;
         let t = target(None);
         // 60% of the half-width off centre: on the key, but not centred
-        let sloppy = taps_off(&layout, "dram", 0.6, 1);
         let mut r = None;
-        for kb in &sloppy {
+        for kb in &taps_off(&layout, "dram", 0.6, 1) {
             r = Some(k.stroke(&term, &t, kb).await);
         }
         let r = r.unwrap();
-        let word = r.cands[0].clone();
-        assert_ne!(word, "dram", "{:?}", r.cands);
-        assert_eq!(r.cands[1], "dram", "the literal stays in the list");
+        assert_eq!(r.cands[0], "dram", "{:?}", r.cands);
+        assert!(r.cands.len() > 1, "the dictionary's words follow");
         k.stroke(&term, &t, &tap_at(230, 420, 10)).await;
         let mut r = None;
         for kb in taps_off(&layout, "dram", 0.6, 11) {
@@ -1402,7 +1472,7 @@ mod tests {
         }
         let r = r.unwrap();
         assert_eq!(r.cands[0], "dram", "{:?}", r.cands);
-        assert_eq!(r.line, Some(format!("{word}.dram")));
+        assert_eq!(r.line.as_deref(), Some("dram.dram"));
     }
 
     #[tokio::test]

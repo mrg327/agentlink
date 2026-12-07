@@ -1,5 +1,5 @@
-use agentlink_keys::eval::{eval_strokes, eval_taps};
-use agentlink_keys::synth::{synth_stroke, synth_taps, Rng, SynthParams};
+use agentlink_keys::eval::{eval_strokes, eval_taps, eval_taps_on_keys};
+use agentlink_keys::synth::{synth_stroke, synth_taps, synth_taps_within, Rng, SynthParams};
 use agentlink_keys::{
     pack_points, unpack_points, Context, Decoder, Layout, Lexicon, Literal, Point,
 };
@@ -38,9 +38,15 @@ fn accuracy_gate_on_common_words() {
     assert!(r.top4_pct() >= 90.0, "top4 {}", r.top4_pct());
     assert!(r.top1_pct() >= 70.0, "top1 {}", r.top1_pct());
 
+    // Taps that land on their keys spell what was tapped (issue 20261207-ef75): the word.
+    let t = eval_taps_on_keys(&dec, &words, 3, &sp);
+    assert!(t.top1_pct() >= 99.0, "tap on keys top1 {}", t.top1_pct());
+    // Sloppy taps (0.3 key widths per axis) land on a neighbour's key in about one word in two.
+    // Typed as tapped, unless it was the edge next to the key meant and the word is much likelier;
+    // the word meant stays in the strip.
     let t = eval_taps(&dec, &words, 3, &sp);
     assert!(t.top4_pct() >= 95.0, "tap top4 {}", t.top4_pct());
-    assert!(t.top1_pct() >= 85.0, "tap top1 {}", t.top1_pct());
+    assert!(t.top1_pct() >= 55.0, "tap top1 {}", t.top1_pct());
 }
 
 /// CPU time of the calling thread, so time-slicing with other processes does not count.
@@ -275,7 +281,7 @@ fn centred_taps_spell_words_missing_from_the_lexicon() {
 }
 
 #[test]
-fn sloppy_taps_correct_to_a_word_unless_glued_or_short() {
+fn off_centre_taps_on_their_keys_spell_as_tapped_with_the_word_next() {
     let dec = decoder();
     // on the key, but off its centre
     let edge = [(0.6, 0.0), (-0.5, 0.5), (0.0, -0.6)];
@@ -285,19 +291,70 @@ fn sloppy_taps_correct_to_a_word_unless_glued_or_short() {
         ("hrllo", "hello"),
         ("woeld", "world"),
     ] {
-        let c = dec.decode_taps(&taps_off(&dec, tapped, &edge), 4);
-        assert_eq!(c[0].word, want, "{:?}", words(&c));
-        assert_eq!(c[1].word, tapped, "{:?}", words(&c));
-        // glued to a symbol: a code token is likely, so as tapped
-        let c = dec.decode_taps_with(&taps_off(&dec, tapped, &edge), 4, Literal::First);
-        assert_eq!(c[0].word, tapped, "{:?}", words(&c));
-        assert_eq!(c[1].word, want, "{:?}", words(&c));
+        for lit in [Literal::Auto, Literal::First] {
+            let c = dec.decode_taps_with(&taps_off(&dec, tapped, &edge), 4, lit);
+            assert_eq!(c[0].word, tapped, "{lit:?} {:?}", words(&c));
+            assert_eq!(c[1].word, want, "{lit:?} {:?}", words(&c));
+        }
     }
     // one or two taps are spelled as tapped however sloppy
     for w in ["py", "rs", "q"] {
         let c = dec.decode_taps(&taps_off(&dec, w, &edge), 4);
         assert_eq!(c[0].word, w, "{:?}", words(&c));
     }
+}
+
+/// The one exception: a much likelier word one key away, the tap on the edge next to its key.
+#[test]
+fn a_tap_on_the_edge_next_to_a_much_likelier_word_corrects() {
+    let dec = decoder();
+    // "the" with the e tap 2 px over the edge onto w: on w, 2 px from e
+    let mut taps = taps_off(&dec, "the", &[(0.0, 0.0)]);
+    let (w, e) = (key(&dec, 'w'), key(&dec, 'e'));
+    taps[2].x = e.x - 2;
+    assert_eq!(
+        dec.layout().key_at(taps[2].x, taps[2].y).map(|k| k.cp),
+        Some(w.cp)
+    );
+    let c = dec.decode_taps(&taps, 4);
+    assert_eq!(words(&c)[..2], ["the", "thw"], "{:?}", words(&c));
+    // glued to a symbol: as tapped
+    let c = dec.decode_taps_with(&taps, 4, Literal::First);
+    assert_eq!(c[0].word, "thw", "{:?}", words(&c));
+    // 8 px in from the edge (the hardware test's 14 px off centre): as tapped
+    taps[2].x = e.x - 8;
+    let c = dec.decode_taps(&taps, 4);
+    assert_eq!(words(&c)[..2], ["thw", "the"], "{:?}", words(&c));
+    // two letters swapped, each tap on its key: as tapped
+    let c = dec.decode_taps(&taps_off(&dec, "teh", &[(0.0, 0.0)]), 4);
+    assert_eq!(c[0].word, "teh", "{:?}", words(&c));
+}
+
+/// A tap off every key, or nearer another key's centre than its own, leaves it to the decoder.
+#[test]
+fn taps_off_their_keys_correct_to_a_word() {
+    let dec = Decoder::new(
+        agentlink_keys::synth::gapped_qwerty(480, (44, 62), (3, 8)),
+        Lexicon::english(),
+    );
+    // "hello" with the e tap in the gap under the row, nearer d's centre than e's
+    let mut taps = taps_off(&dec, "hello", &[(0.0, 0.0)]);
+    let (e, d) = (key(&dec, 'e'), key(&dec, 'd'));
+    taps[1] = Point {
+        x: d.x + d.w / 2 - 6,
+        y: e.y + e.h + 4,
+        t_ms: 0,
+    };
+    assert!(dec.layout().key_at(taps[1].x, taps[1].y).is_none());
+    let c = dec.decode_taps(&taps, 4);
+    assert_eq!(words(&c)[..2], ["hello", "hdllo"], "{:?}", words(&c));
+}
+
+fn key(dec: &Decoder, ch: char) -> agentlink_keys::Key {
+    let Some(k) = dec.layout().keys().iter().find(|k| k.cp == ch as u32) else {
+        panic!("no key for {ch}");
+    };
+    *k
 }
 
 #[test]
@@ -334,6 +391,34 @@ fn the_literal_spelling_is_always_a_candidate() {
             );
             if lit == Literal::First {
                 assert_eq!(at, Some(0));
+            }
+        }
+    }
+}
+
+/// Hardware finding (issue 20261207-ef75): on the e-reader's 44x62 keys, taps up to 14 px across
+/// and 16 px down from the centre, always on the right key, typed `bluest` for `kbtest` and `pay`
+/// or `oar` for `ota`. Taps that land on their keys spell what was tapped; the dictionary's words
+/// follow as candidates.
+#[test]
+fn taps_inside_their_keys_spell_what_was_tapped() {
+    let reader = Decoder::new(
+        agentlink_keys::synth::gapped_qwerty(480, (44, 62), (3, 8)),
+        Lexicon::english(),
+    );
+    for dec in [&reader, &decoder()] {
+        for w in ["kbtest", "ota", "agentlink", "json", "the", "dram", "idf"] {
+            for seed in 0..40 {
+                let mut rng = Rng::new(seed);
+                let taps = synth_taps_within(dec.layout(), w, &mut rng, 14.0, 16.0).unwrap();
+                for (t, ch) in taps.iter().zip(w.chars()) {
+                    assert_eq!(dec.layout().key_at(t.x, t.y).map(|k| k.cp), Some(ch as u32));
+                }
+                let c = dec.decode_taps(&taps, 4);
+                assert_eq!(c[0].word, w, "seed {seed}: {:?}", words(&c));
+                if w.len() > 2 {
+                    assert!(c.len() > 1, "dictionary words follow: {:?}", words(&c));
+                }
             }
         }
     }

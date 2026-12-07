@@ -43,16 +43,17 @@ pub struct Params {
     pub bigram_boost: f32,
     /// Bonus for a tapped literal string that is a known word.
     pub literal_bonus: f32,
-    /// A tap is "centred" when it is within this fraction of its key's half-width and
-    /// half-height of the key's centre. A run of centred taps is spelled literally.
+    /// How close (key widths) a tap must be to a neighbouring key's rectangle for a word that has
+    /// that key there to replace the literal spelling: the tap is on the edge of its own key, next
+    /// to the neighbour. See [`Decoder::decode_taps_with`].
     ///
-    /// 0.35: a tap there is at least 0.65 half-widths inside its key and 1.65 from a
-    /// neighbour's centre, so the user aimed at that key. Sloppy typing rarely gets a whole run
-    /// that close: with the evaluation's tap noise (0.3 key widths per axis) about 1 tap in 4
-    /// lands in the box on the watch's 44x54 keys, so a 3-tap run is all centred about 1.2% of
-    /// the time and a 4-tap run 0.3%. At 0.5 it would be about 2 in 5 per tap (7% of 3-tap
-    /// runs), and autocorrect would give way too often.
-    pub tap_centre: f32,
+    /// 0.15: on 44 px keys, 6.6 px. A finger aimed at a key and off by up to a third of the key
+    /// (the hardware test's 14 px across, 16 px down on 44x62 keys) stays 11 px or more from the
+    /// neighbour's rectangle, so what it tapped is typed.
+    pub tap_near: f32,
+    /// How much likelier (nats) a word one key away must be than the literal spelling to replace
+    /// it, on top of [`Params::tap_near`]. 5 nats is about 150 times.
+    pub fix_margin: f32,
     /// Cost (nats) of reading a tap run as a word with two neighbouring letters swapped
     /// (`teh` for `the`).
     pub swap_cost: f32,
@@ -61,8 +62,9 @@ pub struct Params {
 /// Where the literal spelling of a tap run goes in [`Decoder::decode_taps_with`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Literal {
-    /// First when every tap is centred or the run is one or two taps long; otherwise first only
-    /// when it is a known word that outscores the corrections, and else second.
+    /// First when every tap is inside the key nearest to it (unless one word one key away is much
+    /// likelier, see [`Decoder::decode_taps_with`]) or the run is one or two taps long; otherwise
+    /// first only when it is a known word that outscores the corrections, and else second.
     #[default]
     Auto,
     /// Always first: the caller knows a code token is likely (the run is glued to a symbol).
@@ -82,7 +84,8 @@ impl Default for Params {
             ctx_boost: 4.0,
             bigram_boost: 2.0,
             literal_bonus: 3.0,
-            tap_centre: 0.35,
+            tap_near: 0.15,
+            fix_margin: 5.0,
             swap_cost: 3.0,
         }
     }
@@ -526,6 +529,30 @@ impl Decoder {
         }
     }
 
+    /// `word` differs from the keys tapped (`keys`) in exactly one letter, and that tap is within
+    /// [`Params::tap_near`] of the word's key there.
+    fn one_key_off(&self, word: &str, keys: &[u16], taps: &[Point]) -> bool {
+        let Some(seq) = self.seq_of(word) else {
+            return false;
+        };
+        if seq.len() != keys.len() {
+            return false;
+        }
+        let near = self.params.tap_near * self.keys.kw;
+        let mut off = seq.iter().zip(keys).zip(taps).filter(|((a, b), _)| a != b);
+        match (off.next(), off.next()) {
+            (Some(((&k, _), &t)), None) => self.gap_to(t, k) <= near,
+            _ => false,
+        }
+    }
+
+    /// The key indices of a candidate word.
+    fn seq_of(&self, word: &str) -> Option<&[u16]> {
+        let base = self.base_index.get(word).map(|&i| &self.base.entries[i]);
+        base.or_else(|| self.extra.entries.iter().find(|e| e.text == word))
+            .map(|e| e.seq.as_slice())
+    }
+
     /// Words for a run of taps (all the taps since the last word), with [`Literal::Auto`].
     pub fn decode_taps(&self, taps: &[Point], n: usize) -> Vec<Candidate> {
         self.decode_taps_with(taps, n, Literal::Auto)
@@ -549,29 +576,52 @@ impl Decoder {
         })
     }
 
-    /// The tap is well inside key `k`: within `tap_centre` of its half-size from its centre on
-    /// both axes (the key rectangles come from the device, so a tall or narrow key counts too).
-    fn centred(&self, t: Point, k: u16) -> bool {
+    /// The tap is on key `k` and `k` is the letter key whose centre is nearest to it: the user
+    /// aimed at `k`.
+    fn inside(&self, t: Point, k: u16, lp: &[f32]) -> bool {
         let Some(key) = self.layout.keys().get(k as usize) else {
             return false;
         };
-        let c = key.centre();
-        let f = self.params.tap_centre;
-        let hw = (f32::from(key.w) / 2.0).max(0.5);
-        let hh = (f32::from(key.h) / 2.0).max(0.5);
-        (f32::from(t.x) - c[0]).abs() <= f * hw && (f32::from(t.y) - c[1]).abs() <= f * hh
+        let nearest = self
+            .keys
+            .word_keys
+            .iter()
+            .max_by(|a, b| lp[**a as usize].total_cmp(&lp[**b as usize]));
+        key.contains(t.x, t.y) && nearest == Some(&k)
+    }
+
+    /// Distance (px) from a tap to key `k`'s rectangle, 0 on it.
+    fn gap_to(&self, t: Point, k: u16) -> f32 {
+        let Some(key) = self.layout.keys().get(k as usize) else {
+            return f32::MAX;
+        };
+        let (x, y) = (f32::from(t.x), f32::from(t.y));
+        let (x0, y0) = (f32::from(key.x), f32::from(key.y));
+        let (x1, y1) = (x0 + f32::from(key.w), y0 + f32::from(key.h));
+        let dx = (x0 - x).max(x - x1).max(0.0);
+        let dy = (y0 - y).max(y - y1).max(0.0);
+        (dx * dx + dy * dy).sqrt()
     }
 
     /// Words for a run of taps: per-tap Gaussians over the letter keys times the word prior and
     /// context boost.
     ///
     /// The literal spelling (the letter key under each tap) is always #0 or #1, so it is in the
-    /// list when `n >= 2`. It is #0 when `lit` is [`Literal::First`], when every tap is centred
-    /// ([`Params::tap_centre`]: the user aimed at those keys, so a word missing from the lexicon,
-    /// such as `dram` or `py`, is typed as tapped), when the run is one or two taps (too short
-    /// to correct safely), or when it is a known word that ranks first (a known literal gets
-    /// `literal_bonus` nats over corrections). Otherwise the best same-length correction is #0
-    /// and the literal #1, so a sloppy tap near a key edge can still become a lexicon word.
+    /// list when `n >= 2`. It is #0 when `lit` is [`Literal::First`], when the run is one or two
+    /// taps (too short to correct safely), or when every tap is inside the key nearest to it: the
+    /// user hit those keys, so what they tapped is typed (an identifier such as `kbtest`, `ota`
+    /// or `dram`; issue 20261207-ef75) and the dictionary's words follow as #1 to #3.
+    ///
+    /// One exception to the last: a word that differs from the literal in one letter only, whose
+    /// key there is next to the tap ([`Params::tap_near`]: the tap is on the edge of its key,
+    /// touching that one) and which scores [`Params::fix_margin`] nats above the literal. It is
+    /// #0 and the literal #1. A word with two letters swapped never replaces taps that are on
+    /// their keys: nothing in where they landed says the user meant another order.
+    ///
+    /// When some tap is off every key or nearer another key's centre than its own, the decoder
+    /// decides: the literal is #0 only when it is a known word that ranks first (a known literal
+    /// gets `literal_bonus` nats over corrections), else the best same-length correction is #0
+    /// and the literal #1.
     pub fn decode_taps_with(&self, taps: &[Point], n: usize, lit: Literal) -> Vec<Candidate> {
         if taps.is_empty() || n == 0 || self.keys.word_keys.is_empty() {
             return Vec::new();
@@ -598,12 +648,12 @@ impl Decoder {
             .iter()
             .filter_map(|&k| self.layout.keys()[k as usize].glyph())
             .collect();
-        let first = lit == Literal::First
-            || taps.len() <= 2
-            || taps
-                .iter()
-                .zip(&literal_keys)
-                .all(|(t, &k)| self.centred(*t, k));
+        let inside = taps
+            .iter()
+            .zip(&literal_keys)
+            .zip(&lp)
+            .all(|((t, &k), row)| self.inside(*t, k, row));
+        let first = lit == Literal::First || taps.len() <= 2 || inside;
         let len = taps.len();
         let score_seq = |seq: &[u16]| -> f32 {
             seq.iter()
@@ -662,7 +712,20 @@ impl Decoder {
                 word: literal,
             },
         };
-        let at = if first || cands.is_empty() {
+        let at = if cands.is_empty() {
+            0
+        } else if lit == Literal::Auto && taps.len() > 2 && inside {
+            // the exception: the best word one key away, if it is much likelier
+            let fix = cands.iter().position(|c| {
+                c.score >= lit_cand.score + self.params.fix_margin
+                    && self.one_key_off(&c.word, &literal_keys, taps)
+            });
+            if let Some(i) = fix {
+                let c = cands.remove(i);
+                cands.insert(0, c);
+            }
+            usize::from(fix.is_some())
+        } else if first {
             0
         } else {
             at.unwrap_or(1).min(1)

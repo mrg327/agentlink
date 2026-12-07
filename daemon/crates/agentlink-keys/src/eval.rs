@@ -1,7 +1,7 @@
 //! Accuracy and timing evaluation on synthetic input (milestone M1 of the swipe keyboard).
 
 use crate::decode::Decoder;
-use crate::synth::{synth_stroke, synth_taps, Rng, SynthParams};
+use crate::synth::{synth_stroke, synth_taps, synth_taps_within, Rng, SynthParams};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -111,3 +111,84 @@ pub fn eval_taps(dec: &Decoder, words: &[&str], seed: u64, sp: &SynthParams) -> 
         |d, s| d.decode_taps(s, 4),
     )
 }
+
+/// Tap every letter of every word once, with the noise model `sp`, keeping only taps that land
+/// on the word's own keys (redrawn until they do, up to 100 times): what was tapped is the word.
+pub fn eval_taps_on_keys(dec: &Decoder, words: &[&str], seed: u64, sp: &SynthParams) -> Report {
+    run(
+        dec,
+        words,
+        seed,
+        |d, w, rng| {
+            (0..100).find_map(|_| {
+                let taps = synth_taps(d.layout(), w, rng, sp)?;
+                on_keys(d, w, &taps).then_some(taps)
+            })
+        },
+        |d, s| d.decode_taps(s, 4),
+    )
+}
+
+/// Tap every letter of every word once, uniformly within `dx` px across and `dy` px down of its
+/// key's centre (the hardware test's finger).
+pub fn eval_taps_within(dec: &Decoder, words: &[&str], seed: u64, dx: f32, dy: f32) -> Report {
+    run(
+        dec,
+        words,
+        seed,
+        |d, w, rng| synth_taps_within(d.layout(), w, rng, dx, dy),
+        |d, s| d.decode_taps(s, 4),
+    )
+}
+
+fn on_keys(dec: &Decoder, word: &str, taps: &[crate::Point]) -> bool {
+    taps.iter().zip(word.chars()).all(|(t, c)| {
+        dec.layout()
+            .key_at(t.x, t.y)
+            .is_some_and(|k| k.cp == c as u32)
+    })
+}
+
+/// Tokens a developer taps that are not English words: they must come out as tapped.
+pub const IDENTIFIERS: &[&str] = &[
+    "kbtest",
+    "ota",
+    "agentlink",
+    "kbd",
+    "esp",
+    "idf",
+    "dram",
+    "nvs",
+    "gpio",
+    "uart",
+    "spi",
+    "ctest",
+    "mtu",
+    "rssi",
+    "lvgl",
+    "epd",
+    "sdk",
+    "ccr",
+    "pio",
+    "venv",
+    "tty",
+    "adc",
+    "pwm",
+    "irq",
+    "dma",
+    "hal",
+    "bsp",
+    "xyzzy",
+    "qwfp",
+    "sshd",
+    "nginx",
+    "kubectl",
+    "argv",
+    "stdin",
+    "malloc",
+    "printf",
+    "tokio",
+    "serde",
+    "clippy",
+    "rustc",
+];
