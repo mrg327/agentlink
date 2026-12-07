@@ -71,9 +71,10 @@ fn fingerprint(s: &Session) -> Fingerprint {
     (s.st, s.sub)
 }
 
-/// Words typed into the terminal and not yet sent.
+/// Words typed into the terminal and not yet sent; `.1`: the prompt already holds words this
+/// keyboard left there (closed with back, not erased), so the first word goes after a space too.
 #[derive(Default, Debug)]
-struct Words(Vec<String>);
+struct Words(Vec<String>, bool);
 
 /// A change to the terminal: `erase` backspaces, then `text`.
 #[derive(Debug, PartialEq, Eq)]
@@ -84,7 +85,7 @@ struct Edit {
 
 impl Words {
     fn typed(&self, i: usize) -> String {
-        if i == 0 {
+        if i == 0 && !self.1 {
             self.0[0].clone()
         } else {
             format!(" {}", self.0[i])
@@ -92,7 +93,7 @@ impl Words {
     }
 
     fn push(&self, word: &str) -> Edit {
-        let text = if self.0.is_empty() {
+        let text = if self.0.is_empty() && !self.1 {
             word.to_owned()
         } else {
             format!(" {word}")
@@ -104,7 +105,7 @@ impl Words {
         let Some(i) = self.0.len().checked_sub(1) else {
             return self.push(word);
         };
-        let lead = if i == 0 { "" } else { " " };
+        let lead = if i == 0 && !self.1 { "" } else { " " };
         Edit {
             erase: self.typed(i).chars().count(),
             text: format!("{lead}{word}"),
@@ -321,6 +322,9 @@ pub struct KeysLink {
     comp: Option<Comp>,
     /// Words sent with Enter, newest last: vocabulary for the next composition.
     recent: Vec<String>,
+    /// A keyboard closed with back left words on this session's prompt, in this state: the next
+    /// one opened there starts after a space.
+    kept: Option<(u64, Fingerprint)>,
 }
 
 fn clean(mut cands: Vec<String>) -> Vec<String> {
@@ -506,11 +510,12 @@ impl KeysLink {
                 clear,
             }
         }));
+        let after_kept = self.kept == Some((kb.sid, fingerprint(&t.session)));
         self.comp = Some(Comp {
             kid: kb.kid,
             sid: kb.sid,
             build,
-            words: Words::default(),
+            words: Words(Vec::new(), after_kept),
             last_cands: Vec::new(),
             taps: Vec::new(),
             tap_open: false,
@@ -818,6 +823,8 @@ impl KeysLink {
                     return (fail(map_err(&m), &m), None);
                 }
                 let words = std::mem::take(&mut comp.words.0);
+                comp.words.1 = false;
+                self.kept = None;
                 tracing::info!("keyboard send: {} words", words.len());
                 comp.end_tap_run();
                 comp.reset_glue();
@@ -838,6 +845,9 @@ impl KeysLink {
                     Ok(())
                 };
                 tracing::info!("keyboard closed (erase: {erase}, {} chars)", edit.erase);
+                if !erase && !comp.words.0.is_empty() {
+                    self.kept = Some((comp.sid, fingerprint(&t.session)));
+                }
                 if self.comp.as_ref().is_some_and(|c| c.kid == kid) {
                     self.comp = None;
                 }
@@ -1128,7 +1138,7 @@ mod tests {
 
     #[test]
     fn a_trim_takes_one_character_and_an_empty_word_with_its_space() {
-        let mut w = Words(vec!["go".into(), "on".into()]);
+        let mut w = Words(vec!["go".into(), "on".into()], false);
         let (e, short) = w.trim().unwrap();
         assert_eq!((e.erase, short.as_deref()), (1, Some("o")));
         w.0[1] = "o".into();
@@ -1141,10 +1151,10 @@ mod tests {
 
     #[test]
     fn the_line_is_the_end_of_the_text_on_a_character_boundary() {
-        let w = Words(vec!["x".repeat(130)]);
+        let w = Words(vec!["x".repeat(130)], false);
         assert_eq!(w.line().len(), MAX_LINE_BYTES);
         // a 2-byte character straddles the cut: it is left out, not split
-        let w = Words(vec![format!("é{}", "y".repeat(MAX_LINE_BYTES - 1))]);
+        let w = Words(vec![format!("é{}", "y".repeat(MAX_LINE_BYTES - 1))], false);
         assert_eq!(w.line(), "y".repeat(MAX_LINE_BYTES - 1));
     }
 
@@ -1556,6 +1566,30 @@ mod tests {
             .await;
         assert!(res.ok);
         assert!(sent(&fake).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_keyboard_reopened_on_kept_words_starts_after_a_space() {
+        let (mut k, fake, term, layout) = open().await;
+        let t = target(None);
+        k.stroke(&term, &t, &swipe(&layout, "hello", 1)).await;
+        k.cmd(&term, &t, CmdOp::KbEnd, Some(Arg::Uint(0)), None)
+            .await;
+        // the old keyboard is gone, so its kid may come again
+        let again = KbStart {
+            kid: 1,
+            sid: 7,
+            keys: layout.to_packed(),
+        };
+        k.start(&term, &t, &again, Vec::new()).await;
+        sent(&fake);
+        let r = k.stroke(&term, &t, &swipe(&layout, "the", 2)).await;
+        let typed = sent(&fake);
+        assert!(typed[0].starts_with(' '), "{typed:?} {:?}", r.cands);
+        // a pick replaces the word and keeps the space
+        k.cmd(&term, &t, CmdOp::KbEnd, Some(Arg::Uint(1)), None)
+            .await;
+        assert_eq!(sent(&fake), vec![back(1 + r.cands[0].chars().count())]);
     }
 
     #[tokio::test]
