@@ -8,8 +8,8 @@
 //!
 //! **Claiming** (SPLIT.md §3.13). When a link's hello arrives, the host gives the link to the first
 //! module, in registration order, whose [`DeviceModule::claims`] is true. That module's per-link
-//! hooks (`admit`, `readmit`, `on_hello`, `on_link`, `on_message`, `outbound`, `link_down`, the
-//! hold) run for that link only; no other module sees it. A link no module claims is served by core
+//! hooks (`admit`, `readmit`, `on_hello`, `firmware`, `on_link`, `on_message`, `outbound`,
+//! `link_down`, the hold) run for that link only; no other module sees it. A link no module claims is served by core
 //! itself with the base protocol: admitted on `usb` (a cable is physical, like the watch's
 //! USB-first rule), `ws` (loopback only) and `ble` when the device is trusted ([`crate::trust`]),
 //! refused on any other transport.
@@ -36,6 +36,7 @@
 //! assert!(module.transports().is_empty(), "no transports of its own: core's only");
 //! ```
 
+use crate::ota::FwPolicy;
 use crate::transport::Transport;
 use agentlink_proto::{Feature, Hello, Message};
 use serde_json::{Map, Value};
@@ -217,6 +218,14 @@ pub trait DeviceModule: Send + Sync {
 
     /// The link is gone.
     fn link_down(&self, _id: u64) {}
+
+    /// How core updates the firmware of `dev`, a device on a link this module claimed, when it
+    /// claims the `ota` feature (PROTOCOL.md §6c, `agentlink ota`): which images it takes, whether a
+    /// patch may go, where sent images are kept. Asked after each handshake. By default the generic
+    /// ESP32 policy ([`FwPolicy::default`]); `None`: core does not update this device.
+    fn firmware(&self, _dev: &Device<'_>) -> Option<FwPolicy> {
+        Some(FwPolicy::default())
+    }
 
     /// Every message on its way to `dev`, a device on a link this module claimed, after core's own
     /// filtering: what the device can show.

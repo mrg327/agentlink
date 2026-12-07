@@ -69,6 +69,7 @@ mod voice;
 mod window;
 mod ws;
 
+pub mod ota;
 pub mod text;
 mod transport;
 pub mod trust;
@@ -78,6 +79,7 @@ pub use ble::{BleConfig, NAME_PREFIXES, RX_UUID, SERVICE_UUID, TX_UUID};
 pub use module::{
     Admit, Ctl, Device, DeviceModule, Host, LinkInfo, LinkTx, PreHello, Stream, ToLink, CAPS_MINOR,
 };
+pub use ota::FwPolicy;
 pub use transport::{Link, Transport};
 #[cfg(feature = "usb")]
 pub use usb::{UsbId, ESP_USB_JTAG};
@@ -271,6 +273,7 @@ impl Core {
             broker: Arc::clone(&ctx.broker),
             jobs: Arc::clone(&ctx.jobs),
             modules: modules.clone(),
+            ota: Arc::clone(&ctx.ota),
         })];
         for s in sources {
             let reg = Arc::clone(&ctx.registry);

@@ -52,9 +52,11 @@ CRATE_EDGES = {
     "agentlink-hook": set(),
     "agentlink-proto": set(),
     "agentlink-keys": set(),
+    # Delta firmware patches (bsdiff, heatshrink): pure logic, no IO (S-NEW-04).
+    "agentlink-delta": set(),
     # Core agentlink as a library (docs/design/SPLIT.md §3.2): the daemon's logic and the device
     # seam (DeviceModule, Transport, Link) that device modules build on.
-    "agentlink-core": {"agentlink-proto", "agentlink-keys"},
+    "agentlink-core": {"agentlink-proto", "agentlink-keys", "agentlink-delta"},
     # The device template: a device module on core's public API only, as in a device's repository.
     "agentlink-device-template": {"agentlink-core", "agentlink-proto"},
 }
@@ -66,6 +68,9 @@ GENERATED = [
     "protocol/vectors/**/*.json",
     "daemon/crates/agentlink-keys/data/english.txt",
     "daemon/Cargo.lock",
+    "protocol/fixtures/ota/base.bin",
+    "protocol/fixtures/ota/new.bin",
+    "protocol/fixtures/ota/*.patch",
 ]
 VENDORED: list[str] = []
 

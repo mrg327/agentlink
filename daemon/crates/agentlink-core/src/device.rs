@@ -545,6 +545,7 @@ pub async fn run_link(
         }
     }
     c.served.owner.link_down(link_id);
+    shared.ota.link_down(link_id);
     tracing::info!("device disconnected: {peer}");
     result
 }
@@ -719,12 +720,29 @@ async fn handshake(
         );
     }
     let hello = c.hello.insert(hello.1);
-    c.served.owner.on_hello(&Device {
+    let dev = Device {
         id: link_id,
         link: info,
         hello,
         held: false,
-    });
+    };
+    c.served.owner.on_hello(&dev);
+    // PROTOCOL §6c: a device that claims firmware updates can be sent one (`agentlink ota`); its
+    // minor is checked when one is asked for, so the CLI can say why an old device is not offered
+    if claims(hello, Feature::Ota) {
+        if let Some(policy) = c.served.owner.firmware(&dev) {
+            shared.ota.hello(crate::ota::OtaDevice {
+                key: key.clone(),
+                link_id,
+                minor: hello.proto.1,
+                fw: hello.dev.fw.clone(),
+                usb: info.transport == "usb",
+                peer: peer.clone(),
+                board: hello.dev.board.clone(),
+                policy,
+            });
+        }
+    }
     *dev_key = Some(key);
     Ok(updates)
 }
@@ -751,7 +769,8 @@ async fn serve(
     // no registry or broker traffic, its commands go to the module).
     let (mtx, mut mrx) = tokio::sync::mpsc::unbounded_channel();
     c.served.owner.on_link(link_id, &mtx);
-    drop(mtx);
+    // core's firmware updates send through the same inbox (ota.rs)
+    shared.ota.attach(link_id, mtx);
     loop {
         let deferred_due = sc.deferred_due();
         let deltas_due = c.deltas.next_due();
@@ -1126,6 +1145,13 @@ async fn handle(
             Ok(())
         }
         // Traced on receipt; nothing else to do yet.
+        // a firmware update's answers (ota.rs); a module may have taken them first
+        Message::FwAck(a) => {
+            if let Some(h) = &c.hello {
+                shared.ota.on_ack(&hex::encode(h.dev.uid), a);
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }

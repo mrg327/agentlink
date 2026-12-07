@@ -51,6 +51,8 @@ pub struct CoreCtx {
     pub trust_home: Option<PathBuf>,
     /// The devices served on USB, so core serves a device on USB and BLE once (arbiter.rs).
     pub usb: crate::arbiter::UsbUids,
+    /// Firmware updates: the devices that take one, and the update running (ota.rs).
+    pub ota: Arc<crate::ota::Ota>,
     /// The device modules, registered before the first link is served.
     modules: RwLock<Modules>,
 }
@@ -63,7 +65,12 @@ impl CoreCtx {
         focus: Arc<dyn FocusDriver>,
         scroll: Arc<dyn ScrollDriver>,
     ) -> Self {
+        let ota = Arc::new(crate::ota::Ota::new(Arc::new(CoreHost {
+            trace: trace.clone(),
+            broker: Arc::clone(&broker),
+        })));
         CoreCtx {
+            ota,
             jobs: Arc::new(crate::jobs::Jobs::new(
                 Arc::clone(&registry),
                 crate::jobs::Config::from_env(),
@@ -245,6 +252,14 @@ impl Owner {
         match &self.0 {
             Some(m) => m.on_message(dev, msg),
             None => Some(msg),
+        }
+    }
+
+    /// How core updates the device's firmware: the module's policy, or the generic one.
+    pub fn firmware(&self, dev: &Device<'_>) -> Option<crate::ota::FwPolicy> {
+        match &self.0 {
+            Some(m) => m.firmware(dev),
+            None => Some(crate::ota::FwPolicy::default()),
         }
     }
 

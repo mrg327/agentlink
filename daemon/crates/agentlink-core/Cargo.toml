@@ -19,6 +19,7 @@ ble = ["dep:btleplug", "dep:uuid"]
 [dependencies]
 agentlink-proto.workspace = true
 agentlink-keys.workspace = true
+agentlink-delta.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
@@ -26,6 +27,7 @@ futures-util.workspace = true
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 tokio-serial = { workspace = true, optional = true }

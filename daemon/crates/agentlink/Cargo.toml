@@ -1,6 +1,6 @@
 [package]
 name = "agentlink"
-description = "agentlink CLI: status, trace, decode, hooks, remote, pair, devices; device commands from PATH"
+description = "agentlink CLI: status, trace, decode, hooks, remote, pair, devices, ota; device commands from PATH"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

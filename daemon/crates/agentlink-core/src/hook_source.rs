@@ -54,8 +54,10 @@ pub struct HookSource {
     pub status: StatusFn,
     pub broker: Arc<Broker>,
     pub jobs: Arc<Jobs>,
-    /// The device modules: control requests core does not know go to them (OTA, bench, pairing).
+    /// The device modules: control requests core does not know go to them (bench, …).
     pub modules: crate::ctx::Modules,
+    /// Firmware updates (`{"ctl":"ota"}`).
+    pub ota: Arc<crate::ota::Ota>,
 }
 
 /// What every connection handler needs.
@@ -67,8 +69,10 @@ pub struct ConnEnv {
     pub token_file: PathBuf,
     pub home: PathBuf,
     pub jobs: Arc<Jobs>,
-    /// The device modules: control requests core does not know go to them (OTA, bench, pairing).
+    /// The device modules: control requests core does not know go to them (bench, …).
     pub modules: crate::ctx::Modules,
+    /// Firmware updates (`{"ctl":"ota"}`).
+    pub ota: Arc<crate::ota::Ota>,
 }
 
 /// Which socket a connection came in on.
@@ -99,6 +103,7 @@ impl AgentSource for HookSource {
             home: self.home,
             jobs: self.jobs,
             modules: self.modules,
+            ota: self.ota,
         });
         remote::spawn_remote_socket(&self.remote_socket, env.clone());
         loop {
@@ -179,7 +184,22 @@ where
                 pair_guard = Some(guard);
                 Some(reply)
             }
-            // a device module's request (`ota`, `bench`, …)
+            // a firmware update (ota.rs, `agentlink ota`): runs while the connection stays open,
+            // one progress line per event; closing it stops the update
+            Some("ota") => match crate::ota::Request::from_json(&v) {
+                Some(r) => {
+                    let ota = Arc::clone(&env.ota);
+                    stream_run(
+                        move |tx| async move { ota.run(r, tx).await },
+                        &mut lines,
+                        &mut w,
+                    )
+                    .await;
+                    continue;
+                }
+                None => Some(json!({"ota": "error", "msg": "missing path"})),
+            },
+            // a device module's request (`bench`, …)
             Some(name) => match env.modules.ctl(name, &v) {
                 Some(Ctl::Reply(reply)) => Some(reply),
                 Some(Ctl::Stream(start)) => {
@@ -1751,6 +1771,9 @@ mod tests {
             token_file: "/nonexistent/agentlink-test/remote.token".into(),
             home: "/nonexistent/agentlink-test".into(),
             modules: crate::ctx::Modules::default(),
+            ota: Arc::new(crate::ota::Ota::new(Arc::new(crate::ota::TestHost(
+                "/nonexistent/agentlink-test".into(),
+            )))),
         });
         let (name, addr) = ("AgentLink-7E57", "AA:BB:CC:DD:7E:57");
         let (cli, daemon) = tokio::io::duplex(4096);

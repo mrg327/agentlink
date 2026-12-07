@@ -3,7 +3,7 @@
 //! A command it does not have runs as `agentlink-<name>` from next to this binary or from `PATH`,
 //! as git does, so a device adds its own commands (the watch's `ota`, `power`, ...) without core
 //! carrying them (docs/design/SPLIT.md §3.4). `agentlink --help` lists the ones it finds. Pairing
-//! over Bluetooth (`pair`, `devices`) is core's, for every device on core's BLE transport.
+//! over Bluetooth (`pair`, `devices`) and firmware updates (`ota`) are core's, for every device.
 
 #![forbid(unsafe_code)]
 
@@ -12,6 +12,7 @@ mod external;
 mod graph;
 mod hooks;
 mod notify;
+mod ota;
 mod pair;
 mod remote;
 mod remotes;
@@ -115,6 +116,20 @@ enum Cmd {
     Devices {
         #[command(subcommand)]
         cmd: Option<DevicesCmd>,
+    },
+    /// Send a firmware image to a connected device over the air (PROTOCOL.md §6c). When
+    /// ~/.agentlink/fw holds the image the device runs, only a patch against it is sent.
+    Ota {
+        /// The app image (an ESP-IDF build's `build/<project>.bin`).
+        image: std::path::PathBuf,
+        /// Skip the signature check here, for a device that wants signed images (it still refuses
+        /// an unsigned one itself).
+        #[arg(long)]
+        unsigned: bool,
+        /// The device: its uid (hex, a prefix will do), its Bluetooth name or its board; needed
+        /// when several are connected.
+        #[arg(long, value_name = "NAME|UID")]
+        device: Option<String>,
     },
     /// A device's command: runs `agentlink-<name>` with the rest of the arguments.
     #[command(external_subcommand)]
@@ -283,6 +298,11 @@ fn main() -> Result<()> {
             Some(DevicesCmd::Trust { uid }) => devices::trust(&uid),
             Some(DevicesCmd::Forget { uid }) => devices::forget(&uid),
         },
+        Cmd::Ota {
+            image,
+            unsigned,
+            device,
+        } => ota::run(cli.json, &image, unsigned, device.as_deref()),
         Cmd::External(args) => external::run(&args, cli.json),
     }
 }
@@ -326,12 +346,32 @@ mod tests {
 
     #[test]
     fn an_unknown_command_is_a_device_command() {
-        let c = Cli::try_parse_from(["agentlink", "--json", "ota", "build/agentlink.bin"]).unwrap();
+        let c = Cli::try_parse_from(["agentlink", "--json", "bench", "report", "a.bin"]).unwrap();
         assert!(c.json);
         let Cmd::External(args) = c.cmd else {
             panic!("not external")
         };
-        assert_eq!(args, ["ota", "build/agentlink.bin"]);
+        assert_eq!(args, ["bench", "report", "a.bin"]);
+    }
+
+    /// Firmware updates are core's (issue 20261207-df9a), for any device: not a device command.
+    #[test]
+    fn ota_is_cores() {
+        let c = Cli::try_parse_from([
+            "agentlink",
+            "ota",
+            "--json",
+            "build/x.bin",
+            "--device",
+            "CrossPoint-00A2",
+        ])
+        .unwrap();
+        assert!(c.json);
+        let Cmd::Ota { image, device, .. } = c.cmd else {
+            panic!("not ota")
+        };
+        assert_eq!(image, std::path::Path::new("build/x.bin"));
+        assert_eq!(device.as_deref(), Some("CrossPoint-00A2"));
     }
 
     /// Pairing is core's (issue 20261205-8702), for any BLE device: not a device command.
