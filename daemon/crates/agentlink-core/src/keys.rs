@@ -17,9 +17,10 @@
 //! on screen in its best spelling. A run is spelled as tapped when every tap is inside the key
 //! nearest to it, when it is one or two taps, or when it is glued to a symbol, so a word missing
 //! from the lexicon can be typed (issues 20261206-4c7d, 20261207-ef75); the dictionary's words
-//! are the other candidates (agentlink-keys `decode_taps_with`). A swipe, a space tap or a send
-//! ends the run; a backspace tap is `kb_del`; a symbol is typed and glued; a layer switch types
-//! nothing. Strokes
+//! are the other candidates (agentlink-keys `decode_taps_with`). A swipe (a word or not), a space
+//! or a send ends the run; a backspace tap is `kb_del`; a symbol is typed and glued; a layer
+//! switch types nothing. A stroke that starts on a key other than a letter is that key's press,
+//! however far the finger moved (issue 20261207-45b6). Strokes
 //! that queued up while the daemon was busy arrive here together (`strokes`): their letter taps
 //! join the run at once, so they cost one decode and one edit (issue 20261206-e51c).
 //!
@@ -606,27 +607,34 @@ impl KeysLink {
             Input::Bad => return comp.reply(seq, Vec::new(), None, Some(ResultErr::Denied)),
             Input::Empty => return comp.reply(seq, Vec::new(), None, None),
             Input::Taps(taps) => (Some(taps), Vec::new()),
-            Input::Stroke(pts) if Decoder::is_tap(&pts) => match tap_key(engine, pts[0]) {
-                Some(CP_SPACE) => {
-                    comp.end_tap_run();
-                    comp.glue = false;
-                    return comp.reply(seq, comp.last_cands.clone(), None, None);
-                }
-                Some(CP_BACKSPACE) => {
-                    let res = self.del(term, t).await;
-                    return match self.comp.as_ref() {
-                        Some(c) => c.reply(seq, Vec::new(), None, res.err),
-                        None => bare_reply(0, seq, ResultErr::Stale),
-                    };
-                }
-                Some(c) => match char::from_u32(c) {
-                    Some(sym) if sym.is_ascii_graphic() && !sym.is_alphabetic() => {
-                        return Self::symbol(comp, term, t, seq, sym).await;
+            // a stroke from space, backspace or a symbol is that key's press however far the
+            // finger moved: the device sends words only from letter keys (issue 20261207-45b6)
+            Input::Stroke(pts)
+                if Decoder::is_tap(&pts)
+                    || tap_key(engine, pts[0]).is_some_and(|c| !is_letter(c)) =>
+            {
+                match tap_key(engine, pts[0]) {
+                    Some(CP_SPACE) => {
+                        comp.end_tap_run();
+                        comp.glue = false;
+                        return comp.reply(seq, comp.last_cands.clone(), None, None);
                     }
-                    _ => return comp.reply(seq, comp.last_cands.clone(), None, None),
-                },
-                None => return comp.reply(seq, comp.last_cands.clone(), None, None),
-            },
+                    Some(CP_BACKSPACE) => {
+                        let res = self.del(term, t).await;
+                        return match self.comp.as_ref() {
+                            Some(c) => c.reply(seq, Vec::new(), None, res.err),
+                            None => bare_reply(0, seq, ResultErr::Stale),
+                        };
+                    }
+                    Some(c) => match char::from_u32(c) {
+                        Some(sym) if sym.is_ascii_graphic() && !sym.is_alphabetic() => {
+                            return Self::symbol(comp, term, t, seq, sym).await;
+                        }
+                        _ => return comp.reply(seq, comp.last_cands.clone(), None, None),
+                    },
+                    None => return comp.reply(seq, comp.last_cands.clone(), None, None),
+                }
+            }
             Input::Stroke(pts) => (None, pts),
         };
 
@@ -657,6 +665,10 @@ impl KeysLink {
             return bare_reply(0, seq, ResultErr::Stale);
         };
         let Some(word) = cands.first().cloned() else {
+            // a swipe that is no word still ends the tap run: the next tap starts a new word
+            if !tap {
+                comp.end_tap_run();
+            }
             return comp.reply(seq, cands, None, None);
         };
         let joins = replace || comp.glue;
@@ -1331,6 +1343,91 @@ mod tests {
                 "seed {seed}"
             );
         }
+    }
+
+    /// Issue 20261207-45b6: "kbtest", space, "agentlink" typed one word, "industrializing".
+    /// A space ends the run whatever the stroke looks like, and so does a swipe that is no word.
+    #[tokio::test]
+    async fn a_space_or_a_swipe_always_ends_the_tap_run() {
+        let layout = reader();
+        let t = target(None);
+        let space = *layout.keys().iter().find(|k| k.cp == CP_SPACE).unwrap();
+        let (cx, cy) = (space.x + space.w / 2, space.y + space.h / 2);
+        let drags = [
+            // the finger moved 30 px along the bar
+            vec![
+                Point {
+                    x: cx,
+                    y: cy,
+                    t_ms: 0,
+                },
+                Point {
+                    x: cx + 30,
+                    y: cy,
+                    t_ms: 90,
+                },
+            ],
+            // or slid up off it, onto the letters
+            vec![
+                Point {
+                    x: cx,
+                    y: cy,
+                    t_ms: 0,
+                },
+                Point {
+                    x: cx,
+                    y: cy - 60,
+                    t_ms: 90,
+                },
+            ],
+        ];
+        for drag in drags {
+            for queued in [false, true] {
+                let (mut k, _, term, _) = open_with(layout.clone()).await;
+                let mut batch = taps_within(&layout, "kbtest", 1, 1);
+                batch.push(KbStroke {
+                    kid: 1,
+                    seq: 20,
+                    pts: pack_points(&drag),
+                });
+                batch.extend(taps_within(&layout, "agentlink", 2, 21));
+                let r = if queued {
+                    k.strokes(&term, &t, &batch).await
+                } else {
+                    let mut r = None;
+                    for kb in &batch {
+                        r = Some(k.stroke(&term, &t, kb).await);
+                    }
+                    r.unwrap()
+                };
+                assert_eq!(r.line.as_deref(), Some("kbtest agentlink"), "{drag:?}");
+            }
+        }
+        // a swipe from a letter off the screen's edge: no word, and the run still ends
+        let (mut k, _, term, _) = open_with(layout.clone()).await;
+        let q = *layout.keys().iter().find(|k| k.cp == 'q' as u32).unwrap();
+        for kb in taps_within(&layout, "kbtest", 1, 1) {
+            k.stroke(&term, &t, &kb).await;
+        }
+        let off =
+            [(q.x + 5, q.y + 5), (q.x - 300, q.y - 300)].map(|(x, y)| Point { x, y, t_ms: 0 });
+        let r = k
+            .stroke(
+                &term,
+                &t,
+                &KbStroke {
+                    kid: 1,
+                    seq: 20,
+                    pts: pack_points(&off),
+                },
+            )
+            .await;
+        assert!(r.cands.is_empty(), "{:?}", r.cands);
+        let mut r = None;
+        for kb in taps_within(&layout, "ota", 3, 21) {
+            r = Some(k.stroke(&term, &t, &kb).await);
+        }
+        assert_eq!(r.unwrap().line.as_deref(), Some("kbtest ota"));
     }
 
     #[tokio::test]
