@@ -10,7 +10,9 @@
 //!
 //! The terminal only ever holds the words typed so far, so every change is "erase the last word,
 //! type another": `Words` keeps what was typed and says how many backspaces an edit needs. An edit
-//! is one `send-text` (the backspaces and the text together).
+//! is one `send-text` (the backspaces and the text together). A space tap types nothing: the space
+//! goes in with the next word. Until then the line ends in it and a delete takes it back, so the
+//! device's box and the terminal show the same text at every step (issue 20261207-0ffb).
 //!
 //! Taps: a tap stroke is a letter of the current tap-word. Each tap re-decodes the whole run of taps
 //! (`decode_taps_with`) and replaces the word it typed before, so the word being tapped is always
@@ -159,9 +161,13 @@ impl Words {
         Some((edit, Some(short)))
     }
 
-    /// The composed text's last [`MAX_LINE_BYTES`] bytes, cut on a character boundary.
-    fn line(&self) -> String {
-        let s = self.0.join(" ");
+    /// The composed text's last [`MAX_LINE_BYTES`] bytes, cut on a character boundary; with
+    /// `space`, it ends in the space tapped after the last word (not typed yet).
+    fn line(&self, space: bool) -> String {
+        let mut s = self.0.join(" ");
+        if space && !s.is_empty() {
+            s.push(' ');
+        }
         let mut i = s.len().saturating_sub(MAX_LINE_BYTES);
         while !s.is_char_boundary(i) {
             i += 1;
@@ -199,6 +205,10 @@ struct Comp {
     prefix: String,
     /// The last tap was a symbol: the next word joins the last one without a space.
     glue: bool,
+    /// A space was tapped after the last word and nothing since. It is typed with the next word
+    /// (`Words::push`), so the terminal does not hold it yet; the line shows it, and a delete
+    /// takes it back without touching the terminal (issue 20261207-0ffb).
+    space: bool,
     /// The session's state when the keyboard opened: the build's screen read was made in it.
     start_fp: Fingerprint,
     /// The state of the last screen read that found no selection list (`None`: read again first).
@@ -267,7 +277,7 @@ impl Comp {
             cands,
             typed,
             err,
-            line: Some(self.words.line()),
+            line: Some(self.words.line(self.space)),
         }
     }
 
@@ -524,6 +534,7 @@ impl KeysLink {
             tap_open: false,
             prefix: String::new(),
             glue: false,
+            space: false,
             start_fp: fingerprint(&t.session),
             clear_at: None,
             last_seq: 0,
@@ -617,6 +628,7 @@ impl KeysLink {
                     Some(CP_SPACE) => {
                         comp.end_tap_run();
                         comp.glue = false;
+                        comp.space = !comp.words.0.is_empty();
                         return comp.reply(seq, comp.last_cands.clone(), None, None);
                     }
                     Some(CP_BACKSPACE) => {
@@ -692,6 +704,7 @@ impl KeysLink {
             comp.words.0.push(full);
         }
         comp.glue = false;
+        comp.space = false;
         match new_taps {
             Some(new) => {
                 comp.taps.extend(new);
@@ -703,7 +716,8 @@ impl KeysLink {
         comp.reply(seq, cands, Some(0), None)
     }
 
-    /// A symbol tap: typed literally and glued to the word before it.
+    /// A symbol tap: typed literally and glued to the word before it, or after a space tap the
+    /// start of a new word (`ls -la`).
     async fn symbol(
         comp: &mut Comp,
         term: &Arc<dyn Terminal>,
@@ -711,11 +725,12 @@ impl KeysLink {
         seq: u64,
         sym: char,
     ) -> KbCands {
-        let joined = match comp.words.0.last() {
+        let new = comp.space || comp.words.0.is_empty();
+        let joined = match comp.words.0.last().filter(|_| !new) {
             Some(last) => format!("{last}{sym}"),
             None => sym.to_string(),
         };
-        let edit = if comp.words.0.is_empty() {
+        let edit = if new {
             comp.words.push(&joined)
         } else {
             comp.words.replace_last(&joined)
@@ -723,7 +738,12 @@ impl KeysLink {
         if let Err(e) = comp.apply(term, t, &edit).await {
             return comp.reply(seq, Vec::new(), None, Some(e.0));
         }
-        comp.words.set_last(joined.clone());
+        if new {
+            comp.words.0.push(joined.clone());
+        } else {
+            comp.words.set_last(joined.clone());
+        }
+        comp.space = false;
         comp.end_tap_run();
         comp.prefix = joined;
         comp.glue = true;
@@ -795,6 +815,7 @@ impl KeysLink {
                 match comp.apply(term, t, &edit).await {
                     Ok(()) => {
                         comp.words.0.push(text);
+                        comp.space = false;
                         comp.end_tap_run();
                         comp.reset_glue();
                         comp.last_cands.clear();
@@ -838,6 +859,7 @@ impl KeysLink {
                 }
                 let words = std::mem::take(&mut comp.words.0);
                 comp.words.1 = false;
+                comp.space = false;
                 self.kept = None;
                 tracing::info!("keyboard send: {} words", words.len());
                 comp.end_tap_run();
@@ -883,6 +905,7 @@ impl KeysLink {
         match comp.apply(term, t, &edit).await {
             Ok(()) => {
                 comp.words.0.pop();
+                comp.space = false;
                 comp.end_tap_run();
                 comp.reset_glue();
                 comp.last_cands.clear();
@@ -907,6 +930,13 @@ impl KeysLink {
         let seq = comp.last_seq;
         if comp.words.0.is_empty() {
             let shown = comp.reply(seq, Vec::new(), None, None);
+            return (CmdResult::ok(), Some(shown));
+        }
+        // the space just tapped: it was never typed, so only the line changes; the last word's
+        // candidates stay pickable, as they were before the space
+        if comp.space {
+            comp.space = false;
+            let shown = comp.reply(seq, comp.last_cands.clone(), None, None);
             return (CmdResult::ok(), Some(shown));
         }
         if comp.tap_open && comp.taps.len() > 1 {
@@ -1139,7 +1169,8 @@ mod tests {
         );
         assert_eq!(w.pop().erase, 6);
         assert_eq!(w.all().erase, 11);
-        assert_eq!(w.line(), "hello world");
+        assert_eq!(w.line(false), "hello world");
+        assert_eq!(w.line(true), "hello world ");
         w.0.pop();
         assert_eq!(
             w.replace_last("jello"),
@@ -1166,10 +1197,10 @@ mod tests {
     #[test]
     fn the_line_is_the_end_of_the_text_on_a_character_boundary() {
         let w = Words(vec!["x".repeat(130)], false);
-        assert_eq!(w.line().len(), MAX_LINE_BYTES);
+        assert_eq!(w.line(false).len(), MAX_LINE_BYTES);
         // a 2-byte character straddles the cut: it is left out, not split
         let w = Words(vec![format!("é{}", "y".repeat(MAX_LINE_BYTES - 1))], false);
-        assert_eq!(w.line(), "y".repeat(MAX_LINE_BYTES - 1));
+        assert_eq!(w.line(false), "y".repeat(MAX_LINE_BYTES - 1));
     }
 
     #[tokio::test]
@@ -1321,7 +1352,7 @@ mod tests {
             let r = k.stroke(&term, &t, &space_tap(&layout, seq)).await;
             assert_eq!(
                 r.line.as_deref(),
-                Some("kbtest ota agentlink json"),
+                Some("kbtest ota agentlink json "),
                 "seed {seed}"
             );
             assert!(sent(&fake).concat().ends_with(" json"));
@@ -1339,7 +1370,7 @@ mod tests {
             let r = k.strokes(&term, &t, &batch).await;
             assert_eq!(
                 r.line.as_deref(),
-                Some("kbtest ota agentlink json"),
+                Some("kbtest ota agentlink json "),
                 "seed {seed}"
             );
         }
@@ -1428,6 +1459,103 @@ mod tests {
             r = Some(k.stroke(&term, &t, &kb).await);
         }
         assert_eq!(r.unwrap().line.as_deref(), Some("kbtest ota"));
+    }
+
+    /// The terminal's text after `keys` (send-text escapes: `\\x7f` erases one character).
+    fn replay(term: &mut String, keys: &[String]) {
+        for k in keys {
+            let mut rest = k.as_str();
+            while let Some(r) = rest.strip_prefix("\\x7f") {
+                term.pop();
+                rest = r;
+            }
+            term.push_str(rest);
+        }
+    }
+
+    /// Issue 20261207-0ffb: a space tap types nothing until the next word, so a delete right after
+    /// it trimmed the word before. It takes back the space, and the box (the line, the pending
+    /// space aside) matches the terminal at every step.
+    #[tokio::test]
+    async fn a_delete_after_a_space_takes_back_the_space() {
+        let layout = reader();
+        let t = target(None);
+        let (mut k, fake, term, _) = open_with(layout.clone()).await;
+        let mut screen = String::new();
+        let mut seq = 1;
+        let mut check = |line: Option<String>, fake: &Fake, want: &str| {
+            replay(&mut screen, &sent(fake));
+            let line = line.unwrap();
+            assert_eq!(line, want);
+            assert_eq!(screen, line.trim_end(), "the terminal holds the line");
+        };
+        let one = || Some(Arg::Uint(1));
+        let tap_word = async |k: &mut KeysLink, w: &str, seq: &mut u64| {
+            let mut r = None;
+            for kb in taps_within(&layout, w, *seq, *seq) {
+                r = Some(k.stroke(&term, &t, &kb).await);
+            }
+            *seq += 20;
+            r.unwrap()
+        };
+
+        let r = tap_word(&mut k, "hello", &mut seq).await;
+        check(r.line, &fake, "hello");
+        let r = k.stroke(&term, &t, &space_tap(&layout, seq)).await;
+        check(r.line, &fake, "hello ");
+        assert_eq!(r.cands[0], "hello", "the word's candidates stay");
+        // ⌫: the space only; nothing reaches the terminal
+        let (res, shown) = k.cmd(&term, &t, CmdOp::KbDel, one(), None).await;
+        assert!(res.ok);
+        let shown = shown.unwrap();
+        assert!(fake.sent.lock().unwrap().is_empty());
+        assert_eq!(shown.cands[0], "hello");
+        check(shown.line, &fake, "hello");
+        // ⌫ again: the word's last letter
+        let (_, shown) = k.cmd(&term, &t, CmdOp::KbDel, one(), None).await;
+        check(shown.unwrap().line, &fake, "hell");
+
+        // a space, a letter, ⌫: the letter goes with its space, none lingers
+        k.stroke(&term, &t, &space_tap(&layout, seq)).await;
+        let r = tap_word(&mut k, "w", &mut seq).await;
+        check(r.line, &fake, "hell w");
+        let (_, shown) = k.cmd(&term, &t, CmdOp::KbDel, one(), None).await;
+        check(shown.unwrap().line, &fake, "hell");
+
+        // a space, then a pick: the space stays after the picked word
+        let r = tap_word(&mut k, "go", &mut seq).await;
+        check(r.line, &fake, "hell go");
+        k.stroke(&term, &t, &space_tap(&layout, seq)).await;
+        let (_, shown) = k.cmd(&term, &t, CmdOp::KbPick, one(), None).await;
+        let shown = shown.unwrap();
+        let picked = format!("hell {} ", r.cands[1]);
+        check(shown.line, &fake, &picked);
+
+        // a space, then a tile: after one space
+        let (_, shown) = k
+            .cmd(&term, &t, CmdOp::KbReply, Some(Arg::Uint(0)), None)
+            .await;
+        check(shown.unwrap().line, &fake, &format!("{picked}yes"));
+
+        // a space, then a long ⌫: the word and the space
+        k.stroke(&term, &t, &space_tap(&layout, seq)).await;
+        let (_, shown) = k.cmd(&term, &t, CmdOp::KbDel, None, None).await;
+        check(shown.unwrap().line, &fake, picked.trim_end());
+    }
+
+    /// After a space tap a symbol starts a new word (`cd ..`, `ls -la`), as the line showed.
+    #[tokio::test]
+    async fn a_symbol_after_a_space_starts_a_word() {
+        let (mut k, _, term, layout) = open_with(with_symbols()).await;
+        let t = target(None);
+        for kb in taps_off(&layout, "cd", 0.0, 1) {
+            k.stroke(&term, &t, &kb).await;
+        }
+        let r = k.stroke(&term, &t, &tap_at(233, 359, 10)).await;
+        assert_eq!(r.line.as_deref(), Some("cd "));
+        k.stroke(&term, &t, &tap_at(230, 420, 11)).await;
+        let r = k.stroke(&term, &t, &tap_at(230, 420, 12)).await;
+        assert_eq!(r.line.as_deref(), Some("cd .."));
     }
 
     #[tokio::test]
