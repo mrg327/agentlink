@@ -36,6 +36,7 @@ mod ask;
 mod ble;
 mod broker;
 mod copilot_desktop;
+mod copilot_state;
 mod ctx;
 mod deltas;
 mod device;

@@ -30,6 +30,9 @@ pub struct HostCtx {
     /// Session key of a local Copilot session with no terminal (the desktop app): what is typed
     /// for it goes to its hook inbox (inbox.rs).
     pub inbox: Option<String>,
+    /// A local Copilot session's own session-state directory, once its record was read there
+    /// (copilot_state.rs): the session is over when the directory is gone.
+    pub state: Option<PathBuf>,
 }
 
 /// Fields an `AgentSource` knows about; `None` = no information.
@@ -510,6 +513,9 @@ impl Registry {
         if rec.ctx.env.is_empty() {
             rec.ctx.env = old.env;
         }
+        if rec.ctx.state.is_none() {
+            rec.ctx.state = old.state;
+        }
         let s = &mut rec.session;
         let mut d = Session::delta(sid);
         let mut changed = created;
@@ -800,6 +806,38 @@ impl Registry {
             .insert(id, Attach { socket, ctx });
     }
 
+    /// Drops the sessions whose `sessionEnd` will never come (issue 14): one that rested (not working
+    /// and not waiting for the user) for more than `max_idle` s, and a local one that `gone(ctx)`
+    /// says its agent has dropped.
+    pub fn prune(&self, now: u64, max_idle: u64, gone: impl Fn(&HostCtx) -> bool) {
+        let dropped: Vec<u64> = {
+            let mut st = self.state.lock().unwrap();
+            let st = &mut *st;
+            let keys: Vec<(String, u64)> = st
+                .by_key
+                .iter()
+                .filter(|(_, sid)| {
+                    st.sessions.get(sid).is_some_and(|r| {
+                        let resting =
+                            !matches!(r.session.st, Some(SessState::Work | SessState::Input));
+                        let stale =
+                            resting && now.saturating_sub(r.session.tst.unwrap_or(now)) > max_idle;
+                        stale || (r.origin == Origin::Local && gone(&r.ctx))
+                    })
+                })
+                .map(|(k, sid)| (k.clone(), *sid))
+                .collect();
+            for (key, sid) in &keys {
+                st.by_key.remove(key);
+                st.sessions.remove(sid);
+            }
+            keys.into_iter().map(|(_, sid)| sid).collect()
+        };
+        for sid in dropped {
+            self.publish(Update::Gone(sid));
+        }
+    }
+
     /// Closes an attach. Its sessions go too: once the tunnel is down their `sessionEnd` can
     /// never arrive, and a live one comes back with its next hook through a new attach.
     pub fn drop_attach(&self, id: u64) {
@@ -906,6 +944,39 @@ mod tests {
         assert_eq!((d.st, d.ag, d.t0), (Some(SessState::Done), None, None));
         r.apply(SessionEvent::End { key: "k".into() });
         assert!(matches!(rx.try_recv().unwrap(), Update::Gone(1)));
+    }
+
+    #[test]
+    fn prune_drops_rested_and_gone_sessions_but_not_busy_ones() {
+        let r = reg();
+        let at = |key: &str, state| {
+            let SessionEvent::Update { via, patch, .. } = ev(state) else {
+                unreachable!()
+            };
+            let ctx = HostCtx {
+                cwd: Some(key.into()),
+                ..Default::default()
+            };
+            r.apply(SessionEvent::Update {
+                key: key.into(),
+                via,
+                patch,
+                ctx,
+            });
+        };
+        at("done", SessState::Done);
+        at("work", SessState::Work);
+        at("ask", SessState::Input);
+        at("dropped", SessState::Work);
+        let (_, mut rx) = r.subscribe();
+        let now = now_unix();
+        r.prune(now, 60, |c| c.cwd.as_deref() == Some("dropped"));
+        assert!(matches!(rx.try_recv().unwrap(), Update::Gone(4)));
+        assert!(rx.try_recv().is_err(), "nothing rested long enough");
+        r.prune(now + 61, 60, |_| false);
+        assert!(matches!(rx.try_recv().unwrap(), Update::Gone(1)));
+        assert!(rx.try_recv().is_err(), "working and waiting sessions stay");
+        assert_eq!(r.snapshot().len(), 2);
     }
 
     fn remote(host: &str, attach: Option<u64>) -> Via {
