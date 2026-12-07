@@ -104,6 +104,11 @@ pub fn run(
                 eprintln!("sent and verified; the device restarts");
             }
             "restarting" if !json => eprintln!("waiting for the device to come back..."),
+            "waiting" if !json => eprintln!(
+                "not back yet: if the new image cannot link, the device rolls back by itself; \
+                 waiting up to {} s more",
+                v["secs"].as_u64().unwrap_or(0)
+            ),
             "ok" => {
                 if !json {
                     println!(

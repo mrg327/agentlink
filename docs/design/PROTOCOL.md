@@ -410,7 +410,8 @@ st: go 0 | done 1 | busy 2 | bad 3 | fail 4 | stopped 5
   rebuilt image. The patch is a detools sequential patch (bsdiff, heatshrink window 11 lookahead 10: the format
   of Espressif's esp_delta_ota with longer matches, so a 1.3 MB image that barely changed costs 4 KB, not 21 KB).
   The device hashes its base before it answers; on a mismatch it acks `bad`
-  "Base mismatch" and the daemon starts again with the whole image. Otherwise `fw_chunk.off` and `fw_ack.next`
+  "Base mismatch" and the daemon starts again with the whole image (also after "Patch too big", "Bad patch",
+  "Out of memory", "Too much data" or "Checksum mismatch"; not when the rebuilt image fails its own checks). Otherwise `fw_chunk.off` and `fw_ack.next`
   count patch bytes; the device rebuilds the image into the spare slot as the patch arrives and checks it
   exactly as a whole image (`sha`, signature, rollback). A transfer resumes as before (same `sha`, `size`
   and patch). The daemon picks the base from images it has sent to that device (kept per uid) or a build left

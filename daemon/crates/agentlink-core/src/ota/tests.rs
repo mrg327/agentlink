@@ -168,6 +168,8 @@ async fn update(
     while let Ok(l) = orx.try_recv() {
         lines.push(l);
     }
+    // an update that ended early leaves the link up: drop it so the fake watch stops
+    ota.link_down(1);
     let (begins, offs) = watch.await.unwrap();
     (
         Seen {
@@ -279,6 +281,35 @@ async fn a_refused_base_falls_back_to_the_whole_image() {
         .contains("Base mismatch"));
     assert_eq!(seen.offs.len() as u64, (new.len() as u64).div_ceil(C));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn an_image_refused_for_itself_does_not_fall_back() {
+    // the rebuilt image fails its own checks: the whole one would fail the same way
+    let (old, new) = old_and_new();
+    let (seen, dir) = update(
+        "ota-badimage",
+        21,
+        "old",
+        old.clone(),
+        &[&old],
+        &new,
+        Some("Image check failed (ESP_ERR_OTA_VALIDATE_FAILED)"),
+    )
+    .await;
+    assert_ne!(seen.end(), "ok", "{:?}", seen.lines);
+    assert_eq!(seen.begins.len(), 1);
+    assert!(seen.said("fallback").is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn patch_refusals_are_told_from_image_ones() {
+    assert!(super::patch_refusal(Some("Base mismatch")));
+    assert!(super::patch_refusal(Some("Bad patch")));
+    assert!(super::patch_refusal(None));
+    assert!(!super::patch_refusal(Some("Not agentlink firmware")));
+    assert!(!super::patch_refusal(Some("Built for another board")));
 }
 
 #[tokio::test]

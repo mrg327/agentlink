@@ -47,6 +47,9 @@ const ACK_TIMEOUT: Duration = Duration::from_secs(10);
 const RECONNECT_WAIT: Duration = Duration::from_secs(20);
 /// How long the device may take to restart into the new image and say hello.
 const RESTART_WAIT: Duration = Duration::from_secs(90);
+/// Past that, how long to wait for a hello at all: an image that never links rolls back by itself
+/// once its trial ends (the reader's is 5 min), and the old image's hello says so.
+const TRIAL_WAIT: Duration = Duration::from_mins(7);
 /// Progress lines at most this often, unless the percentage moved by `PROGRESS_STEP`.
 const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 const PROGRESS_STEP: u64 = 5;
@@ -359,15 +362,25 @@ impl Ota {
         let _ = out.send(json!({"ota": "restarting"}));
 
         // The device restarts into the new image and says hello again.
-        let end = Instant::now() + RESTART_WAIT;
+        let started = Instant::now();
+        let mut end = started + RESTART_WAIT;
         loop {
             let ev = tokio::select! {
                 () = out.closed() => return Err("cancelled".into()),
                 ev = tokio::time::timeout_at(end, rx.recv()) => ev,
             };
             match ev {
+                Err(_) if end < started + TRIAL_WAIT => {
+                    end = started + TRIAL_WAIT;
+                    let _ = out.send(
+                        json!({"ota": "waiting", "secs": TRIAL_WAIT.saturating_sub(RESTART_WAIT).as_secs()}),
+                    );
+                }
                 Err(_) | Ok(None) => {
-                    return Err("the device did not come back within 90 s of the update".into())
+                    return Err(format!(
+                        "the device did not come back within {} s of the update",
+                        TRIAL_WAIT.as_secs()
+                    ))
                 }
                 Ok(Some(Event::Hello { key: k, fw, .. })) if k == key => {
                     drop(guard);
@@ -383,8 +396,23 @@ impl Ota {
     }
 }
 
-/// Why a transfer ended early. `refused`: the device answered `bad` (it would not take what was
-/// sent).
+/// The device's `bad` was about the patch, not the image it rebuilds: the whole image may still go
+/// in. An image that fails its own checks (not an app, another board, a bad signature) would fail
+/// the same way whole, so it ends the update (PROTOCOL.md §6c). No reason: the patch, as before.
+fn patch_refusal(msg: Option<&str>) -> bool {
+    const PATCH: [&str; 6] = [
+        "Base mismatch",
+        "Patch too big",
+        "Bad patch",
+        "Out of memory",
+        "Too much data",
+        "Checksum mismatch",
+    ];
+    msg.is_none_or(|m| PATCH.iter().any(|p| m.starts_with(p)))
+}
+
+/// Why a transfer ended early. `refused`: the device answered `bad` to a patch for a reason the
+/// whole image may not have ([`patch_refusal`]).
 struct Failed {
     msg: String,
     refused: bool,
@@ -537,7 +565,7 @@ impl Transfer<'_> {
                                 } else {
                                     "the device refused the image"
                                 }),
-                                refused: true,
+                                refused: self.patch.is_some() && patch_refusal(ack.msg.as_deref()),
                             })
                         }
                         FwStatus::Fail => {
