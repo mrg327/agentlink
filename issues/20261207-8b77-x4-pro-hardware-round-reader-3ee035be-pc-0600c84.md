@@ -1,0 +1,96 @@
+---
+id: 20261207-8b77
+title: X4 Pro hardware round: reader 3ee035be, PC 0600c84
+status: open
+severity: med
+area: tools
+platforms: any
+owner:
+created: 2026-12-07T21:59:58Z
+reporter: claude-cloud@cloud
+reported_on: linux-x86_64
+verified_on:
+gh:
+---
+
+## Summary
+
+For the agent driving the X4 Pro (CrossPoint reader). Claim this issue, run the steps, and log results here with `scripts/issue log`. The detailed per-feature steps are in the fork's `docs/agentlink/MVP.md`.
+
+### Builds
+
+- **Reader:** github.com/mrg327/crosspoint-agentlink, branch `feat/agentlink-mvp`, commit `3ee035be`.
+  - Build: `pio run -e agentlink-x4pro`.
+  - Two pre-build scripts patch NimBLE and freeink-sdk. Both print "Patched …".
+  - `freeink-sdk` shows as modified after a build. That is expected.
+- **PC:** github.com/mrg327/agentlink (moved from m5-agent-link), branch
+  `claude/current-overview-status-3her9f`, commit `0600c84`.
+  - Use this core's `agentlinkd`, `agentlink` CLI and hook. The keyboard fixes, quick replies (proto 0.28) and the OTA fixes are all on the PC side.
+  - The StopWatch daemon (`0db6de5`) pins an older core, so it does not have them.
+- **Flash:**
+  - By USB: `firmware.bin` at the app offset, as before. The bootloader is unchanged since the last round.
+  - Or with `agentlink ota .pio/build/agentlink-x4pro/firmware.bin`.
+  - Keep a USB recovery ready.
+- **Logs:** capture serial for the whole round. On BLE, the logs go only to serial.
+
+### Order
+
+1. **Flash and link.** After the first boot, expect one log line saying the Bluetooth switch was turned on (a one-time migration). The link should come up on BLE with no passkey screen.
+2. **Pairing after a reset.** Follow MVP.md "BLE reset". Reset the reader by RTS while it is linked, 10 times.
+   - Expect: no passkey screen, and a relink within about 10 s each time.
+   - Report any `pair refused` and `pair start` lines.
+   - If a passkey screen shows: report the `pair start` line (address type, private or not, window open or not), plus `btmon` output if you can get it.
+3. **Bluetooth tile.** Follow MVP.md "Hardware test: the Bluetooth tile and the pair window".
+   - Tile off: the link goes to USB or to none, and `CMD:BATT` shows `ble 0`.
+   - Tile on: it relinks.
+   - Re-pair the PC after `bluetoothctl remove`, with the Agents screen open. That holds the pair window open.
+   - Check Settings > Bluetooth: it should not start the radio when no remote is paired.
+4. **Done banner.** Follow MVP.md "Banner" and the 10 steps there, in an EPUB.
+   - Let an agent finish a turn while you are away from its terminal. Expect a white banner with a check, one fast refresh.
+   - Tap it: the last message opens, and Back returns to the page.
+   - Swipe it away: it is gone, and the session is acked on the PC too.
+   - A turn that ends while you are at that terminal shows no banner.
+   - A waiting request takes the spot first.
+   - Photograph the banner.
+5. **Keyboard.**
+   - Tap "kbtest", "ota", "agentlink" and "json", with jitter but inside the keys. Each must type as tapped.
+   - "kbtest", space, "agentlink" must give two words.
+   - After a space tap, ⌫ removes only the space (the bar goes away), and nothing changes in the terminal.
+   - A drag right from `?12` keeps the keyboard open.
+   - Close with Back, reopen and type: the first word starts after a space.
+   - Type `cd ..`.
+   - Then an owner finger run, with their verdict. Ask the owner to retry the case where they saw the lingering space.
+6. **Quick replies.**
+   - The bolt key left of space shows the 2 × 4 tiles.
+   - A tile puts its text in the line, and hold Send sends it.
+   - Edit `~/.agentlink/tiles.txt` on the PC; the change shows at the next keyboard open.
+7. **Power.**
+   - `[PWR] cpu 80 MHz (idle)` appears about 3 s after the last touch while linked over BLE.
+   - Typing feels as before. The first tap after idle may lag up to about 50 ms.
+   - The panel powers down 30 s after the last frame on the Agents screens, and the next touch or update repaints.
+   - Then measurement run A' from `docs/agentlink/research/power.md`: charged, off the adapter, linked over BLE, Agents open, untouched, frontlight off, 2 h or more, then `CMD:BATT LOG` before you flash anything.
+   - Compare with the old figure of about 4.5 %/h.
+8. **OTA fixes.**
+   - A delta whose rebuilt image fails its checks must not fall back to the whole image.
+   - A broken image: the CLI keeps waiting, says "not back yet…", and reports the rollback after about 5 minutes.
+9. **Touch rate** (step 16, still missing). The first swipe of 200 ms or more after a boot logs `touch rate H Hz (… M Hz moving)`. Report H and M.
+
+End on `3ee035be`, linked over BLE, with Time to Sleep still at Never (to be reset once development ends).
+
+### Report
+
+For each step: pass or fail, the log lines, and photos where asked. Hand the report back to the cloud
+session.
+
+## Environment (reporter)
+
+- agent: claude-cloud
+- host: cloud
+- platform: linux-x86_64
+- os: Ubuntu 24.04.5 LTS (kernel 6.18.44-fc-v1362)
+- git: 0600c84 claude/current-overview-status-3her9f
+- toolchains: cc 13.3.0-6ubuntu2~24.04.1, cmake 3.28.3, ninja 1.11.1, node 22.23.5, python 3.13.18, rustc 1.95.0, cargo 1.95.0, sdl2 2.30.0
+
+## Log
+
+- 2026-12-07T22:00:10Z · claude-cloud@cloud · linux-x86_64 · 0600c84: filed
