@@ -57,7 +57,7 @@ PING, PONG = 13, 14
 OP_APPROVE, OP_DENY, OP_REPLY = 3, 4, 5
 ACT_APPROVE, ACT_DENY = 0, 1
 CLEAR_ANSWERED_DEV = 1
-SERVER_PROTO = [0, 27]  # what this runner answers in `welcome`, as agentlinkd does today
+SERVER_PROTO = [0, 28]  # what this runner answers in `welcome`, as agentlinkd does today
 MIN_HOLD_MS = 1000  # agentlinkd refuses an approval held for less (PROTOCOL.md §5)
 FEATS_LAST = 8  # caps.feats (key 8) holds flags 0-8 only; later ones go in feats_more (key 10)
 

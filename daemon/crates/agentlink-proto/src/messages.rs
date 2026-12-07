@@ -31,6 +31,7 @@ messages! {
     26 FwAck(FwAck),
     27 Power(Power),
     28 Graph(Graph),
+    32 KbReplies(KbReplies),
     64 DbgUiStateReq(Empty),
     65 DbgUiState(DbgUiState),
     66 DbgScreenshotReq(Empty),

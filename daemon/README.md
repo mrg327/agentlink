@@ -113,6 +113,35 @@ docs/design/PRESENCE.md. The daemon asks whether the user is at the keyboard (sc
 
 Which finished sessions buzz on the watch (PROTOCOL §6j, issue 20261126-27b7). `~/.agentlink/notify` (or `AGENTLINK_NOTIFY`) holds `all`, the default: every turn of 30 s or more that ends done, every error, and the sessions armed with Notify; or `armed`: only armed sessions, jobs and the session open on the watch, as before. `agentlink notify [all|armed]` writes the file and prints the setting; `agentlink status` prints it too (`notify:`, and `--json`). The daemon reads it at every welcome and before every delta that enters done / error, and sends it as `device_cfg.done_buzz` to watches with proto 0.25 (`notify.rs`, gate `NOTIFY_MINOR`); the watch applies the 30 s minimum itself. End to end: `uv run --with cbor2 --with websockets python daemon/tools/notify_e2e.py "$PWD"`.
 
+## Quick replies on the keyboard
+
+Tiles of stock phrases on a device keyboard (PROTOCOL §6a, proto 0.28, issue 20261207-82c5;
+`agentlink-core/src/tiles.rs`). When a keyboard opens the daemon sends the tiles for the session's
+agent (`kb_replies`, gate `KEYS_REPLIES_MINOR`); a tap on one (`cmd kb_reply`) puts its text into the
+keyboard's line after a space, and only the hold on Send sends it. `~/.agentlink/tiles.txt` is read
+each time a keyboard opens: one tile per line, its glyph id (also the word under the glyph) and then
+the text, at most 8 per list; `[claude]`, `[copilot]`, `[pi]`, `[shell]`, `[cloud]` or `[other]`
+starts a list that replaces the global one for that agent; `#` starts a comment.
+
+```text
+# glyph   text
+yes       yes
+no        no
+continue  continue
+stop      stop
+tests     run the tests
+commit    commit
+explain   explain
+undo      undo that
+[copilot]
+yes
+tests     run the tests and fix what fails
+```
+
+Without the file (or with no tile before the first header) the eight above are the list. A line
+with an id that is not 1-12 characters of `a-z 0-9 _ -`, or a text over 64 bytes, is skipped. This is
+not `replies.txt`, the watch's one-tap replies that type and press Enter at once (PROTOCOL §5 `type`).
+
 ## Firmware update
 
 `agentlink ota <image.bin> [--device NAME|UID] [--unsigned]` sends an app image to a connected device over the air (PROTOCOL §6c; `agentlink-core/src/ota.rs`, issue 20261207-df9a), only on request and only to a device that claims the `ota` feature with proto 0.15 or later; `--device` picks one by uid prefix, Bluetooth name or board when several are connected. The daemon checks the image against the device's `FwPolicy` first, sends `fw_begin` and 2 KB `fw_chunk`s with at most 4 unanswered, resends from the device's `next` after a gap, opens the transfer again when a dropped link comes back within 20 s (the device resumes), gives up after 10 s without an answer (a repeated `go` counts as one), then waits up to 90 s for the restarted device to say hello and compares its `fw` with the image's version (`ok`, or `rolled back`). Ctrl-C stops the transfer. Chunk data never reaches the trace (its length does); the audit log has `ota_start`, `ota_fallback` and `ota_end`.

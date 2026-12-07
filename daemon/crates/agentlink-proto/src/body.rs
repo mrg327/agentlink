@@ -841,6 +841,21 @@ body!(KbCands {
     /// The composed text, its last <= 120 bytes cut on a character boundary (proto 0.27).
     #[n(5)] #[serde(skip_serializing_if = "Option::is_none")] line: Option<String>,
 });
+body!(
+    /// Quick-reply tiles for the open keyboard (proto 0.28): `cmd kb_reply` names one by index.
+    KbReplies {
+        #[n(0)] kid: u64,
+        #[n(1)] tiles: Vec<KbTile>,
+    }
+);
+body!(KbTile {
+    /// Glyph id, also the word under the glyph: `[a-z0-9_-]`, 1-12 bytes.
+    #[n(0)]
+    g: String,
+    /// What the tile puts into the line, 1-64 bytes.
+    #[n(1)]
+    text: String,
+});
 
 // ── debug / observability ──
 body!(DbgUiState {

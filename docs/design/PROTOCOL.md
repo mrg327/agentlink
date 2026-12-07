@@ -95,7 +95,7 @@ device                                 daemon
 
 ```cddl
 hello = {
-  proto: [uint, uint],             ; [major, minor] = [0, 27]
+  proto: [uint, uint],             ; [major, minor] = [0, 28]
   dev: { class: tstr,              ; "watch" | "desk" | "pad" | "sim" | ...
          board: tstr,              ; "m5stopwatch"
          fw: tstr,                 ; semver
@@ -341,6 +341,8 @@ cmd { op: "kb_pick", sid, arg: index }                device → daemon
 cmd { op: "kb_del",  sid, arg?: 1 one char / 0 word }  device → daemon
 cmd { op: "kb_send", sid, hold_ms }                   device → daemon
 cmd { op: "kb_end",  sid, arg: 1 erase / 0 keep }     device → daemon
+kb_replies { kid, tiles: [≤ 8 { g, text }] }          daemon → device (proto 0.28)
+cmd { op: "kb_reply", sid, arg: tile index }          device → daemon (proto 0.28)
 ```
 
 - The daemon offers KEYS with `welcome.keys: true` only to devices that advertise `feature_keys` with proto ≥ 0.7. The device draws the keyboard and owns its geometry; the daemon owns the lexicon and the decoder. The device still never sends text: only key rectangles, touch points and candidate indices.
@@ -354,6 +356,9 @@ cmd { op: "kb_end",  sid, arg: 1 erase / 0 keep }     device → daemon
   - *Per-character delete.* `kb_del` with `arg: 1` erases one character. In an open tap run it drops the run's last tap and decodes the rest again, so the word and the candidates follow the taps left (`typed: 0`); the run's only tap after a symbol goes back to the glued word. Otherwise the last word loses its last character as typed, and the next stroke starts a new word. A word that empties goes with the space before it. `arg` 0 or absent erases the last word, as before. A device sends `arg: 1` only to a daemon with proto ≥ 0.27: an older one ignores `arg` and erases the whole word.
   - *The new state.* After a `kb_pick`, a `kb_del` or a `kb_send` that succeeded, the daemon sends a `kb_cands` before the `result`: `seq` is the latest stroke so far, `cands` the candidates now offered (after a pick, the same list and `typed` = the index picked; after a delete, empty unless a tap run was decoded again).
   - *`line`.* Every `kb_cands` carries `line`, the composed text not yet sent (words joined by one space), its last 120 bytes cut on a character boundary; `""` when nothing is composed. A device shows it instead of rebuilding the words from candidates. A device below 0.27 never gets it.
+- **Quick replies (proto 0.28, issue 20261207-82c5).** Most replies to an agent are a few stock phrases, so the daemon offers them as tiles on the keyboard:
+  - *The list.* After a `kb_start` that opens a keyboard (a new `kid`; not a layer swap), the daemon sends `kb_replies { kid, tiles }`: at most 8 tiles, each a glyph id `g` (1-12 bytes of `[a-z0-9_-]`, also the word drawn under the glyph) and the `text` it puts into the line (1-64 bytes). A device draws the glyph it has for `g` with the word under it, or the word alone. No message when the list is empty, and none to a device below 0.28. The list is the daemon's: `~/.agentlink/tiles.txt` for the session's agent, read each time a keyboard opens, else eight built-in tiles (yes, no, continue, stop, run the tests, commit, explain, undo that); see the daemon's README.
+  - *A tap.* `cmd kb_reply { sid, arg: i }` puts tile `i`'s text into the line: alone when the line is empty, otherwise after a space, as one word (a word delete takes it back whole). It is typed into the terminal like a word, with the same refusals, and answered like `kb_pick`: a `kb_cands` with the new `line` (no candidates), then the `result`; `denied` for an index the latest `kb_replies` did not have. Nothing is sent to the agent: `kb_send`'s hold does that, as for typed words. The device still never sends text. A device sends `kb_reply` only to a daemon that sent it a `kb_replies` (an older one does not know the op).
 - Strokes, candidates and typed words never reach the audit log; the trace replaces `keys`, `pts`, `cands` and `line` with `<private>`. The daemon logs only word counts.
 
 ## 6b. Usage (proto 0.10, [GAUGES.md](GAUGES.md))

@@ -392,6 +392,9 @@ const KEYS_MINOR: u64 = 7;
 /// strokes that queued up (the latest `seq` only) need proto 0.27 (PROTOCOL §6a). `kb_del` with
 /// `arg` 1 needs nothing from the device: an older one never sends it.
 const KEYS_EDIT_MINOR: u64 = 27;
+/// Quick-reply tiles: `kb_replies` after a `kb_start` that opens a keyboard, and `cmd kb_reply`
+/// (tiles.rs, PROTOCOL §6a), need proto 0.28.
+const KEYS_REPLIES_MINOR: u64 = 28;
 
 /// `action_dictate` on an attention, and `dictate` naming its `rid`, need proto 0.8.
 const DICTATE_MINOR: u64 = 8;
@@ -1051,10 +1054,21 @@ async fn handle(
         }
         Message::KbStart(kb) => {
             // an unusable layout or session: later strokes are answered `stale`
-            if let Ok(t) = keys_target(shared, Some(kb.sid)) {
-                vs.keys.start(&shared.term, &t, &kb).await;
+            let Ok(t) = keys_target(shared, Some(kb.sid)) else {
+                return Ok(());
+            };
+            let tiles = if c.peer_minor >= KEYS_REPLIES_MINOR {
+                crate::tiles::load(t.session.ag)
+            } else {
+                Vec::new()
+            };
+            match vs.keys.start(&shared.term, &t, &kb, tiles).await {
+                // no list, or a device below 0.28: no message it cannot decode
+                crate::keys::Started::Opened(r) if !r.tiles.is_empty() => {
+                    c.send(None, Message::KbReplies(r)).await
+                }
+                _ => Ok(()),
             }
-            Ok(())
         }
         Message::KbStroke(kb) => {
             let batch = keys_batch(c, kb)?;
@@ -1076,7 +1090,7 @@ async fn handle(
         Message::Cmd(cmd)
             if matches!(
                 cmd.op,
-                CmdOp::KbPick | CmdOp::KbDel | CmdOp::KbSend | CmdOp::KbEnd
+                CmdOp::KbPick | CmdOp::KbDel | CmdOp::KbSend | CmdOp::KbEnd | CmdOp::KbReply
             ) =>
         {
             let (res, shown) = match keys_target(shared, cmd.sid) {
@@ -3751,6 +3765,81 @@ mod tests {
         let mut new = k.clone();
         keys_for_peer(KEYS_EDIT_MINOR, &mut new);
         assert_eq!(new, k);
+    }
+
+    /// Issue 20261207-82c5: a keyboard that opens gets its tiles (0.28 only), a tile goes into the
+    /// line with the new state before the result, and Enter waits for `kb_send`.
+    #[tokio::test]
+    async fn tiles_reach_only_0_28_and_a_tile_fills_the_line() {
+        let term = Arc::new(FakeTerm::default());
+        let shared = shared_typing(Arc::clone(&term));
+        let sid = add_session(&shared);
+        let keys = agentlink_keys::Layout::stopwatch_qwerty().to_packed();
+        let start = |kid| {
+            Envelope::new(
+                1,
+                Message::KbStart(KbStart {
+                    kid,
+                    sid,
+                    keys: keys.clone(),
+                }),
+            )
+        };
+        for minor in [KEYS_REPLIES_MINOR, KEYS_REPLIES_MINOR - 1] {
+            let (_tx, rx) = mpsc::unbounded_channel();
+            let (otx, mut out) = mpsc::unbounded_channel();
+            let mut c = Conn {
+                link: Box::new(ChanLink { rx, tx: otx }),
+                ..test_conn(minor)
+            };
+            let (vtx, _vrx) = mpsc::unbounded_channel();
+            let mut vs = VoiceState {
+                recs: HashMap::new(),
+                done: vtx,
+                keys: crate::keys::KeysLink::default(),
+            };
+            let (mut sc, mut inflight) = (ScrollState::default(), None);
+            handle(&shared, &mut c, start(5), &mut sc, &mut inflight, &mut vs)
+                .await
+                .unwrap();
+            // a layer swap (the same kid) sends no second list
+            handle(&shared, &mut c, start(5), &mut sc, &mut inflight, &mut vs)
+                .await
+                .unwrap();
+            let mut got = vec![];
+            while let Ok(b) = out.try_recv() {
+                got.push(Envelope::from_bytes(&b).unwrap().msg);
+            }
+            if minor < KEYS_REPLIES_MINOR {
+                assert!(got.is_empty(), "a 0.27 device cannot decode kb_replies");
+                continue;
+            }
+            let [Message::KbReplies(r)] = got.as_slice() else {
+                panic!("one kb_replies, got {got:?}")
+            };
+            assert_eq!(r.kid, 5);
+            assert!(!r.tiles.is_empty() && r.tiles.len() <= crate::tiles::MAX_TILES);
+            let want = r.tiles[0].text.clone();
+            let cmd = type_cmd_of(CmdOp::KbReply, sid, Some(0), None);
+            handle(
+                &shared,
+                &mut c,
+                Envelope::new(9, Message::Cmd(cmd)),
+                &mut sc,
+                &mut inflight,
+                &mut vs,
+            )
+            .await
+            .unwrap();
+            let shown = Envelope::from_bytes(&out.try_recv().unwrap()).unwrap();
+            let Message::KbCands(k) = shown.msg else {
+                panic!("the line first")
+            };
+            assert_eq!(k.line.as_deref(), Some(want.as_str()));
+            let res = Envelope::from_bytes(&out.try_recv().unwrap()).unwrap();
+            assert!(matches!(res.msg, Message::Result(r) if r.ok));
+            assert_eq!(*term.sent.lock().unwrap(), vec![want], "no Enter");
+        }
     }
 
     /// Issue 20261206-e51c: strokes of one keyboard that already arrived are taken together, the

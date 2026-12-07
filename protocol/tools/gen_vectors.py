@@ -34,6 +34,7 @@ VECTOR_NS = {
     "cmd_kb_send": "keys",
     "cmd_kb_end": "keys",
     "cmd_kb_del_char": "keys",
+    "cmd_kb_reply": "keys",
     "welcome_pointer": "pointer",
     "cmd_pointer_move": "pointer",
     "cmd_pointer_double_click": "pointer",
@@ -72,6 +73,7 @@ MT = {
     "fw_ack": 26,
     "power": 27,
     "graph": 28,
+    "kb_replies": 32,
     "dbg_ui_state_req": 64,
     "dbg_ui_state": 65,
     "dbg_screenshot_req": 66,
@@ -111,6 +113,7 @@ MT_NS = {
     "fw_ack": "fw",
     "power": "power",
     "graph": "graph",
+    "kb_replies": "keys",
     "dbg_ui_state_req": "debug",
     "dbg_ui_state": "debug",
     "dbg_screenshot_req": "debug",
@@ -151,6 +154,7 @@ MT = dict(
     fw_ack=26,
     power=27,
     graph=28,
+    kb_replies=32,
     dbg_ui_state_req=64,
     dbg_ui_state=65,
     dbg_screenshot_req=66,
@@ -1484,6 +1488,32 @@ VECTORS = {
         {"t": "cmd", "id": 20, "b": {"op": "kb_del", "sid": 3, "arg": 1}},
         env("cmd", 20, {0: 14, 1: 3, 3: 1}),
     ),
+    "kb_replies": (
+        "Proto 0.28: daemon sends keyboard 5 its quick-reply tiles, after the kb_start that "
+        "opened it",
+        {
+            "t": "kb_replies",
+            "id": 34,
+            "b": {
+                "kid": 5,
+                "tiles": [
+                    {"g": "yes", "text": "yes"},
+                    {"g": "tests", "text": "run the tests"},
+                ],
+            },
+        },
+        env(
+            "kb_replies",
+            34,
+            {0: 5, 1: [{0: "yes", 1: "yes"}, {0: "tests", 1: "run the tests"}]},
+        ),
+    ),
+    "cmd_kb_reply": (
+        "Proto 0.28: device puts quick-reply tile 1 into session 3's line (sent later with "
+        "kb_send)",
+        {"t": "cmd", "id": 21, "b": {"op": "kb_reply", "sid": 3, "arg": 1}},
+        env("cmd", 21, {0: 32, 1: 3, 3: 1}),
+    ),
     "cmd_kb_pick": (
         "Device replaces the last typed word of session 3 with candidate 2",
         {"t": "cmd", "id": 17, "b": {"op": "kb_pick", "sid": 3, "arg": 2}},
@@ -1570,7 +1600,7 @@ VECTORS = {
             "id": 1,
             "re": 1,
             "b": {
-                "proto": [0, 27],
+                "proto": [0, 28],
                 "host": {"id": "a1a2a3a4a5a6a7a8", "name": "dev-linux", "os": "linux"},
                 "time": {"unix": 1793995200, "tz_off": -480},
                 "cfg": {"privacy": "preview", "alert": "full", "done_buzz": "armed"},
@@ -1580,7 +1610,7 @@ VECTORS = {
             "welcome",
             1,
             {
-                0: [0, 27],
+                0: [0, 28],
                 1: {0: bytes.fromhex("a1a2a3a4a5a6a7a8"), 1: "dev-linux", 2: 2},
                 2: {0: 1793995200, 1: -480},
                 3: {0: 1, 1: 0, 5: 0},

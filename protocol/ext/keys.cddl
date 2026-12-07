@@ -1,18 +1,21 @@
 ; agentlink extension `keys`. KEYS swipe keyboard (PROTOCOL.md §6a): key geometry and finger paths in, candidates out.
 ; Claimed by feature_keys; the daemon offers it with welcome.keys. Hooks in the base: welcome key 6,
-; cmd_op_kb_pick / kb_del / kb_send / kb_end (13-16). kb_cands.line and kb_del `arg` 1: proto 0.27.
+; cmd_op_kb_pick / kb_del / kb_send / kb_end (13-16), kb_reply (32). kb_cands.line and kb_del `arg` 1:
+; proto 0.27. kb_replies and cmd_op_kb_reply: proto 0.28.
 ; A codec for a device that claims it is generated from agentlink.cddl plus this file
 ; (protocol/README.md); the vectors are in vectors/ext/keys/.
 
-envelope /= msg_kb_start / msg_kb_stroke / msg_kb_cands
+envelope /= msg_kb_start / msg_kb_stroke / msg_kb_cands / msg_kb_replies
 
 msg_kb_start             = { 0 => mt_kb_start, hdr, 3 => kb_start }
 msg_kb_stroke            = { 0 => mt_kb_stroke, hdr, 3 => kb_stroke }
 msg_kb_cands             = { 0 => mt_kb_cands, hdr, 3 => kb_cands }
+msg_kb_replies           = { 0 => mt_kb_replies, hdr, 3 => kb_replies }
 
 mt_kb_start = 20
 mt_kb_stroke = 21
 mt_kb_cands = 22
+mt_kb_replies = 32  ; proto 0.28
 
 ; ───────────────────────── keyboard (proto 0.7) ─────────────────────────
 ; KEYS (PROTOCOL.md §7): the watch sends key geometry and finger paths, never text; the daemon decodes
@@ -38,4 +41,17 @@ kb_cands = {
   ? 4 => result_err,            ; err    why nothing was typed
   ? 5 => tstr                   ; line   the composed text, its last <= 120 bytes cut on a character boundary
                                 ;        ("" = empty); only to a device with proto >= 0.27 (PROTOCOL.md §6a)
+}
+
+; Quick replies (proto 0.28, PROTOCOL.md §6a): the daemon's stock phrases for the open keyboard, sent
+; after the kb_start that opens it (not after a layer swap), only to a device with proto >= 0.28.
+; A tile is a glyph with its word under it; cmd_op_kb_reply `arg` i puts tile i's text into the line.
+kb_replies = {
+  0 => uint,                    ; kid
+  1 => [0*8 kb_tile]            ; tiles  in the order the device draws them; empty = no tiles
+}
+kb_tile = {
+  0 => tstr .size (1..12),      ; g      glyph id and the word under it ([a-z0-9_-]); a device without
+                                ;        that glyph draws the word alone
+  1 => tstr .size (1..64)       ; text   what the tile puts into the line
 }

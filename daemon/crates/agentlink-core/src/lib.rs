@@ -59,6 +59,7 @@ mod remote;
 mod scroll;
 mod source;
 mod standing;
+mod tiles;
 mod trace;
 mod turn;
 mod typing;

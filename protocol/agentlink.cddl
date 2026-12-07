@@ -1,4 +1,4 @@
-; agentlink protocol 0.27, the base. Normative together with the extensions in ext/*.cddl
+; agentlink protocol 0.28, the base. Normative together with the extensions in ext/*.cddl
 ; (protocol/README.md): a codec is generated from this file plus the extensions its device claims.
 ; The version is [major, minor] in hello and welcome; its history is the comment above
 ; hello_major_l_minor in the StopWatch firmware's link_tx.c (its components/core/src).
@@ -67,7 +67,7 @@ empty = {}
 
 ; ───────────────────────── handshake ─────────────────────────
 hello = {
-  0 => [major: uint, minor: uint],   ; proto  [0, 27] today; the daemon gates on the peer's minor
+  0 => [major: uint, minor: uint],   ; proto  [0, 28] today; the daemon gates on the peer's minor
   1 => device_info,                  ; dev
   2 => caps,                         ; caps
   ? 3 => uint                       ; batt_pct
@@ -380,7 +380,7 @@ cmd_arg = uint / tstr / scroll_arg
 cmd_op = cmd_op_focus / cmd_op_ack / cmd_op_snooze / cmd_op_approve / cmd_op_deny /
   cmd_op_reply / cmd_op_cancel / cmd_op_detail / cmd_op_notify_done / cmd_op_quiet / cmd_op_scroll /
   cmd_op_type / cmd_op_dictate / cmd_op_kb_pick / cmd_op_kb_del / cmd_op_kb_send / cmd_op_kb_end /
-  cmd_op_rerun / cmd_op_unqueue / cmd_op_answer / cmd_op_pointer / cmd_op_graph
+  cmd_op_rerun / cmd_op_unqueue / cmd_op_answer / cmd_op_pointer / cmd_op_graph / cmd_op_kb_reply
 cmd_op_focus = 0    ; with a `rid` (proto 0.11): also hand that request back to the terminal at once
 cmd_op_ack = 1
 cmd_op_snooze = 2
@@ -409,6 +409,8 @@ cmd_op_pointer = 20 ; extension pointer, Trackpad (proto 0.20, EXPERIMENTS.md): 
                     ; pointer backend) or `denied` (the OS refused, e.g. macOS Accessibility not granted)
 cmd_op_graph = 21   ; extension graph, Agent graph (proto 0.22, GRAPH.md): send session `sid`'s graph as one `graph` message (a reply
                     ; to this cmd). `result` only on failure: `stale` for a session that is gone
+cmd_op_kb_reply = 32 ; extension keys (proto 0.28): put quick-reply tile `arg` of the latest kb_replies into
+                     ; the line (after a space when it is not empty); kb_send sends it. Only to a daemon >= 0.28
 
 ; cmd_op_scroll argument (UI-V2 §6.1): move the session's terminal scrollback.
 scroll_arg = {

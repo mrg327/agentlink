@@ -4,7 +4,9 @@
 //! word (`kb_stroke`). The daemon decodes the stroke (agentlink-keys), types the best word into the
 //! session's terminal and answers `kb_cands`. `kb_pick` swaps the last word for another candidate,
 //! `kb_del` erases it (or, with `arg` 1, one character), `kb_send` presses Enter after a hold,
-//! `kb_end` closes the keyboard.
+//! `kb_end` closes the keyboard. A keyboard opens with the daemon's quick-reply tiles (tiles.rs,
+//! proto 0.28); `kb_reply` puts tile i's text into the line, as a word after a space, and only
+//! `kb_send`'s hold sends it.
 //!
 //! The terminal only ever holds the words typed so far, so every change is "erase the last word,
 //! type another": `Words` keeps what was typed and says how many backspaces an edit needs. An edit
@@ -32,7 +34,8 @@ use std::time::Instant;
 
 use agentlink_keys::{unpack_points, Context, Decoder, Layout, Lexicon, Literal, Point};
 use agentlink_proto::{
-    Arg, CmdOp, CmdResult, InputSub, KbCands, KbStart, KbStroke, ResultErr, SessState, Session,
+    Arg, CmdOp, CmdResult, InputSub, KbCands, KbReplies, KbStart, KbStroke, KbTile, ResultErr,
+    SessState, Session,
 };
 use tokio::task::JoinHandle;
 
@@ -198,6 +201,8 @@ struct Comp {
     clear_at: Option<Fingerprint>,
     /// The latest stroke answered; a `kb_cands` after a command carries it.
     last_seq: u64,
+    /// The quick-reply tiles sent when the keyboard opened; `kb_reply` names one by index.
+    tiles: Vec<KbTile>,
 }
 
 /// What a stroke is, once its letter taps are told apart from the rest.
@@ -297,6 +302,17 @@ impl Comp {
             }
         }
     }
+}
+
+/// What a `kb_start` did.
+#[derive(Debug, PartialEq)]
+pub enum Started {
+    /// The layout cannot be used; later strokes are answered `stale`.
+    Unusable,
+    /// A keyboard opened: the device gets these tiles.
+    Opened(KbReplies),
+    /// The open keyboard took a new layout (a layer swap); its tiles stay.
+    Relaid,
 }
 
 /// Keyboard state of one device link.
@@ -448,11 +464,17 @@ impl KeysLink {
 
     /// `kb_start`. The decoder is built in the background, so the link keeps running; the first
     /// stroke waits for it. A repeated start with the same `kid` swaps the layout and keeps the
-    /// composition. Returns false when the layout is unusable.
-    pub async fn start(&mut self, term: &Arc<dyn Terminal>, t: &Target, kb: &KbStart) -> bool {
+    /// composition and its tiles. `tiles` are the quick replies for a keyboard that opens now.
+    pub async fn start(
+        &mut self,
+        term: &Arc<dyn Terminal>,
+        t: &Target,
+        kb: &KbStart,
+        tiles: Vec<KbTile>,
+    ) -> Started {
         let Ok(layout) = Layout::from_packed(&kb.keys) else {
             self.comp = None;
-            return false;
+            return Started::Unusable;
         };
         if let Some(c) = self
             .comp
@@ -464,7 +486,7 @@ impl KeysLink {
                 None => Context::default(),
             };
             c.build = Build::Pending(spawn_build(layout, ctx));
-            return true;
+            return Started::Relaid;
         }
         let (term, ctx, recent) = (term.clone(), t.ctx.clone(), self.recent.clone());
         let session = t.session.clone();
@@ -497,8 +519,9 @@ impl KeysLink {
             start_fp: fingerprint(&t.session),
             clear_at: None,
             last_seq: 0,
+            tiles: tiles.clone(),
         });
-        true
+        Started::Opened(KbReplies { kid: kb.kid, tiles })
     }
 
     /// `kb_stroke`: decode, type the best word, answer with the candidates.
@@ -733,6 +756,31 @@ impl KeysLink {
                         comp.end_tap_run();
                         let shown =
                             comp.reply(comp.last_seq, comp.last_cands.clone(), Some(i), None);
+                        (CmdResult::ok(), Some(shown))
+                    }
+                    Err((e, m)) => (fail(e, &m), None),
+                }
+            }
+            CmdOp::KbReply => {
+                let index = match arg {
+                    Some(Arg::Uint(i)) => usize::try_from(i).ok(),
+                    _ => None,
+                };
+                let Some((i, text)) =
+                    index.and_then(|i| comp.tiles.get(i).map(|tile| (i, tile.text.clone())))
+                else {
+                    return (fail(ResultErr::Denied, "no such tile"), None);
+                };
+                // the line's next word: after a space, never glued to a symbol
+                let edit = comp.words.push(&text);
+                match comp.apply(term, t, &edit).await {
+                    Ok(()) => {
+                        comp.words.0.push(text);
+                        comp.end_tap_run();
+                        comp.reset_glue();
+                        comp.last_cands.clear();
+                        tracing::info!("keyboard quick reply: tile {i}");
+                        let shown = comp.reply(comp.last_seq, Vec::new(), None, None);
                         (CmdResult::ok(), Some(shown))
                     }
                     Err((e, m)) => (fail(e, &m), None),
@@ -995,7 +1043,11 @@ mod tests {
             sid: 7,
             keys: layout.to_packed(),
         };
-        assert!(k.start(&term, &target(None), &start).await);
+        assert!(matches!(
+            k.start(&term, &target(None), &start, crate::tiles::defaults())
+                .await,
+            Started::Opened(_)
+        ));
         (k, fake, term, layout)
     }
 
@@ -1517,9 +1569,81 @@ mod tests {
             sid: 7,
             keys: layout.to_packed(),
         };
-        assert!(k.start(&term, &t, &again).await);
+        assert_eq!(
+            k.start(&term, &t, &again, Vec::new()).await,
+            Started::Relaid
+        );
         let r = k.stroke(&term, &t, &swipe(&layout, "world", 2)).await;
         assert_eq!(sent(&fake), vec![format!(" {}", r.cands[0])]);
+    }
+
+    #[tokio::test]
+    async fn a_tile_fills_an_empty_line_appends_after_a_space_and_waits_for_send() {
+        let (mut k, fake, term, layout) = open().await;
+        let t = target(None);
+        let reply = |i| Some(Arg::Uint(i));
+        // tile 4 of the defaults: "run the tests", into an empty line
+        let (res, shown) = k.cmd(&term, &t, CmdOp::KbReply, reply(4), None).await;
+        assert!(res.ok);
+        assert_eq!(sent(&fake), vec!["run the tests"], "typed, no Enter");
+        let shown = shown.unwrap();
+        assert_eq!(shown.line.as_deref(), Some("run the tests"));
+        assert!(shown.cands.is_empty());
+        // a word, then a tile: after a space
+        let r = k.stroke(&term, &t, &swipe(&layout, "please", 1)).await;
+        sent(&fake);
+        let (_, shown) = k.cmd(&term, &t, CmdOp::KbReply, reply(0), None).await;
+        assert_eq!(sent(&fake), vec![" yes"]);
+        let line = format!("run the tests {} yes", r.cands[0]);
+        assert_eq!(shown.unwrap().line, Some(line));
+        // a whole-word delete takes the tile back in one go
+        let (_, shown) = k.cmd(&term, &t, CmdOp::KbDel, None, None).await;
+        assert_eq!(sent(&fake), vec![back(4)]);
+        assert_eq!(
+            shown.unwrap().line,
+            Some(format!("run the tests {}", r.cands[0]))
+        );
+        // sent only by the hold
+        let (res, _) = k.cmd(&term, &t, CmdOp::KbSend, None, Some(300)).await;
+        assert_eq!(res.err, Some(ResultErr::Denied));
+        let (res, _) = k.cmd(&term, &t, CmdOp::KbSend, None, Some(1200)).await;
+        assert!(res.ok);
+        assert_eq!(sent(&fake), vec!["\\r"]);
+    }
+
+    #[tokio::test]
+    async fn a_tile_is_refused_like_typing_and_needs_a_real_index() {
+        let (mut k, fake, term, _) = open().await;
+        let (res, shown) = k
+            .cmd(
+                &term,
+                &target(None),
+                CmdOp::KbReply,
+                Some(Arg::Uint(8)),
+                None,
+            )
+            .await;
+        assert_eq!((res.err, shown), (Some(ResultErr::Denied), None));
+        let (res, _) = k
+            .cmd(&term, &target(None), CmdOp::KbReply, None, None)
+            .await;
+        assert_eq!(res.err, Some(ResultErr::Denied));
+        let busy = target(Some("Answer the request first"));
+        let (res, shown) = k
+            .cmd(&term, &busy, CmdOp::KbReply, Some(Arg::Uint(0)), None)
+            .await;
+        assert_eq!((res.err, shown), (Some(ResultErr::Denied), None));
+        assert!(sent(&fake).is_empty());
+        // the line stayed empty: the next tile has no leading space
+        k.cmd(
+            &term,
+            &target(None),
+            CmdOp::KbReply,
+            Some(Arg::Uint(1)),
+            None,
+        )
+        .await;
+        assert_eq!(sent(&fake), vec!["no"]);
     }
 
     #[tokio::test]
@@ -1531,6 +1655,9 @@ mod tests {
             sid: 7,
             keys: vec![1, 2, 3],
         };
-        assert!(!k.start(&term, &target(None), &bad).await);
+        assert_eq!(
+            k.start(&term, &target(None), &bad, Vec::new()).await,
+            Started::Unusable
+        );
     }
 }
