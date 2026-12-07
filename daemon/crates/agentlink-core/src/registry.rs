@@ -27,6 +27,9 @@ pub struct HostCtx {
     pub tty: Option<String>,
     /// Hook's parent pid chain, nearest first (agent process, its shell, the terminal, ...).
     pub pids: Vec<u32>,
+    /// Session key of a local Copilot session with no terminal (the desktop app): what is typed
+    /// for it goes to its hook inbox (inbox.rs).
+    pub inbox: Option<String>,
 }
 
 /// Fields an `AgentSource` knows about; `None` = no information.

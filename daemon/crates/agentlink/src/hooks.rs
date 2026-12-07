@@ -21,9 +21,9 @@ const COPILOT_EVENTS: &[&str] = &[
 ];
 /// Copilot's hooks that may block while the watch answers, held only for a session with no terminal
 /// (the Copilot desktop app): `permissionRequest` for a tool that prompts there (STANDING-RULES.md §7)
-/// and `preToolUse` for an `ask_user` question (LAST-MESSAGE.md §3.4).
-/// Copilot kills a hook at `timeoutSec` (30 s by default), so it gets the same margin as Claude Code's.
-const COPILOT_BLOCKING: &[&str] = &["permissionRequest", "preToolUse"];
+/// and `preToolUse` for an `ask_user` question (LAST-MESSAGE.md §3.4); `agentStop` waits for a reply
+/// to the finished turn (LAST-MESSAGE.md §3.5). Copilot kills a hook at `timeoutSec` (30 s by default), so it gets the same margin as Claude Code's.
+const COPILOT_BLOCKING: &[&str] = &["permissionRequest", "preToolUse", "agentStop"];
 const CLAUDE_EVENTS: &[&str] = &[
     "SessionStart",
     "SessionEnd",
@@ -570,6 +570,10 @@ mod tests {
         assert_eq!(
             c["hooks"]["preToolUse"][0]["timeoutSec"], BLOCKING_TIMEOUT_S,
             "an ask_user question waits for the watch"
+        );
+        assert_eq!(
+            c["hooks"]["agentStop"][0]["timeoutSec"], BLOCKING_TIMEOUT_S,
+            "a finished turn waits for a reply"
         );
         assert_eq!(c["hooks"]["postToolUse"][0]["timeoutSec"], 5);
         let mut short = c.clone();

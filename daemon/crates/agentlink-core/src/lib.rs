@@ -42,6 +42,7 @@ mod device;
 mod focus;
 mod graph;
 mod hook_source;
+mod inbox;
 mod ipc;
 mod jobs;
 mod keepawake;

@@ -106,11 +106,40 @@ fn blocks_for_watch(agent: &str, event: &str, payload: &Value) -> bool {
     }
 }
 
+/// How long a Copilot hook waits for its session's inbox (what the watch typed for a session with no
+/// terminal, the desktop app). `postToolUse` only reads it; `agentStop` starts short and the daemon
+/// extends it with `window_ms` while it waits for a reply (LAST-MESSAGE.md §3.5). 0: not read.
+fn inbox_wait(agent: &str, event: &str, remote: bool) -> u64 {
+    match (agent, event, remote) {
+        ("copilot", "postToolUse", false) => 1_000,
+        ("copilot", "agentStop", false) => 2_000,
+        _ => 0,
+    }
+}
+
 /// Copilot's output for the daemon's reply. `permissionRequest`: `{"behavior": "allow"}` or a deny
 /// with a message. `preToolUse` (`ask_user`): the watch's answers as a deny whose reason carries
-/// them, Copilot's hook has no field for a tool result (LAST-MESSAGE.md §3.4). `None` (print nothing:
+/// them, Copilot's hook has no field for a tool result (LAST-MESSAGE.md §3.4). `postToolUse` and
+/// `agentStop` with a `reply` from the session's inbox: the message as context, or a new turn.
+/// `None` (print nothing:
 /// Copilot's own rules and prompt decide) for anything else; a standing rule is never passed on.
 fn copilot_output(event: &str, reply: &Value) -> Option<Value> {
+    if let Some(text) = reply["reply"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        return match event {
+            // the user's message, sent from the watch while the agent worked
+            "postToolUse" => Some(json!({"additionalContext": format!(
+                "The user sent this message from their AgentLink device while you were working. \
+                 Treat it as a new message from the user: {text}"
+            )})),
+            // a reply to the finished turn: Copilot runs a new turn with it as the prompt
+            "agentStop" => Some(json!({"decision": "block", "reason": text})),
+            _ => None,
+        };
+    }
     if event == "preToolUse" {
         let answers = match (&reply["answers"], reply["answer"].as_str()) {
             (Value::Object(a), _) if !a.is_empty() => Value::Object(a.clone()),
@@ -540,11 +569,12 @@ fn build_line(agent: &str, event: &str, stdin: &str, remote: bool) -> (String, S
             payload["last_assistant_message"] = json!(text);
         }
     }
-    let (wait, pinned) = if blocks_for_watch(agent, event, &payload) {
+    let (mut wait, pinned) = if blocks_for_watch(agent, event, &payload) {
         wait_ms()
     } else {
         (0, false)
     };
+    let inbox = inbox_wait(agent, event, remote);
     let mut line = json!({"agent": agent, "event": event, "ts": ts, "cwd": cwd, "ppid": ppid, "tty": tty, "pids": pids, "env": env, "payload": payload});
     if remote {
         // the daemon cannot read a remote filesystem, so the hook reports the branch
@@ -553,7 +583,10 @@ fn build_line(agent: &str, event: &str, stdin: &str, remote: bool) -> (String, S
             line["branch"] = json!(b);
         }
     }
-    if wait > 0 {
+    if inbox > 0 {
+        line["inbox"] = json!(true);
+        wait = inbox;
+    } else if wait > 0 {
         // `window`: tell me your window and keep me alive (ANSWER-WINDOW.md); `pinned`: the user set
         // AGENTLINK_WAIT_MS for this hook, and it wins over the daemon's setting
         line["await"] = json!({"wait_ms": wait, "window": true, "pinned": pinned});
@@ -1340,6 +1373,33 @@ mod tests {
         ] {
             assert!(copilot_output("permissionRequest", &r).is_none(), "{r}");
         }
+    }
+
+    #[test]
+    fn copilot_inbox_reply_is_context_mid_turn_and_a_new_turn_at_the_end() {
+        let r = json!({"decision": "none", "reply": " go on "});
+        let ctx = copilot_output("postToolUse", &r).unwrap();
+        assert!(ctx["additionalContext"]
+            .as_str()
+            .unwrap()
+            .ends_with(": go on"));
+        assert_eq!(
+            copilot_output("agentStop", &r),
+            Some(json!({"decision": "block", "reason": "go on"}))
+        );
+        assert!(copilot_output("agentStop", &json!({"decision": "none"})).is_none());
+        assert!(copilot_output("permissionRequest", &r).is_none());
+        let line = |event, remote| {
+            let (l, _, _, wait) = build_line("copilot", event, "{}", remote);
+            (
+                serde_json::from_str::<Value>(&l).unwrap()["inbox"] == true,
+                wait,
+            )
+        };
+        assert_eq!(line("postToolUse", false), (true, 1_000));
+        assert_eq!(line("agentStop", false), (true, 2_000));
+        assert_eq!(line("agentStop", true), (false, 0), "remote: not read");
+        assert_eq!(line("preToolUse", false), (false, 0));
     }
 
     #[test]

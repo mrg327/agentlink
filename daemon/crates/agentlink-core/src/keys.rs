@@ -861,7 +861,16 @@ impl KeysLink {
                 comp.words.1 = false;
                 comp.space = false;
                 self.kept = None;
-                tracing::info!("keyboard send: {} words", words.len());
+                let to = if t.ctx.inbox.is_some() && t.ctx.tty.is_none() {
+                    "inbox"
+                } else {
+                    "terminal"
+                };
+                tracing::info!(
+                    "keyboard send: {} words to sid {} ({to})",
+                    words.len(),
+                    t.session.sid
+                );
                 comp.end_tap_run();
                 comp.reset_glue();
                 comp.last_cands.clear();

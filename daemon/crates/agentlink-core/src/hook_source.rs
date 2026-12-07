@@ -336,6 +336,13 @@ where
                     );
                 }
                 prompt::on_event(&prompts, &v, key);
+                if lower == "sessionend" {
+                    crate::inbox::global().remove(key);
+                }
+                if copilot && v["inbox"] == true && via == Via::Local {
+                    let reply = inbox_reply(&env, &v, key, &lower, &mut w).await;
+                    let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
+                }
             }
             continue;
         };
@@ -602,6 +609,63 @@ async fn wait_for<W: AsyncWrite + Unpin>(
     }
 }
 
+/// The reply line for a Copilot hook that reads a session's inbox (`"inbox": true`; inbox.rs):
+/// `{"decision":"none"}`, plus `"reply"` with what the watch sent. A finished turn (`agentStop`) of a
+/// session with no terminal waits for one for the answer window while a device is linked, telling
+/// the hook the window and keeping it alive as `wait_for` does.
+async fn inbox_reply<W: AsyncWrite + Unpin>(
+    env: &ConnEnv,
+    v: &Value,
+    key: &str,
+    event: &str,
+    w: &mut W,
+) -> Value {
+    let inbox = crate::inbox::global();
+    let mut text = inbox.take(key);
+    if text.is_none() && event == "agentstop" && v["tty"].is_null() && env.broker.devices() > 0 {
+        let window = crate::window::answer_window(&crate::window::Ask {
+            event: crate::window::COPILOT_STOP,
+            cwd: v["payload"]["cwd"].as_str(),
+            devices: env.broker.devices(),
+            ..Default::default()
+        });
+        if !window.is_zero() {
+            let line = format!("{}\n", json!({"window_ms": window.as_millis() as u64}));
+            if w.write_all(line.as_bytes()).await.is_err() || w.flush().await.is_err() {
+                return Value::Null;
+            }
+            let wait = inbox.wait(key, window);
+            tokio::pin!(wait);
+            let mut tick =
+                tokio::time::interval_at(tokio::time::Instant::now() + KEEPALIVE, KEEPALIVE);
+            text = loop {
+                tokio::select! {
+                    t = &mut wait => break t,
+                    _ = tick.tick() => {
+                        if w.write_all(b"\n").await.is_err() || w.flush().await.is_err() {
+                            return Value::Null;
+                        }
+                    }
+                }
+            };
+        }
+    }
+    let Some(text) = text else {
+        return json!({"decision": "none"});
+    };
+    tracing::info!("inbox: delivered to {key} on {event}");
+    env.trace.record(
+        "hook",
+        Dir::Internal,
+        "inbox_deliver",
+        None,
+        None,
+        json!({"event": event}),
+        None,
+    );
+    json!({"decision": "none", "reply": text})
+}
+
 /// A Copilot sub-agent's (the `task` tool) parent session id. Its hooks carry their own
 /// `sessionId` plus `parentAgentId`; it runs inside the parent's process and terminal, so the
 /// watch shows it as part of the parent, never as a session of its own (issue 1210).
@@ -798,11 +862,15 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
             Via::Remote { .. } => v["branch"].as_str().map(|b| clip(b, 32)),
         };
     }
+    let mut ctx = host_ctx(v, cwd);
+    if agent_name == "copilot" && *via == Via::Local && v["tty"].is_null() {
+        ctx.inbox = Some(key.clone());
+    }
     Some(SessionEvent::Update {
         key,
         via: via.clone(),
         patch: p,
-        ctx: host_ctx(v, cwd),
+        ctx,
     })
 }
 
@@ -891,6 +959,7 @@ pub fn host_ctx(v: &Value, cwd: Option<String>) -> HostCtx {
                     .collect()
             })
             .unwrap_or_default(),
+        inbox: None,
     }
 }
 
@@ -1795,5 +1864,88 @@ mod tests {
         conn.await.unwrap();
         assert!(!seen::pairing(name, addr));
         assert!(seen::abandoned(name, addr));
+    }
+
+    /// A Copilot desktop session (no tty): what the watch types lands in its inbox; `postToolUse`
+    /// hands it over at once, and a finished turn's `agentStop` waits for it (issue 20261207-267f).
+    #[tokio::test]
+    async fn a_session_without_a_terminal_takes_replies_through_its_inbox() {
+        use crate::focus::Terminal;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let rig = rig();
+        let _linked = rig.broker.link();
+        let env = Arc::new(ConnEnv {
+            jobs: Arc::new(crate::jobs::Jobs::new(
+                Arc::clone(&rig.registry),
+                crate::jobs::Config::default(),
+            )),
+            registry: Arc::clone(&rig.registry),
+            broker: Arc::clone(&rig.broker),
+            trace: rig.trace.clone(),
+            status: Arc::new(|| json!({})),
+            token_file: "/nonexistent/agentlink-test/remote.token".into(),
+            home: "/nonexistent/agentlink-test".into(),
+            modules: crate::ctx::Modules::default(),
+            ota: Arc::new(crate::ota::Ota::new(Arc::new(crate::ota::TestHost(
+                "/nonexistent/agentlink-test".into(),
+            )))),
+        });
+        let line = |event: &str| {
+            json!({"agent": "copilot", "event": event, "tty": null, "inbox": true,
+                   "payload": {"sessionId": "desk-inbox", "cwd": "/nonexistent/p", "toolName": "bash"}})
+        };
+        // one hook connection: its line, then every reply line until the final one
+        let hook = |v: Value| {
+            let env = env.clone();
+            async move {
+                let (cli, daemon) = tokio::io::duplex(4096);
+                let conn = tokio::spawn(handle_conn(daemon, env, Peer::Local));
+                let (r, mut w) = tokio::io::split(cli);
+                w.write_all(format!("{v}\n").as_bytes()).await.unwrap();
+                w.shutdown().await.unwrap();
+                let mut got = Vec::new();
+                let mut lines = tokio::io::BufReader::new(r).lines();
+                while let Ok(Some(l)) = lines.next_line().await {
+                    if !l.trim().is_empty() {
+                        got.push(serde_json::from_str::<Value>(&l).unwrap());
+                    }
+                }
+                conn.await.unwrap();
+                got
+            }
+        };
+        assert_eq!(
+            hook(line("postToolUse")).await,
+            vec![json!({"decision": "none"})]
+        );
+        let sid = rig.registry.sid_of("copilot:desk-inbox").unwrap();
+        let ctx = rig.registry.host_ctx(sid).unwrap();
+        assert_eq!(ctx.inbox.as_deref(), Some("copilot:desk-inbox"));
+        crate::focus::SystemTerminal
+            .send_keys(&ctx, "keep going\\r")
+            .unwrap();
+        assert_eq!(
+            hook(line("postToolUse")).await,
+            vec![json!({"decision": "none", "reply": "keep going"})]
+        );
+        let stop = tokio::spawn(hook(line("agentStop")));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!stop.is_finished(), "the finished turn waits for a reply");
+        crate::focus::SystemTerminal
+            .send_keys(&ctx, "now the docs\\r")
+            .unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(5), stop)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got[0]["window_ms"].as_u64().unwrap() > 0);
+        assert_eq!(got[1], json!({"decision": "none", "reply": "now the docs"}));
+        drop(_linked);
+        assert_eq!(
+            hook(line("agentStop")).await,
+            vec![json!({"decision": "none"})],
+            "no device: nobody can reply, no wait"
+        );
     }
 }

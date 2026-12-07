@@ -197,6 +197,24 @@ runs `copilot --server` with no terminal, and its hooks have no field for a tool
   than four of anything) is not held: the app asks.
 - End to end: `daemon/tools/copilot_desktop_e2e.py` (cases 7-9 and "no watch").
 
+### 3.5 Replies to a Copilot session with no terminal (issue 267f, checked 2026-12-07)
+
+Everything the watch sends as text (keyboard, quick-reply tiles, quick replies, dictation, queued messages)
+is typed through `focus::Terminal`, and the desktop app has nothing to type into. For a local Copilot session
+whose hook line has no `tty`, the registry keeps an `inbox` key (`HostCtx`), and `SystemTerminal` sends the
+keys to `inbox.rs` instead: they build a line there, and Enter sends it. Copilot's hooks then pick it up:
+
+- **Mid-turn: `postToolUse`.** `agentlink-hook` asks the daemon for the session's inbox (`"inbox": true`, a
+  1 s wait). A sent line comes back as `{"decision":"none","reply":…}` and the hook prints it as
+  `additionalContext`, introduced as a new message from the user.
+- **After the turn: `agentStop`.** With nothing sent yet and a watch linked, the daemon holds the hook for the
+  answer window, kept alive like a permission hold. A reply ends the hold at once, and the hook prints
+  `{"decision":"block","reason": <reply>}`, so Copilot starts a new turn with the reply as its prompt. Silence
+  prints nothing and the turn ends. `agentlink hooks install copilot` gives `agentStop` `timeoutSec` 330.
+- **Limits.** Copilot ends a turn anyway after 8 blocks in a row. Esc (Stop) and Open on PC do not work, so
+  the inbox refuses an Esc. The hold ends only on a reply or at the end of the window; dismissing the card
+  does not end it. Remote sessions are not covered.
+
 ## 4. Tests
 
 - daemon: `lastmsg.rs` (cleaning, caps, preview), `hook_source.rs` (Stop and Copilot's agentStop set, prompt clears,

@@ -232,7 +232,8 @@ fn focus_blocking(ctx: &HostCtx, os: &str) -> Result<(), FocusError> {
 
 /// The driver the daemon uses. Picks per-OS/per-terminal drivers (DESIGN §10).
 /// The agent's terminal as a keyboard and screen, for answering its prompts from the device.
-/// Only kitty (local, or the attach window of a remote session) can do both today.
+/// Only kitty (local, or the attach window of a remote session) can do both today. A Copilot session
+/// with no terminal takes keys through its hook inbox (inbox.rs) and has no screen to show a prompt on.
 pub trait Terminal: Send + Sync {
     fn read_screen(&self, ctx: &HostCtx) -> Result<String, FocusError>;
     fn send_keys(&self, ctx: &HostCtx, keys: &str) -> Result<(), FocusError>;
@@ -240,14 +241,25 @@ pub trait Terminal: Send + Sync {
 
 pub struct SystemTerminal;
 
+/// The hook inbox of a session with no terminal at all.
+fn inbox_of(ctx: &HostCtx) -> Option<&str> {
+    ctx.inbox.as_deref().filter(|_| ctx.tty.is_none())
+}
+
 impl Terminal for SystemTerminal {
     fn read_screen(&self, ctx: &HostCtx) -> Result<String, FocusError> {
+        if inbox_of(ctx).is_some() {
+            return Ok(String::new());
+        }
         match select_outer(ctx, std::env::consts::OS) {
             Outer::Kitty if tmux::pane(ctx).is_none() => kitty::read_screen(ctx),
             _ => Err(FocusError::Unsupported),
         }
     }
     fn send_keys(&self, ctx: &HostCtx, keys: &str) -> Result<(), FocusError> {
+        if let Some(key) = inbox_of(ctx) {
+            return crate::inbox::global().send_keys(key, keys);
+        }
         match select_outer(ctx, std::env::consts::OS) {
             Outer::Kitty if tmux::pane(ctx).is_none() => kitty::send_text(ctx, keys),
             _ => Err(FocusError::Unsupported),

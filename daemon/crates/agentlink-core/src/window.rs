@@ -36,6 +36,8 @@ pub const COPILOT_HOOK_DEFAULT: Duration = Duration::from_secs(30);
 pub const COPILOT_PERMISSION: &str = "permissionRequest";
 /// Copilot's hook event that holds an `ask_user` question for the watch (a session with no terminal).
 pub const COPILOT_PRE_TOOL: &str = "preToolUse";
+/// Copilot's turn end: a session with no terminal waits there for a reply from the watch (inbox.rs).
+pub const COPILOT_STOP: &str = "agentStop";
 
 /// What the daemon knows about a request when it decides the window.
 #[derive(Debug, Clone, Default)]
@@ -60,7 +62,7 @@ pub fn answer_window(ask: &Ask) -> Duration {
     let configured = ask.pinned.or_else(configured);
     let hook_timeout = if ask.remote {
         None
-    } else if ask.event == COPILOT_PERMISSION || ask.event == COPILOT_PRE_TOOL {
+    } else if [COPILOT_PERMISSION, COPILOT_PRE_TOOL, COPILOT_STOP].contains(&ask.event) {
         copilot_hook_timeout(&copilot_files(ask.cwd), ask.event)
     } else {
         hook_timeout(&settings_files(ask.cwd), ask.event)
