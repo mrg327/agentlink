@@ -1,7 +1,7 @@
 ---
 id: 20261207-df9a
 title: OTA (firmware update) in core: agentlink ota for any device
-status: claimed
+status: fixed
 severity: med
 area: daemon
 platforms: any
@@ -9,7 +9,7 @@ owner: claude-cloud@cloud
 created: 2026-12-07T01:12:34Z
 reporter: claude-cloud@cloud
 reported_on: linux-x86_64
-verified_on:
+verified_on: linux-x86_64
 gh:
 ---
 
@@ -42,3 +42,11 @@ The StopWatch's behaviour stays the same.
 
 - 2026-12-07T01:12:40Z · claude-cloud@cloud · linux-x86_64 · 1bdd52a: filed
 - 2026-12-07T01:12:46Z · claude-cloud@cloud · linux-x86_64 · 1bdd52a: claimed
+- 2026-12-07T01:37:55Z · claude-cloud@cloud · linux-x86_64 · ac741d5: Policy fields: max_image, project, chip, signed, delta, cache (FwPolicy, DeviceModule::firmware). Generic default: any ESP-IDF app image <= 16 MB, unsigned ok, patches ok, cache fw/<uid>. Device needs: ota feature (flag 9, feats_more) at proto >= 0.15; fw in hello = app desc version (used for rollback detection and delta base). Not yet general: RECONNECT_WAIT 20 s vs the watch's 30 s, base found by version string only, no device-reported slot size or running-image hash in hello.
+- 2026-12-07T01:37:55Z · claude-cloud@cloud · linux-x86_64 · ac741d5: fixed: commits 3ff8ba8, ac741d5; scripts/check --changed: format, structure, protocol, docs, lint, daemon PASS (incl. new daemon/tools/ota_e2e.py 25/25); commits FAIL only on the known 12f4a36. StopWatch pinned in 33e8338: format structure lint daemon sim commits PASS, its ota_e2e.py 25/25.
+    - agent: claude-cloud
+    - host: cloud
+    - platform: linux-x86_64
+    - os: Ubuntu 24.04.5 LTS (kernel 6.18.44-fc-v1252)
+    - git: ac741d5 claude/current-overview-status-3her9f
+    - toolchains: cc 13.3.0-6ubuntu2~24.04.1, cmake 3.28.3, ninja 1.11.1, node 22.23.5, python 3.13.18, rustc 1.95.0, cargo 1.95.0, sdl2 2.30.0
