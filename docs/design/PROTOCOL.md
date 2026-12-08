@@ -95,7 +95,7 @@ device                                 daemon
 
 ```cddl
 hello = {
-  proto: [uint, uint],             ; [major, minor] = [0, 28]
+  proto: [uint, uint],             ; [major, minor] = [0, 29]
   dev: { class: tstr,              ; "watch" | "desk" | "pad" | "sim" | ...
          board: tstr,              ; "m5stopwatch"
          fw: tstr,                 ; semver
@@ -461,10 +461,13 @@ Until 2026-11-13 the daemon also held it through `start`/`work` until the turn e
   holds a question. A device below 0.18 gets no `qs`: one single-choice question keeps `opts` (`reply`, or
   `dictate` with the `rid`), anything else is Open on PC only.
 
-## 6f. Power report (proto 0.19, [POWER.md](POWER.md))
+## 6f. Power report (proto 0.19, spans 0.29, [POWER.md](POWER.md))
 
 ```text
-power { mv, mvf, vin, chg, usb, pct, on, dim, off, deep, lk, ble, itvl, seq, nd }   device → daemon (type 27)
+power { mv, mvf, vin, chg, usb, pct, on, dim, off, deep, lk, ble, itvl, seq, nd,
+        hi?, pnl?, lt?, ltp?, drf?, tch?, rd?, ag?, radio?, t?, boot?, rst?, bf?, mv0?, pct0? }
+                                                                     device → daemon (type 27)
+result { ok }   daemon → device, re = the power's id (proto 0.29)
 ```
 
 - The device sends it only to a daemon whose `welcome` says proto ≥ 0.19: right after the welcome, then every 5
@@ -480,7 +483,22 @@ power { mv, mvf, vin, chg, usb, pct, on, dim, off, deep, lk, ble, itvl, seq, nd 
 - `lk` is the ms welcomed by a daemon (any transport), `ble` the ms with a BLE central connected, and `itvl` the BLE
   connection interval in force now in µs (0 = no BLE connection).
 - The daemon appends each report to `~/.agentlink/power-reports.csv` and keeps the last one per device for
-  `agentlink status`; `agentlink power` reads the file. An older daemon ignores the message type.
+  `agentlink status`; `agentlink power` reads the file. An older daemon ignores the message type. Core logs it for
+  any device that claims `feature_power` (flag 10, in `caps.feats_more` from 0.26) and that no module took first.
+- **Spans (proto 0.29, issue 20261208-894f).** A device that keeps its reports durably (the e-ink reader) sends
+  keys 15-29, only to a daemon whose `welcome` says proto ≥ 0.29. All times are ms within the span: `hi` at full
+  CPU clock, `pnl` with the panel powered (e-ink PON to POF), `lt` with the frontlight on and `ltp` its mean
+  brightness while on (0-100), `drf` panel refreshes, `tch` touch presses, `rd` with a book open, `ag` on the
+  AgentLink screens, `radio` with the BLE radio up, advertising or connected (`ble` stays "a central connected").
+  `t` is the unix s at the span's end (0 = unknown: no welcome time since power-on or reset), `boot` the device's
+  persistent boot counter and `rst` that boot's reset reason (ESP-IDF `esp_reset_reason_t`), `bf` true for a
+  stored span sent late (backfill), `mv0` and `pct0` the battery at the span's start (`mv` and `pct` are at its
+  end). `seq` counts within the boot, and (`boot`, `seq`) names the span: the daemon stores a span once, so one
+  sent again after a lost link is harmless. `on + dim + off + deep` is still the span's length.
+- **The answer (0.29).** The daemon answers each span it has stored, new or sent before, with `result { ok }`
+  whose `re` is the span's message id. A device may drop a stored span once it is answered, and sends one that is
+  not (the log could not be written, or the link went first) again at its next welcome, oldest first. A daemon
+  below 0.29 answers nothing. A span with `t` = 0 is placed from the spans of its boot that have a time.
 
 ## 6g. Trackpad (proto 0.20, [EXPERIMENTS.md](https://github.com/mrg327/m5-stopwatch-agentlink/blob/main/docs/design/EXPERIMENTS.md))
 

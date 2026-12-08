@@ -1,0 +1,40 @@
+{
+  "desc": "Power span (proto 0.29) sent live over BLE by an e-ink reader: 5 minutes with a book open, the light on at 40 %, 12 page turns, span 41 of boot 318",
+  "symbolic": {
+    "t": "power",
+    "id": 57,
+    "b": {
+      "mv": 3952,
+      "mvf": 3955,
+      "vin": 0,
+      "chg": false,
+      "usb": false,
+      "pct": 72,
+      "on": 300000,
+      "dim": 0,
+      "off": 0,
+      "deep": 0,
+      "lk": 300000,
+      "ble": 300000,
+      "itvl": 30000,
+      "seq": 41,
+      "nd": 0,
+      "hi": 21500,
+      "pnl": 18400,
+      "lt": 300000,
+      "ltp": 40,
+      "drf": 12,
+      "tch": 14,
+      "rd": 300000,
+      "ag": 0,
+      "radio": 300000,
+      "t": 1796745600,
+      "boot": 318,
+      "rst": 1,
+      "bf": false,
+      "mv0": 3961,
+      "pct0": 73
+    }
+  },
+  "cbor_hex": "a300181b01183903b81e00190f7001190f73020003f404f4051848061a000493e00700080009000a1a000493e00b1a000493e00c1975300d18290e000f1953fc101947e0111a000493e0121828130c140e151a000493e01600171a000493e018181a6b182980181919013e181a01181bf4181c190f79181d1849"
+}

@@ -9,7 +9,7 @@ msg_power                = { 0 => mt_power, hdr, 3 => power }
 
 mt_power = 27
 
-; ───────────────────────── power report (proto 0.19, POWER.md) ─────────────────────────
+; ───────────────────────── power report (proto 0.19, span keys 0.29, POWER.md) ─────────────────────────
 ; Device → daemon, only to a daemon whose welcome says proto >= 0.19: right after the welcome, then every
 ; 5 minutes while welcomed. The times cover everything since the previous report that went out: they add up
 ; while no daemon listens, and across a deep sleep (RTC memory). on + dim + off + deep is the time covered.
@@ -27,6 +27,25 @@ power = {
   10 => uint,    ; lk     ms welcomed by a daemon, on any transport
   11 => uint,    ; ble    ms with a BLE central connected
   12 => uint,    ; itvl   BLE connection interval in force now (us); 0 = no BLE connection
-  13 => uint,    ; seq    report number since power-on (kept across deep sleep); 0 = the first
-  14 => uint     ; nd     deep sleeps that ended within these times
+  13 => uint,    ; seq    report number since power-on (kept across deep sleep); 0 = the first. From 0.29 with
+                 ;        `boot`: the span's number within that boot, and (boot, seq) names the span
+  14 => uint,    ; nd     deep sleeps that ended within these times
+  ; ── span keys (proto 0.29): only to a daemon whose welcome says proto >= 0.29. All times are ms within
+  ; the span the report covers. A device that keeps its spans durably sends each one live while welcomed,
+  ; then every stored one not yet sent (`bf`) at its next welcome; the daemon keeps a span once per (boot, seq).
+  ? 15 => uint,  ; hi     ms with the CPU at full clock (not the low-power clock)
+  ? 16 => uint,  ; pnl    ms with the display panel powered (e-ink: from PON to POF)
+  ? 17 => uint,  ; lt     ms with the frontlight on
+  ? 18 => uint,  ; ltp    mean frontlight brightness while it was on, percent (0-100)
+  ? 19 => uint,  ; drf    display refreshes
+  ? 20 => uint,  ; tch    touch presses
+  ? 21 => uint,  ; rd     ms with a book open (the reader activity)
+  ? 22 => uint,  ; ag     ms on the AgentLink screens (agent list, session, message, keyboard)
+  ? 23 => uint,  ; radio  ms with the BLE radio up, advertising or connected (`ble` stays "a central connected")
+  ? 24 => uint,  ; t      unix s when the span ended; 0 = unknown (no welcome time since power-on or reset)
+  ? 25 => uint,  ; boot   the device's boot counter (persistent, counts every boot) for the span's boot
+  ? 26 => uint,  ; rst    reset reason of that boot (ESP-IDF esp_reset_reason_t)
+  ? 27 => bool,  ; bf     a stored span sent late (backfill), not a live one
+  ? 28 => uint,  ; mv0    battery voltage at the span's start (mV); `mv` is at its end
+  ? 29 => uint   ; pct0   battery percent at the span's start
 }
