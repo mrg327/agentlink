@@ -56,15 +56,15 @@ pub fn run(json: bool, window: Window, device: Option<&str>, csv: Option<PathBuf
     Ok(())
 }
 
-/// The device to show: the one whose uid starts with `want`, or whose board is `want`; else the one
-/// that reported last.
+/// The device to show: the one whose uid starts with `want`, or whose board name contains `want`
+/// (any case); else the one that reported last. Among several matches, the one that reported last.
 fn pick(spans: &[Span], want: Option<&str>) -> Option<String> {
     let want = want.map(str::to_ascii_lowercase);
     spans
         .iter()
         .filter(|s| {
             want.as_deref()
-                .is_none_or(|w| s.device.starts_with(w) || s.board.eq_ignore_ascii_case(w))
+                .is_none_or(|w| s.device.starts_with(w) || s.board.to_ascii_lowercase().contains(w))
         })
         .max_by_key(|s| s.rx)
         .map(|s| s.device.clone())
@@ -790,6 +790,26 @@ mod tests {
             pct0: Some(80),
             ..Span::default()
         }
+    }
+
+    #[test]
+    fn a_device_is_picked_by_uid_prefix_or_part_of_its_board() {
+        let mut old = span(1, 0, 1000, 1, 0);
+        old.device = "ffee".into();
+        old.board = "m5stopwatch".into();
+        let mut x4 = span(1, 0, 900, 1, 0);
+        x4.device = "dc0a".into();
+        x4.board = "Xteink-X4-Pro".into();
+        let v = vec![old, x4];
+        assert_eq!(pick(&v, Some("xteink")).as_deref(), Some("dc0a"));
+        assert_eq!(pick(&v, Some("X4")).as_deref(), Some("dc0a"));
+        assert_eq!(pick(&v, Some("dc")).as_deref(), Some("dc0a"));
+        assert_eq!(
+            pick(&v, None).as_deref(),
+            Some("ffee"),
+            "the last to report"
+        );
+        assert_eq!(pick(&v, Some("kobo")), None);
     }
 
     #[test]

@@ -154,7 +154,7 @@ What is checked and sent is the device's `FwPolicy` (`agentlink_core::FwPolicy`)
 
 What drained a device's battery while it was off the charger (PROTOCOL §6f, docs/design/POWER.md, issue 20261208-894f). The daemon appends every `power` report from a device that claims `feature_power` to `~/.agentlink/power-reports.csv`; from proto 0.29 a report is a 5-minute span that the device (the e-ink reader) keeps in storage, sends live while linked and backfills at its next link. The daemon writes each span once per (device, boot, seq), answers it with a `result` so the device can drop it, and estimates the end of a span sent without a time from the spans of its boot (`t_est`). New columns go after the old ones, and a file from an older daemon is read as it is (its header is replaced on the first write). `agentlink status` shows each device's last report. The daemon never writes `~/.agentlink/power.csv`.
 
-`agentlink power [--device UID|BOARD] [--hours H | --all] [--csv FILE] [--json]` reads the file. By default it takes the last stretch off the charger of the device that reported last:
+`agentlink power [--device UID|BOARD] [--hours H | --all] [--csv FILE] [--json]` reads the file. `--device` takes a uid prefix or any part of the board name (`xteink`); by default it takes the last stretch off the charger of the device that reported last:
 
 ```text
 x4 0a0b0c0d0e0f1011 · last unplugged · 54 spans
