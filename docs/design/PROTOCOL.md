@@ -495,10 +495,12 @@ result { ok }   daemon → device, re = the power's id (proto 0.29)
   stored span sent late (backfill), `mv0` and `pct0` the battery at the span's start (`mv` and `pct` are at its
   end). `seq` counts within the boot, and (`boot`, `seq`) names the span: the daemon stores a span once, so one
   sent again after a lost link is harmless. `on + dim + off + deep` is still the span's length.
-- **The answer (0.29).** The daemon answers each span it has stored, new or sent before, with `result { ok }`
-  whose `re` is the span's message id. A device may drop a stored span once it is answered, and sends one that is
-  not (the log could not be written, or the link went first) again at its next welcome, oldest first. A daemon
-  below 0.29 answers nothing. A span with `t` = 0 is placed from the spans of its boot that have a time.
+- **The answer (0.29).** The daemon answers every `power` from a device at 0.29 or later with a `result` whose
+  `re` is its message id: `ok` once the span is stored, new or sent before, and `internal` when the log could not
+  be written. A device marks a span sent only on `ok`, and sends it again after a refusal or silence (the reader:
+  30 s after a refusal, 10 s without an answer). Backfill goes oldest first, one span in flight. A daemon below
+  0.29 answers nothing, and a device sends it no backfill. A span with `t` = 0 is placed from the spans of its
+  boot that have a time.
 
 ## 6g. Trackpad (proto 0.20, [EXPERIMENTS.md](https://github.com/mrg327/m5-stopwatch-agentlink/blob/main/docs/design/EXPERIMENTS.md))
 

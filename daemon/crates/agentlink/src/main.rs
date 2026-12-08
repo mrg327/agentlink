@@ -14,6 +14,7 @@ mod hooks;
 mod notify;
 mod ota;
 mod pair;
+mod power;
 mod remote;
 mod remotes;
 mod shell_init;
@@ -130,6 +131,22 @@ enum Cmd {
         /// when several are connected.
         #[arg(long, value_name = "NAME|UID")]
         device: Option<String>,
+    },
+    /// What drained a device's battery while it was unplugged, from the daemon's power log
+    /// (POWER.md): one line per span, the drain in total and by state, and a fitted cost per state.
+    Power {
+        /// The spans that ended in the last H hours (default: the last stretch off the charger).
+        #[arg(long, value_name = "H", conflicts_with = "all")]
+        hours: Option<f64>,
+        /// Every span in the log.
+        #[arg(long)]
+        all: bool,
+        /// The device: a uid prefix or a board (default: the one that reported last).
+        #[arg(long, value_name = "UID|BOARD")]
+        device: Option<String>,
+        /// Read this log instead of ~/.agentlink/power-reports.csv.
+        #[arg(long, value_name = "FILE")]
+        csv: Option<std::path::PathBuf>,
     },
     /// A device's command: runs `agentlink-<name>` with the rest of the arguments.
     #[command(external_subcommand)]
@@ -303,6 +320,19 @@ fn main() -> Result<()> {
             unsigned,
             device,
         } => ota::run(cli.json, &image, unsigned, device.as_deref()),
+        Cmd::Power {
+            hours,
+            all,
+            device,
+            csv,
+        } => {
+            let window = match (hours, all) {
+                (_, true) => power::Window::All,
+                (Some(h), false) => power::Window::Hours(h),
+                (None, false) => power::Window::Unplugged,
+            };
+            power::run(cli.json, window, device.as_deref(), csv)
+        }
         Cmd::External(args) => external::run(&args, cli.json),
     }
 }

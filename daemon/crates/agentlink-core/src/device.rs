@@ -395,6 +395,11 @@ const KEYS_EDIT_MINOR: u64 = 27;
 /// Quick-reply tiles: `kb_replies` after a `kb_start` that opens a keyboard, and `cmd kb_reply`
 /// (tiles.rs, PROTOCOL §6a), need proto 0.28.
 const KEYS_REPLIES_MINOR: u64 = 28;
+/// `power` reports (POWER.md) arrived in proto 0.19; a device below it sends none.
+const POWER_MINOR: u64 = 19;
+/// `power` spans (proto 0.29): each one stored is answered with a `result` (`re` = its id), so the
+/// device knows it can drop it; one sent again is answered and not stored twice.
+const SPAN_MINOR: u64 = 29;
 
 /// `action_dictate` on an attention, and `dictate` naming its `rid`, need proto 0.8.
 const DICTATE_MINOR: u64 = 8;
@@ -1166,7 +1171,37 @@ async fn handle(
             }
             Ok(())
         }
+        // a module may have taken it first (its own log)
+        Message::Power(p) if c.has(POWER_MINOR, Feature::Power) => {
+            if log_power(shared, c, &p) && c.peer_minor >= SPAN_MINOR {
+                c.send(Some(env.id), Message::Result(CmdResult::ok()))
+                    .await?;
+            }
+            Ok(())
+        }
         _ => Ok(()),
+    }
+}
+
+/// Logs a power report (power.rs); true when it is in the log, written now or before. A failed write
+/// is traced and answers nothing, so the device sends the span again.
+fn log_power(shared: &CoreCtx, c: &Conn, p: &Power) -> bool {
+    let (Some(log), Some(h)) = (&shared.power, &c.hello) else {
+        return true;
+    };
+    let uid = hex::encode(h.dev.uid);
+    let src = crate::power::Source {
+        uid: &uid,
+        board: &h.dev.board,
+        fw: &h.dev.fw,
+        transport: c.served.info.transport,
+    };
+    match log.record(&src, p, crate::registry::now_unix()) {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::warn!("power report from {uid} not logged: {e}");
+            false
+        }
     }
 }
 
@@ -4931,6 +4966,122 @@ mod tests {
         // unplugged: BLE takes over
         drop(usb);
         assert!(matches!(ble.next().await.msg, Message::Welcome(_)));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The ids the next `n` results answer.
+    async fn answers(d: &mut Dev, n: usize) -> Vec<u64> {
+        let mut seen = Vec::new();
+        while seen.len() < n {
+            let env = d.next().await;
+            if let (Message::Result(r), Some(re)) = (&env.msg, env.re) {
+                assert!(r.ok, "{r:?}");
+                seen.push(re);
+            }
+        }
+        seen
+    }
+
+    /// A reader core serves logs its power spans (power.rs): each stored one is answered with a
+    /// `result` from proto 0.29 (a span sent again too, written once); a device that does not claim
+    /// `power` is not logged, and one below 0.29 gets no answer.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn core_logs_power_spans_and_answers_each_from_0_29() {
+        let home = std::env::temp_dir().join(format!("al-core-power-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let reader = |minor: u64, feats: &[Feature]| {
+            let mut env = Envelope::from_bytes(&hello_with_minor("1.0.0", minor)).unwrap();
+            if let Message::Hello(h) = &mut env.msg {
+                h.dev.class = DeviceClass::Desk;
+                h.caps.feats = Feats::from(feats.to_vec());
+            }
+            env.to_bytes().unwrap()
+        };
+        let span = |id: u64, seq: u64| {
+            let p = Power {
+                mv: 3950,
+                pct: 72,
+                off: 300_000,
+                seq,
+                boot: Some(318),
+                t: Some(1_796_745_600 + seq * 300),
+                ..Power::default()
+            };
+            Envelope {
+                id,
+                re: None,
+                msg: Message::Power(p),
+            }
+            .to_bytes()
+            .unwrap()
+        };
+        let mut s = CoreCtx::new(
+            Arc::new(Registry::new(Trace::null())),
+            Arc::new(Broker::new(Arc::new(Registry::new(Trace::null())))),
+            Trace::null(),
+            Arc::new(NoFocus),
+            Arc::new(FakeScroll::default()),
+        );
+        s.power = Some(crate::power::PowerLog::new(&home));
+        let shared = Arc::new(s);
+
+        let mut d = spawn_on(&shared, "usb");
+        d.to_daemon.send(reader(29, &[Feature::Power])).unwrap();
+        assert!(matches!(d.next().await.msg, Message::Welcome(_)));
+        for (id, seq) in [(5, 0), (6, 1), (7, 1)] {
+            d.to_daemon.send(span(id, seq)).unwrap();
+        }
+        assert_eq!(
+            answers(&mut d, 3).await,
+            [5, 6, 7],
+            "a resent span is answered too"
+        );
+        let csv = home.join(agentlink_proto::battery::POWER_CSV);
+        let logged = agentlink_proto::powerlog::parse(&std::fs::read_to_string(&csv).unwrap());
+        assert_eq!(
+            logged.iter().map(|s| s.seq).collect::<Vec<_>>(),
+            [0, 1],
+            "written once"
+        );
+        assert_eq!(logged[0].board, "sim");
+        assert_eq!(logged[0].transport, "usb");
+        drop(d);
+
+        // no power claimed: not logged, not answered
+        let mut d = spawn_on(&shared, "usb");
+        d.to_daemon.send(reader(29, &[])).unwrap();
+        assert!(matches!(d.next().await.msg, Message::Welcome(_)));
+        d.to_daemon.send(span(8, 2)).unwrap();
+        d.to_daemon.send(ping_bytes(9)).unwrap();
+        loop {
+            match d.next().await.msg {
+                Message::Pong(_) => break,
+                Message::Result(r) => panic!("no answer to an unclaimed report: {r:?}"),
+                _ => {}
+            }
+        }
+        drop(d);
+
+        // 0.28: logged, not answered
+        let mut d = spawn_on(&shared, "usb");
+        d.to_daemon.send(reader(28, &[Feature::Power])).unwrap();
+        assert!(matches!(d.next().await.msg, Message::Welcome(_)));
+        d.to_daemon.send(span(8, 3)).unwrap();
+        d.to_daemon.send(ping_bytes(9)).unwrap();
+        loop {
+            match d.next().await.msg {
+                Message::Pong(_) => break,
+                Message::Result(r) => panic!("no answer below 0.29: {r:?}"),
+                _ => {}
+            }
+        }
+        let logged = agentlink_proto::powerlog::parse(&std::fs::read_to_string(&csv).unwrap());
+        assert_eq!(logged.iter().map(|s| s.seq).collect::<Vec<_>>(), [0, 1, 3]);
+        assert_eq!(
+            shared.power.as_ref().unwrap().status().len(),
+            1,
+            "one device"
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 

@@ -20,7 +20,7 @@ agent hooks ─► agentlink-hook ─► ~/.agentlink/hook.sock ─► agentlink
 | `crates/agentlink-delta` | Delta firmware patches: detools sequential, bsdiff with heatshrink 11/10, byte-identical to detools 0.53.1 (`protocol/fixtures/ota`). No IO, no async; `agentlink-core`'s OTA uses it. |
 | `../examples/device-template` | A device module on core's public API with a fake transport, a member of this workspace so its tests run here (docs/guide/build-a-device.md). |
 
-The StopWatch's crates (`agentlink-stopwatch`, the device module: its trust rules, its firmware policy, bench, power, what the watch draws; its `agentlinkd`; and `agentlink-stopwatch-cli`, the `agentlink-power`, `-bench` and `-device` commands, and `agentlink-ota`, which runs core's `agentlink ota`) are in [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink). The sections below on power and the bench describe those commands, run by the StopWatch's daemon; pairing, trust and firmware updates are core's.
+The StopWatch's crates (`agentlink-stopwatch`, the device module: its trust rules, its firmware policy, bench, power, what the watch draws; its `agentlinkd`; and `agentlink-stopwatch-cli`, the `agentlink-power`, `-bench` and `-device` commands, and `agentlink-ota`, which runs core's `agentlink ota`) are in [m5-stopwatch-agentlink](https://github.com/mrg327/m5-stopwatch-agentlink). The section below on the bench describes those commands, run by the StopWatch's daemon; pairing, trust, firmware updates and the power log (`agentlink power`) are core's.
 
 ## Build, test, lint
 
@@ -152,7 +152,25 @@ What is checked and sent is the device's `FwPolicy` (`agentlink_core::FwPolicy`)
 
 ## Power report
 
-`agentlink power [--hours H | --all] [--device <id>] [--csv FILE]` reads `~/.agentlink/power-reports.csv`, where the daemon logs every `power` report a watch with proto 0.19 sends (PROTOCOL §6f, docs/design/POWER.md): the battery now (volts, a LiPo open-circuit estimate), the discharge per hour since the last unplug, and each power state's share of the time and fitted drain; `--json` too. `agentlink status` shows each device's last report. The daemon never writes `~/.agentlink/power.csv`. End to end: `python3 daemon/tools/power_e2e.py` in the StopWatch's repository.
+What drained a device's battery while it was off the charger (PROTOCOL §6f, docs/design/POWER.md, issue 20261208-894f). The daemon appends every `power` report from a device that claims `feature_power` to `~/.agentlink/power-reports.csv`; from proto 0.29 a report is a 5-minute span that the device (the e-ink reader) keeps in storage, sends live while linked and backfills at its next link. The daemon writes each span once per (device, boot, seq), answers it with a `result` so the device can drop it, and estimates the end of a span sent without a time from the spans of its boot (`t_est`). New columns go after the old ones, and a file from an older daemon is read as it is (its header is replaced on the first write). `agentlink status` shows each device's last report. The daemon never writes `~/.agentlink/power.csv`.
+
+`agentlink power [--device UID|BOARD] [--hours H | --all] [--csv FILE] [--json]` reads the file. By default it takes the last stretch off the charger of the device that reported last:
+
+```text
+x4 0a0b0c0d0e0f1011 · last unplugged · 54 spans
+time            %/h  mV/h  hi rad  lk pnl   lt@%  rd  ag drf tch  dp
+12-08 07:10    12.0    36   6 100 100   7 100@40 100   ·  14  15   ·
+  ↻ boot 317 pwr ✂ log cut
+12-08 07:15~↩   0.0    12   3   ·   ·   2      · 100   ·   6   7   ·
+Σ 4.5h · 19% · 174mV · 4.22%/h · 38.7mV/h (n 54)
+              %/h   mV/h      h  vs     %/h   mV/h      h
+hi ≥10%      5.00   45.0    1.0  vs    4.00   36.9    3.5
+rad up       5.18   45.3    3.7  vs    0.00    9.6    0.8
+fit ≈ mV/h 8.7 +47.4·hi +24.4·rad +12.0·lt pnl~hi (est. n 54, R² 0.78; cost at 100% of a span)
+✂ 1 power lost · ⋯ 2 spans missing
+```
+
+One line per span: its end (`~` estimated, `↩` backfill, `⚡` plugged), %/h and mV/h, then the percent of the span at the high CPU clock, radio up, linked, panel powered, light on (`@` brightness), in a book, on the agent screens and in deep sleep, and the refreshes and touches (`·` none, `-` not reported). `↻` is a new boot, `✂` a power-on or brownout reset (the log was cut), `⋯` missing spans or time no span covers. The summary splits the unplugged spans by state and, from 12 spans that vary, fits each state's cost in mV/h by least squares (an estimate; folded `a~b` when two states move together, `≈0` when a cost came out negative). The StopWatch's own analysis still runs as `agentlink-power`. Tests: `cargo test -p agentlink power`, `-p agentlink-core power`, `-p agentlink-proto powerlog`.
 
 ## BLE
 
@@ -259,7 +277,7 @@ only) watches WebSocket links the same way.
 - `~/.agentlink/known-ble-devices.txt`: the BLE devices the daemon connects to on its own, `uid<TAB>address<TAB>peripheral id # name, date` (`agentlink-core/src/ble/known.rs`).
 - `~/.agentlink/trace/YYYY-MM-DD.jsonl`: `{ts_us, ts, src, dir, kind, sid?, rid?, msg, bytes?}` for every hook event, registry transition and protocol message (decoded JSON plus raw hex).
 - `~/.agentlink/audit.jsonl`: append-only record of focus actions and approval decisions.
-- `~/.agentlink/power-reports.csv`: one row per watch power report (columns in docs/design/POWER.md).
+- `~/.agentlink/power-reports.csv`: one row per power report or span (columns in docs/design/POWER.md).
 - `~/.agentlink/trusted-devices.txt`: the devices served over Bluetooth (Trusted devices above); an older
   `trusted-watches.txt` is still read.
 - `~/.agentlink/notify`: which finishes buzz on the watch, written by `agentlink notify` (Notify above).

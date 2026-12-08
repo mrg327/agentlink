@@ -34,7 +34,7 @@ the detail (what is not yet verified on the device, for example).
 
 | Doc | What it covers | Status | Issue | Reviewed |
 |---|---|---|---|---|
-| [POWER.md](POWER.md) | Power report: where the battery goes | implemented | [ee04](../../issues/20261113-ee04-power-report-measure-the-watch-s-battery-drain-p.md) | 2026-11-22 |
+| [POWER.md](POWER.md) | Power report: where the battery goes | implemented | [ee04](../../issues/20261113-ee04-power-report-measure-the-watch-s-battery-drain-p.md) | 2026-12-08 |
 
 ### Daemon and host
 
