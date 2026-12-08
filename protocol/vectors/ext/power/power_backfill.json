@@ -1,5 +1,5 @@
 {
-  "desc": "Power span (proto 0.29) sent late from storage at the next welcome: span 3 of boot 317, the reader on its shelf with the radio off; its boot had no welcome time, so t is 0 (unknown)",
+  "desc": "Power span (proto 0.29) sent late from storage at the next welcome: span 3 of boot 317, awake on its shelf (awake time in on) with the radio off; its boot had no welcome time, so t is 0 (unknown)",
   "symbolic": {
     "t": "power",
     "id": 9,
@@ -10,9 +10,9 @@
       "chg": false,
       "usb": false,
       "pct": 76,
-      "on": 0,
+      "on": 300000,
       "dim": 0,
-      "off": 300000,
+      "off": 0,
       "deep": 0,
       "lk": 0,
       "ble": 0,
@@ -36,5 +36,5 @@
       "pct0": 76
     }
   },
-  "cbor_hex": "a300181b010903b81e00190f9601190f96020003f404f405184c06000700081a000493e009000a000b000c000d030e000f0010001100120013001400150016001700181800181919013d181a01181bf5181c190f97181d184c"
+  "cbor_hex": "a300181b010903b81e00190f9601190f96020003f404f405184c061a000493e00700080009000a000b000c000d030e000f0010001100120013001400150016001700181800181919013d181a01181bf5181c190f97181d184c"
 }

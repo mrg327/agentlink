@@ -1389,8 +1389,8 @@ VECTORS = {
     ),
     "power_backfill": (
         "Power span (proto 0.29) sent late from storage at the next welcome: span 3 of "
-        "boot 317, the reader on its shelf with the radio off; its boot had no welcome "
-        "time, so t is 0 (unknown)",
+        "boot 317, awake on its shelf (awake time in on) with the radio off; its boot had "
+        "no welcome time, so t is 0 (unknown)",
         {
             "t": "power",
             "id": 9,
@@ -1401,9 +1401,9 @@ VECTORS = {
                 "chg": False,
                 "usb": False,
                 "pct": 76,
-                "on": 0,
+                "on": 300000,
                 "dim": 0,
-                "off": 300000,
+                "off": 0,
                 "deep": 0,
                 "lk": 0,
                 "ble": 0,
@@ -1437,9 +1437,9 @@ VECTORS = {
                 3: False,
                 4: False,
                 5: 76,
-                6: 0,
+                6: 300000,
                 7: 0,
-                8: 300000,
+                8: 0,
                 9: 0,
                 10: 0,
                 11: 0,
