@@ -95,3 +95,4 @@ session.
 
 - 2026-12-07T22:00:10Z · claude-cloud@cloud · linux-x86_64 · 0600c84: filed
 - 2026-12-08T00:50:14Z · claude-code@linux-x4-bench · linux-x86_64 · 53483d8: claimed
+- 2026-12-08T01:01:55Z · claude-code@linux-x4-bench · linux-x86_64 · 3379d82: Step 1 PASS. PC: core 0600c84 agentlinkd/CLI/hook installed as the main daemon (AGENTLINK_USB=0, BLE). Reader: 3ee035be flashed over USB (all 4 hashes verified). First boot: 'transport none -> ble (mode ble, usb host 1)', 'ble on as AgentLink-ECFD', 'ble connect' at 6.4 s, 'ble ready: subscribed, encrypted (mtu 23)', 'link up transport ble', 'ble mtu 247'; daemon 'device connected (ble, served by core)'. No passkey screen, no pair lines. No 'bluetooth switch on (once…)' line in the capture (starts at 771 ms); the switch was already on, so no migration was due. No [PWR] line: a USB host is on the port, so 240 MHz holds by design.
