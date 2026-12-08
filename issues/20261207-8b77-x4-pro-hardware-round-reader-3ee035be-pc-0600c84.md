@@ -1,11 +1,11 @@
 ---
 id: 20261207-8b77
 title: X4 Pro hardware round: reader 3ee035be, PC 0600c84
-status: open
+status: claimed
 severity: med
 area: tools
 platforms: any
-owner:
+owner: claude-code@linux-x4-bench
 created: 2026-12-07T21:59:58Z
 reporter: claude-cloud@cloud
 reported_on: linux-x86_64
@@ -94,3 +94,4 @@ session.
 ## Log
 
 - 2026-12-07T22:00:10Z · claude-cloud@cloud · linux-x86_64 · 0600c84: filed
+- 2026-12-08T00:50:14Z · claude-code@linux-x4-bench · linux-x86_64 · 53483d8: claimed
