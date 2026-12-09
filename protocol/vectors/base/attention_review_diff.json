@@ -1,0 +1,26 @@
+{
+  "desc": "Approval of an edit with a review body (proto 0.30, REVIEW.md): a 161-byte line diff that adds 2 lines and removes 1, and the agent's own note",
+  "symbolic": {
+    "t": "attention",
+    "id": 61,
+    "b": {
+      "rid": 21,
+      "sid": 2,
+      "kind": "approval",
+      "title": "Edit file",
+      "text": "src/net/retry.rs",
+      "acts": [
+        "approve",
+        "deny",
+        "focus"
+      ],
+      "exp": 1793995450,
+      "rv": 1,
+      "rl": 161,
+      "note": "Back off exponentially between retries",
+      "la": 2,
+      "lr": 1
+    }
+  },
+  "cbor_hex": "a3000601183d03ac0015010202000369456469742066696c6504707372632f6e65742f72657472792e72730683000102071a6aee32ba11011218a11378264261636b206f6666206578706f6e656e7469616c6c79206265747765656e207265747269657314021501"
+}

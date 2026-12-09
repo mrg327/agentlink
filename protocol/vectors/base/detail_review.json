@@ -1,0 +1,16 @@
+{
+  "desc": "The one chunk of request 21's review body, a line diff (proto 0.30): rv on the chunk",
+  "symbolic": {
+    "t": "detail",
+    "id": 63,
+    "b": {
+      "rid": 21,
+      "sid": 2,
+      "text": "src/net/retry.rs\n@\n fn next_delay(&self) -> Duration {\n-    Duration::from_secs(1)\n+    let step = self.tries.min(6);\n+    Duration::from_millis(250 << step)\n }\n",
+      "off": 0,
+      "total": 161,
+      "rv": 1
+    }
+  },
+  "cbor_hex": "a3000a01183f03a6001501020278a17372632f6e65742f72657472792e72730a400a20666e206e6578745f64656c6179282673656c6629202d3e204475726174696f6e207b0a2d202020204475726174696f6e3a3a66726f6d5f736563732831290a2b202020206c65742073746570203d2073656c662e74726965732e6d696e2836293b0a2b202020204475726174696f6e3a3a66726f6d5f6d696c6c697328323530203c3c2073746570290a207d0a03000418a10601"
+}

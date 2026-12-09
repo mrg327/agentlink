@@ -333,6 +333,7 @@ mod tests {
                     off: Some(0),
                     total: Some(11),
                     lm,
+                    rv: None,
                 }),
             )
         };

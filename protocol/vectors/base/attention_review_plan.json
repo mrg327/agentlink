@@ -1,0 +1,24 @@
+{
+  "desc": "Approval of a plan with a review body (proto 0.30): the plan's text, 2310 bytes, and no line counts",
+  "symbolic": {
+    "t": "attention",
+    "id": 62,
+    "b": {
+      "rid": 22,
+      "sid": 3,
+      "kind": "approval",
+      "title": "Review plan",
+      "text": "# Retry with backoff\n1. Add a step counter to the client",
+      "acts": [
+        "approve",
+        "deny",
+        "focus"
+      ],
+      "exp": 1793995450,
+      "len": 2310,
+      "rv": 2,
+      "rl": 2310
+    }
+  },
+  "cbor_hex": "a3000601183e03aa001601030200036b52657669657720706c616e047838232052657472792077697468206261636b6f66660a312e204164642061207374657020636f756e74657220746f2074686520636c69656e740683000102071a6aee32ba0b190906110212190906"
+}

@@ -1,0 +1,14 @@
+{
+  "desc": "Device asks for request 21's review body from byte 0 (proto 0.30)",
+  "symbolic": {
+    "t": "cmd",
+    "id": 30,
+    "b": {
+      "op": "review",
+      "sid": 2,
+      "rid": 21,
+      "arg": 0
+    }
+  },
+  "cbor_hex": "a3000801181e03a40016010202150300"
+}

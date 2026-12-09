@@ -176,6 +176,19 @@ def bench_rec(t_us: int, a: int, b: int, c: int, kind: int) -> bytes:
 BENCH_RECS = bench_rec(1000, 8200, 3100, 21716, 0) + bench_rec(5000, 0, 0, (233 << 12) | 282, 1)
 
 
+# A review body of kind diff (proto 0.30, docs/design/REVIEW.md): the path, a hunk, a context
+# line, one line removed, two added, a context line.
+REVIEW_DIFF = (
+    "src/net/retry.rs\n"
+    "@\n"
+    " fn next_delay(&self) -> Duration {\n"
+    "-    Duration::from_secs(1)\n"
+    "+    let step = self.tries.min(6);\n"
+    "+    Duration::from_millis(250 << step)\n"
+    " }\n"
+)
+
+
 def env(t: str, id_: int, body: dict, re_: int | None = None) -> dict:
     m = {0: MT[t], 1: id_}
     if re_ is not None:
@@ -1043,6 +1056,103 @@ VECTORS = {
         {"t": "cmd", "id": 28, "b": {"op": "pointer", "ptr": {"wheel": 3}}},
         env("cmd", 28, {0: 20, 9: {4: 3}}),
     ),
+    "attention_review_diff": (
+        "Approval of an edit with a review body (proto 0.30, REVIEW.md): a 161-byte line diff "
+        "that adds 2 lines and removes 1, and the agent's own note",
+        {
+            "t": "attention",
+            "id": 61,
+            "b": {
+                "rid": 21,
+                "sid": 2,
+                "kind": "approval",
+                "title": "Edit file",
+                "text": "src/net/retry.rs",
+                "acts": ["approve", "deny", "focus"],
+                "exp": 1793995450,
+                "rv": 1,
+                "rl": 161,
+                "note": "Back off exponentially between retries",
+                "la": 2,
+                "lr": 1,
+            },
+        },
+        env(
+            "attention",
+            61,
+            {
+                0: 21,
+                1: 2,
+                2: 0,
+                3: "Edit file",
+                4: "src/net/retry.rs",
+                6: [0, 1, 2],
+                7: 1793995450,
+                17: 1,
+                18: 161,
+                19: "Back off exponentially between retries",
+                20: 2,
+                21: 1,
+            },
+        ),
+    ),
+    "attention_review_plan": (
+        "Approval of a plan with a review body (proto 0.30): the plan's text, 2310 bytes, "
+        "and no line counts",
+        {
+            "t": "attention",
+            "id": 62,
+            "b": {
+                "rid": 22,
+                "sid": 3,
+                "kind": "approval",
+                "title": "Review plan",
+                "text": "# Retry with backoff\n1. Add a step counter to the client",
+                "acts": ["approve", "deny", "focus"],
+                "exp": 1793995450,
+                "len": 2310,
+                "rv": 2,
+                "rl": 2310,
+            },
+        },
+        env(
+            "attention",
+            62,
+            {
+                0: 22,
+                1: 3,
+                2: 0,
+                3: "Review plan",
+                4: "# Retry with backoff\n1. Add a step counter to the client",
+                6: [0, 1, 2],
+                7: 1793995450,
+                11: 2310,
+                17: 2,
+                18: 2310,
+            },
+        ),
+    ),
+    "cmd_review": (
+        "Device asks for request 21's review body from byte 0 (proto 0.30)",
+        {"t": "cmd", "id": 30, "b": {"op": "review", "sid": 2, "rid": 21, "arg": 0}},
+        env("cmd", 30, {0: 22, 1: 2, 2: 21, 3: 0}),
+    ),
+    "detail_review": (
+        "The one chunk of request 21's review body, a line diff (proto 0.30): rv on the chunk",
+        {
+            "t": "detail",
+            "id": 63,
+            "b": {
+                "rid": 21,
+                "sid": 2,
+                "text": REVIEW_DIFF,
+                "off": 0,
+                "total": 161,
+                "rv": 1,
+            },
+        },
+        env("detail", 63, {0: 21, 1: 2, 2: REVIEW_DIFF, 3: 0, 4: 161, 6: 1}),
+    ),
     "cmd_graph": (
         "Device asks for session 3's agent graph (proto 0.22)",
         {"t": "cmd", "id": 29, "b": {"op": "graph", "sid": 3}},
@@ -1753,7 +1863,7 @@ VECTORS = {
             "id": 1,
             "re": 1,
             "b": {
-                "proto": [0, 29],
+                "proto": [0, 30],
                 "host": {"id": "a1a2a3a4a5a6a7a8", "name": "dev-linux", "os": "linux"},
                 "time": {"unix": 1793995200, "tz_off": -480},
                 "cfg": {"privacy": "preview", "alert": "full", "done_buzz": "armed"},
@@ -1763,7 +1873,7 @@ VECTORS = {
             "welcome",
             1,
             {
-                0: [0, 29],
+                0: [0, 30],
                 1: {0: bytes.fromhex("a1a2a3a4a5a6a7a8"), 1: "dev-linux", 2: 2},
                 2: {0: 1793995200, 1: -480},
                 3: {0: 1, 1: 0, 5: 0},

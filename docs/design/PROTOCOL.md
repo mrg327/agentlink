@@ -221,7 +221,12 @@ attention = {
   ? rule: tstr,              ; the standing rule, exactly as Claude Code saves it   ┐ proto ≥ 0.13,
   ? scope: uint,             ; 0 this session, 1 this project (local settings)      │ always together
   ? wide: bool,              ; the rule ends in a wildcard                           ┘ (STANDING-RULES.md)
-  ? qs: [1*4 ask_q]          ; AskUserQuestion's questions; proto ≥ 0.18, key 16 (§6e, LAST-MESSAGE.md)
+  ? qs: [1*4 ask_q],         ; AskUserQuestion's questions; proto ≥ 0.18, key 16 (§6e, LAST-MESSAGE.md)
+  ? rv: uint,                ; what there is to review: 1 a diff, 2 a plan     ┐ proto ≥ 0.30, keys 17-21
+  ? rl: uint,                ; the review body's length in bytes (≤ 4096)      │ (REVIEW.md)
+  ? note: tstr,              ; the agent's own description of the call (≤ 120) │
+  ? la: uint,                ; lines the edit adds; with rv 1                  │
+  ? lr: uint                 ; lines it removes; with rv 1                     ┘
 }
 ask_q = { h: tstr, q: tstr, o: [1*4 { l: tstr, ? d: tstr }], ? m: bool }   ; header, question, options, multi
 clear = { rid: uint, why: "answered_pc"/"answered_dev"/"expired"/"cancelled"/"handed_back" }
@@ -254,13 +259,21 @@ clear = { rid: uint, why: "answered_pc"/"answered_dev"/"expired"/"cancelled"/"ha
   delta that changes `st` clears the device's copy and one carrying any of them replaces it whole. Counts and
   seconds only: no file name is sent, and privacy `meta` does not withhold them. Only to devices with proto ≥ 0.14.
 
+- **Review bodies and notes (proto 0.30, [REVIEW.md](REVIEW.md)).** `rv` says the request has a body the device
+  may read before it answers (`1` a line diff of an `Edit`, `MultiEdit` or `Write`; `2` the text of a plan from
+  `ExitPlanMode`, whose card is then titled "Review plan"), `rl` its length; the device fetches it with
+  `cmd review` (§5). `la` / `lr` count the whole diff's lines, even when the body is cut. `note` is the tool
+  call's own `description`, flattened and cut to 120 bytes: agent content, sent where `text` is. `rv` is a uint,
+  so a kind a device does not know costs the review, not the request. Keys 17-21 only to devices with
+  proto ≥ 0.30.
+
 The device must show approve/deny **only if** they are in `acts`. The daemon includes them only for prompts the agent itself raised (DESIGN Q6). An option is answered with `cmd { op: "reply", rid, arg: index }`; the daemon maps the index back to the agent's choice (UI-V2 §7).
 
 ## 5. Commands (device → daemon)
 
 ```cddl
 cmd = {
-  op: "focus"/"ack"/"snooze"/"approve"/"deny"/"reply"/"cancel"/"detail"/"notify_done"/"quiet"/"scroll"/"type"/"dictate"/"kb_pick"/"kb_del"/"kb_send"/"kb_end"/"rerun"/"unqueue"/"answer"/"pointer"/"graph",
+  op: "focus"/"ack"/"snooze"/"approve"/"deny"/"reply"/"cancel"/"detail"/"notify_done"/"quiet"/"scroll"/"type"/"dictate"/"kb_pick"/"kb_del"/"kb_send"/"kb_end"/"rerun"/"unqueue"/"answer"/"pointer"/"graph"/"review",
   ? sid: uint,
   ? rid: uint,               ; required for approve/deny/reply
   ? arg: uint / tstr / scroll_arg,  ; snooze minutes (the watch sends 30), reply option index,
@@ -305,6 +318,12 @@ scroll_pos = { lines_above: uint, at_bottom: bool, ? total: uint, ? preview: tst
   below 0.11. The text keeps line breaks and spells out control and undrawable characters (`^[`, `\u{a0}`). The
   device keeps a chunk only for the rid it asked for, at the offset it has reached, with the announced total.
   Without a `rid` (proto 0.18, §6e) it asks for session `sid`'s last message.
+- `review` (proto 0.30, [REVIEW.md](REVIEW.md)): `{rid, arg: offset}` asks for open request `rid`'s review body
+  (attention `rv`) from byte `offset`. Answered as `detail` is: `detail { rid, sid, text, off, total, rv }` chunks
+  of at most 1024 bytes cut on UTF-8 boundaries, each carrying the body's kind in `rv` (detail key 6, absent on
+  every other chunk), then a `result`: `stale` for a request that is not open, `denied` when it has no review
+  body, for an offset inside a character, without a `rid` or under privacy `meta`, `unsupported` from a device
+  below 0.30.
 - `graph` (proto 0.22, §6h): `{sid}` asks for session `sid`'s agent graph. The daemon answers with one `graph`
   message (`re` = the cmd's id); `stale` for a session that is gone, `unsupported` from a device below 0.22.
 - `approve` with `rh` (proto 0.13, [STANDING-RULES.md](STANDING-RULES.md)): approve, and have the hook pass the

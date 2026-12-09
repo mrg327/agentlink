@@ -9,11 +9,12 @@
 //! never an approval.
 
 use crate::registry::{now_unix, Registry, Update};
+use crate::review::Review;
 use crate::standing::Standing;
 use crate::text::fit;
 use agentlink_proto::{
     limits, Action, AskOpt, AskQ, AttKind, Attention, Clear, ClearWhy, Envelope, Message,
-    ResultErr, RuleScope,
+    ResultErr, ReviewKind, RuleScope,
 };
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -163,6 +164,10 @@ pub struct Request {
     pub standing: Option<Standing>,
     /// An agent's questions, answered all at once with `cmd answer` (proto 0.18); empty = none.
     pub questions: Vec<Question>,
+    /// What a device may read before it answers (proto 0.30, REVIEW.md): `review::of`.
+    pub review: Option<Review>,
+    /// The agent's own one-line description of the call (`review::note_of`).
+    pub note: Option<String>,
 }
 
 struct Pending {
@@ -179,6 +184,8 @@ struct Pending {
     standing: Option<Standing>,
     /// The questions `att.qs` shows, unclipped.
     questions: Vec<Question>,
+    /// The review body `att.rv` / `att.rl` announce (proto 0.30), served by [`Broker::review`].
+    review: Option<Review>,
 }
 
 #[derive(Default)]
@@ -335,6 +342,8 @@ impl Broker {
         let standing = req
             .standing
             .filter(|_| req.kind == AttKind::Approval && !req.focus_only && !req.notice);
+        // line counts go only with a diff (REVIEW.md)
+        let diff = req.review.as_ref().filter(|r| r.kind == ReviewKind::Diff);
         let mut att = Attention {
             rid,
             sid: req.sid,
@@ -358,6 +367,11 @@ impl Broker {
             scope: standing.as_ref().map(|s| s.scope),
             wide: standing.as_ref().map(|s| s.wide),
             qs: None,
+            rv: req.review.as_ref().map(|r| u64::from(r.kind)),
+            rl: req.review.as_ref().map(|r| r.body.len() as u64),
+            note: req.note,
+            la: diff.map(|r| r.added),
+            lr: diff.map(|r| r.removed),
         };
         if !req.questions.is_empty() {
             fit_qs(&mut att, &req.questions);
@@ -374,6 +388,7 @@ impl Broker {
                 deadline: (!req.notice).then(|| Instant::now() + req.ttl),
                 standing,
                 questions: req.questions,
+                review: req.review,
             },
         );
         drop(g);
@@ -623,6 +638,22 @@ impl Broker {
         }
     }
 
+    /// The review body of open request `rid`, for a device's `cmd review` (proto 0.30, REVIEW.md):
+    /// its session, kind and body. `stale` when it is no longer open, `denied` when it has none.
+    pub fn review(&self, rid: u64) -> Result<(u64, ReviewKind, String), (ResultErr, &'static str)> {
+        let g = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(p) = g.pending.get(&rid) else {
+            return Err((ResultErr::Stale, "no pending request for rid"));
+        };
+        match &p.review {
+            Some(r) => Ok((p.att.sid, r.kind, r.body.clone())),
+            None => Err((ResultErr::Denied, "no review")),
+        }
+    }
+
     /// The device's Open on PC on request `rid` (proto 0.11): the hook is released with no decision at
     /// once, so the terminal shows its own prompt now instead of at the end of the window. Never an
     /// answer: the same as the window running out. False when `rid` is not open.
@@ -665,7 +696,10 @@ pub fn request_of(
         }
         let tool = payload["toolName"].as_str().map(str::to_owned);
         let input = crate::copilot_desktop::tool_input(payload);
-        let (title, text) = describe_copilot_tool(tool.as_deref().unwrap_or("tool"), &input);
+        let tool_name = tool.as_deref().unwrap_or("tool");
+        let (title, text) = describe_copilot_tool(tool_name, &input);
+        let review = crate::review::of(tool_name, &input);
+        let note = crate::review::note_of(tool_name, &input);
         return Some(Request {
             sid,
             key,
@@ -680,6 +714,8 @@ pub fn request_of(
             notice: false,
             standing: None,
             questions: Vec::new(),
+            review,
+            note,
         });
     }
     if agent != "claude" {
@@ -696,7 +732,15 @@ pub fn request_of(
         }
         "permissionrequest" => {
             let tool_name = tool.as_deref().unwrap_or("Tool");
-            let (title, text) = describe_tool(tool_name, input);
+            let review = crate::review::of(tool_name, input);
+            // a plan to review is shown as its text, not as the tool call's JSON (REVIEW.md)
+            let (title, text) = match &review {
+                Some(r) if r.kind == ReviewKind::Plan => {
+                    ("Review plan".to_owned(), Some(r.body.clone()))
+                }
+                _ => describe_tool(tool_name, input),
+            };
+            let note = crate::review::note_of(tool_name, input);
             // Approve / Deny, and "Always allow" when Claude Code suggests a rule the watch can show in
             // full (standing.rs). Before 0.13 this was a "Yes, don't ask again" option that applied every
             // suggestion unseen, a permission mode change included.
@@ -714,6 +758,8 @@ pub fn request_of(
                 notice: false,
                 standing: crate::standing::pick(payload),
                 questions: Vec::new(),
+                review,
+                note,
             })
         }
         _ => None,
@@ -795,6 +841,8 @@ fn question_request(
             notice: true,
             standing: None,
             questions: Vec::new(),
+            review: None,
+            note: None,
         });
     };
     let single = match questions.as_slice() {
@@ -823,6 +871,8 @@ fn question_request(
         notice: false,
         standing: None,
         questions,
+        review: None,
+        note: None,
     })
 }
 
@@ -873,6 +923,8 @@ fn copilot_question_request(
                 notice: false,
                 standing: None,
                 questions: Vec::new(),
+                review: None,
+                note: None,
             });
         }
     }
@@ -1001,6 +1053,65 @@ mod tests {
         json!({"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "npm test:*"}],
                "behavior": "allow", "destination": "localSettings"})
     });
+
+    fn claude_req(tool: &str, input: &Value) -> Request {
+        let payload = json!({"tool_name": tool, "tool_input": input});
+        request_of(
+            2,
+            "claude:s".into(),
+            "claude",
+            "PermissionRequest",
+            &payload,
+            Duration::from_mins(1),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_plan_is_reviewed_as_its_text_and_an_edit_as_a_diff() {
+        let (b, _rx) = broker();
+        let plan = "# Retry\n\n1. Add a **step** counter\n2. Test it";
+        let req = claude_req("ExitPlanMode", &json!({"plan": plan}));
+        assert_eq!(req.title.as_deref(), Some("Review plan"));
+        assert!(req.text.as_deref().unwrap().starts_with("Retry"));
+        let (rid, _w) = b.open(req);
+        let a = b.pending().pop().unwrap();
+        assert_eq!(
+            (a.rv, a.la, a.lr),
+            (Some(2), None, None),
+            "no line counts for a plan"
+        );
+        let (sid, kind, body) = b.review(rid).unwrap();
+        assert_eq!((sid, kind), (2, ReviewKind::Plan));
+        assert_eq!(a.rl, Some(body.len() as u64));
+        // a plan that is not a string: today's card, no review
+        let req = claude_req("ExitPlanMode", &json!({"plan": {"x": 1}}));
+        assert_eq!(
+            (req.title.as_deref(), req.review.is_none()),
+            (Some("ExitPlanMode"), true)
+        );
+        // an edit: the path as text, a diff with counts
+        let (rid, _w) = b.open(claude_req(
+            "Edit",
+            &json!({"file_path": "a.rs", "old_string": "a", "new_string": "b\nc"}),
+        ));
+        let a = b.pending().into_iter().find(|a| a.rid == rid).unwrap();
+        assert_eq!(a.text.as_deref(), Some("a.rs"));
+        assert_eq!(
+            (a.rv, a.la, a.lr, a.note),
+            (Some(1), Some(2), Some(1), None)
+        );
+        assert_eq!(b.review(rid).unwrap().2, "a.rs\n@\n-a\n+b\n+c\n");
+        // a shell command: a note, no review
+        let (rid, _w) = b.open(claude_req(
+            "Bash",
+            &json!({"command": "npm test", "description": "Run the tests"}),
+        ));
+        let a = b.pending().into_iter().find(|a| a.rid == rid).unwrap();
+        assert_eq!((a.rv, a.note.as_deref()), (None, Some("Run the tests")));
+        assert_eq!(b.review(rid).unwrap_err().0, ResultErr::Denied);
+        assert_eq!(b.review(rid + 1000).unwrap_err().0, ResultErr::Stale);
+    }
 
     fn perm(suggest: bool) -> Request {
         let payload = json!({"tool_name": "Bash", "tool_input": {"command": "npm test"},
@@ -1882,6 +1993,8 @@ mod tests {
             notice: false,
             standing: None,
             questions: Vec::new(),
+            review: None,
+            note: None,
         };
         let (plain, _w1) = b.open(card(false));
         let (text, w2) = b.open(card(true));
@@ -1924,6 +2037,8 @@ mod tests {
             notice: false,
             standing: None,
             questions: Vec::new(),
+            review: None,
+            note: None,
         };
         let (ask, _w1) = b.open(card(Some("ask_user")));
         let (screen, w2) = b.open(card(None));

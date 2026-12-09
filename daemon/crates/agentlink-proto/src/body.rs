@@ -509,6 +509,18 @@ body!(Attention {
     /// An agent's multiple-choice questions (Claude Code AskUserQuestion; proto 0.18, LAST-MESSAGE.md),
     /// answered all at once with `cmd answer`. Only to devices whose hello says minor >= 18.
     #[n(16)] #[serde(skip_serializing_if = "Option::is_none")] qs: Option<Vec<AskQ>>,
+    /// What the device may read before it answers, a [`ReviewKind`] value (proto 0.30, REVIEW.md). A
+    /// `uint`, so that a kind a device does not know costs the review, not the request. Keys 17-21
+    /// only to devices whose hello says minor >= 30.
+    #[n(17)] #[serde(skip_serializing_if = "Option::is_none")] rv: Option<u64>,
+    /// The review body's length in bytes (<= 4096), served by `cmd review`. Always with `rv`.
+    #[n(18)] #[serde(skip_serializing_if = "Option::is_none")] rl: Option<u64>,
+    /// The agent's own description of this call, <= 120 bytes. Agent content, sent where `text` is.
+    #[n(19)] #[serde(skip_serializing_if = "Option::is_none")] note: Option<String>,
+    /// Lines the edit under review adds; with `rv` = diff.
+    #[n(20)] #[serde(skip_serializing_if = "Option::is_none")] la: Option<u64>,
+    /// Lines it removes; with `rv` = diff.
+    #[n(21)] #[serde(skip_serializing_if = "Option::is_none")] lr: Option<u64>,
 });
 body!(
     /// One question of `attention.qs` (proto 0.18).
@@ -699,6 +711,9 @@ body!(
         #[n(4)] #[serde(skip_serializing_if = "Option::is_none")] total: Option<u64>,
         /// With no `rid` (proto 0.18): the id of the session's last message this chunk is from.
         #[n(5)] #[serde(skip_serializing_if = "Option::is_none")] lm: Option<u64>,
+        /// This chunk is part of request `rid`'s review body: its [`ReviewKind`] value (proto 0.30,
+        /// REVIEW.md). Absent on a chunk of the request's text or of a last message.
+        #[n(6)] #[serde(skip_serializing_if = "Option::is_none")] rv: Option<u64>,
     }
 );
 body!(Batt {
