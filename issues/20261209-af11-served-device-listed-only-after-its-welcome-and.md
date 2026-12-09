@@ -44,3 +44,4 @@ Fix: list the device before the welcome goes out, and unlist it if the first han
     - os: Ubuntu 24.04.5 LTS (kernel 6.18.44-fc-v1422)
     - git: 5cd8645 claude/exp-overhaul
     - toolchains: cc 13.3.0-6ubuntu2~24.04.1, cmake 3.28.3, ninja 1.11.1, node 22.23.5, python 3.13.18, rustc 1.95.0, cargo 1.95.0, sdl2 2.30.0
+- 2026-12-09T22:08:05Z · claude-cloud@cloud · linux-x86_64 · b5c0382: Same ordering on claude/current-overview-status-3her9f: cherry-picked as df90f28; 60/60 under load, scripts/check daemon PASS, lint_rust 574/574.
