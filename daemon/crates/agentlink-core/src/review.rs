@@ -54,12 +54,14 @@ pub fn of(tool: &str, input: &Value) -> Option<Review> {
         }
         "Write" => Some(diff(s("file_path")?, &[("", s("content")?)])),
         "ExitPlanMode" => {
-            let body = crate::lastmsg::clean(s("plan")?);
-            let body = if body.is_empty() || body.ends_with('\n') || body.len() >= BODY_CAP {
-                body
-            } else {
-                body + "\n"
-            };
+            let mut body = crate::lastmsg::clean(s("plan")?);
+            // every line ends in a line break, the last one too, even at the cap
+            if !body.is_empty() && !body.ends_with('\n') {
+                if body.len() >= BODY_CAP {
+                    body = limits::cut(&body, BODY_CAP - 1);
+                }
+                body.push('\n');
+            }
             let ok = !body.trim().is_empty() && body.len() <= BODY_CAP;
             ok.then_some(Review {
                 kind: ReviewKind::Plan,
@@ -96,7 +98,8 @@ pub fn note_of(tool: &str, input: &Value) -> Option<String> {
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let flat = flat.trim();
-    (!flat.is_empty()).then(|| limits::cut(flat, NOTE_MAX))
+    // drawable like every string a device gets (PROTOCOL.md §2a)
+    (!flat.is_empty()).then(|| crate::text::fit(flat, NOTE_MAX))
 }
 
 /// One step of the edit script.
@@ -228,8 +231,9 @@ fn clean_line(line: &str) -> String {
     if line.ends_with('\r') {
         out.pop();
     }
-    let out = out.trim_end_matches(' ');
-    limits::cut(out, LINE_MAX)
+    // drawable like every string a device gets (PROTOCOL.md §2a): "→" is "->", an emoji is dropped
+    let out = crate::text::drawable(&out);
+    limits::cut(out.trim_end_matches(' '), LINE_MAX)
 }
 
 /// How many diff lines a body line stands for: one, none for a hunk start, `n` for `~ n`.
@@ -449,6 +453,20 @@ mod tests {
     }
 
     #[test]
+    fn diff_lines_are_drawable_and_a_plan_at_the_cap_ends_in_a_line_break() {
+        let r = edit("a → b", "a → c 🎉");
+        assert_eq!(r.body, "src/a.rs\n@\n-a -> b\n+a -> c\n");
+        // a plan with no line break that the clean cuts to the cap
+        let plan = "word ".repeat(2000);
+        let r = of("ExitPlanMode", &json!({"plan": plan})).unwrap();
+        assert!(
+            r.body.len() <= BODY_CAP && r.body.ends_with("…\n"),
+            "{}",
+            r.body.len()
+        );
+    }
+
+    #[test]
     fn a_note_is_the_description_flattened_and_cut() {
         assert_eq!(
             note_of(
@@ -464,6 +482,11 @@ mod tests {
         let n = note_of("Task", &json!({"description": long})).unwrap();
         assert!(n.len() <= NOTE_MAX && n.ends_with('…'), "{n}");
         assert_eq!(n, format!("{}…", "ü".repeat(58)));
+        // only what a device can draw
+        assert_eq!(
+            note_of("Bash", &json!({"description": "✨ Build → test"})),
+            Some("Build -> test".into())
+        );
         // a web fetch's prompt
         assert_eq!(
             note_of(

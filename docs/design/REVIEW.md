@@ -93,6 +93,8 @@ src/net/retry.rs            the first line: the path as the tool call gives it
 
 - A line's mark is its first byte; its text follows at once.
 - Tabs become two spaces; a trailing `\r` and trailing spaces go; other control characters become `?`.
+- Each line, the path and the note are drawable text (PROTOCOL.md §2a, `text::drawable`): "→" is
+  "->", an emoji is dropped, a run of letters no font draws is one U+FFFD mark.
 - A line longer than 200 bytes is cut on a character boundary and ends in `…`.
 - Inside a hunk, a run of unchanged lines keeps the 3 next to each change it touches and a `~ n` for
   the rest (so a run between two changes is shortened when it is longer than 6).
