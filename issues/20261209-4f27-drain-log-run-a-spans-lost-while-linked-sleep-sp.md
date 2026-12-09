@@ -1,7 +1,7 @@
 ---
 id: 20261209-4f27
 title: Drain log run A': spans lost while linked, sleep span levels, span clock
-status: claimed
+status: fixed
 severity: high
 area: daemon
 platforms: any
@@ -9,7 +9,7 @@ owner: claude-cloud@cloud
 created: 2026-12-09T08:06:43Z
 reporter: claude-cloud@cloud
 reported_on: linux-x86_64
-verified_on:
+verified_on: linux-x86_64
 gh:
 ---
 
@@ -44,3 +44,11 @@ daemon/crates/agentlink/src/power.rs.
 
 - 2026-12-09T08:06:59Z · claude-cloud@cloud · linux-x86_64 · 663aaee: filed
 - 2026-12-09T08:07:02Z · claude-cloud@cloud · linux-x86_64 · 663aaee: claimed
+- 2026-12-09T08:32:01Z · claude-cloud@cloud · linux-x86_64 · 7b56b9f: Item 1: no daemon or transport path loses a span without leaving it unsent in the ring, and unsent spans are backfilled oldest first, so 5-9 never reached the ring: ring.append failed (LOG_ERR only, serial not attached) and the sender reads only the ring. Fork 37c08cd3 adds SpanStore (12 spans in RTC memory, retried) with a host test reproducing the loss; 7b2c2959 wires it. Hardware cause of the failed writes not proven: re-test with CMD:BATT LOG (BATT_STORE failures). Item 2: owner slept it by hand (power key -> enterDeepSleep), not a bug. Item 3: the wake's first reading closes the sleep span; end unknown (mv 0) when the charger came with the wake (no pre-charge reading on the X4 Pro). Item 4: BLE stops before drainlog takes t at sleep, so t 9 min early is the reader's clock, not late detection; the awake clock ran on esp_rtc_get_time_us (RC slow clock). Now millis between welcomes, re-set on each welcome; daemon 7b56b9f ends live spans at rx, splits old charger-wake spans so the sleep hours stay unplugged, shows deep hours.
+- 2026-12-09T08:32:01Z · claude-cloud@cloud · linux-x86_64 · 7b56b9f: fixed: commits core 7b56b9f, fork 37c08cd3 7b2c2959; checks core scripts/check format structure docs lint protocol daemon PASS (lint_rust 574 = baseline), fork pio run agentlink-x4pro SUCCESS, pio check no defects, clang-format 21 clean, ctest DrainLogTest 26/26
+    - agent: claude-cloud
+    - host: cloud
+    - platform: linux-x86_64
+    - os: Ubuntu 24.04.5 LTS (kernel 6.18.44-fc-v1422)
+    - git: 7b56b9f claude/current-overview-status-3her9f
+    - toolchains: cc 13.3.0-6ubuntu2~24.04.1, cmake 3.28.3, ninja 1.11.1, node 22.23.5, python 3.13.18, rustc 1.95.0, cargo 1.95.0, sdl2 2.30.0
