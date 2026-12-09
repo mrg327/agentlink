@@ -173,6 +173,14 @@ impl Conn {
         } else if self.privacy == Privacy::Meta {
             s.lp = s.lp.map(|_| String::new());
         }
+        // the error that ended the turn: proto 0.31, agent content (`…` under meta: the turn failed)
+        if self.peer_minor < ERROR_MINOR {
+            s.er = None;
+        } else if self.privacy == Privacy::Meta {
+            s.er =
+                s.er.take()
+                    .map(|e| if e.is_empty() { e } else { "…".into() });
+        }
         if self.privacy == Privacy::Meta {
             s.sum = None;
             // which pull request a session works on says what it works on
@@ -407,6 +415,8 @@ const SPAN_MINOR: u64 = 29;
 /// Review bodies and notes (REVIEW.md): `attention.rv` / `rl` / `note` / `la` / `lr`, `cmd review`
 /// and `detail.rv` need proto 0.30.
 const REVIEW_MINOR: u64 = 30;
+/// The error text that ended a turn (session `er`).
+const ERROR_MINOR: u64 = 31;
 
 /// `action_dictate` on an attention, and `dictate` naming its `rid`, need proto 0.8.
 const DICTATE_MINOR: u64 = 8;
@@ -3466,6 +3476,24 @@ mod tests {
         // the clear still clears
         (s.lm, s.ll, s.lp) = (Some(0), Some(0), Some(String::new()));
         assert_eq!(c.for_peer(s.clone()).lp.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_turns_error_reaches_only_0_31_and_only_its_existence_under_meta() {
+        let mut s = Session::delta(1);
+        s.er = Some("API Error: 529 Overloaded".into());
+        let mut c = test_conn(30);
+        assert_eq!(c.for_peer(s.clone()).er, None);
+        c.peer_minor = 31;
+        assert_eq!(c.for_peer(s.clone()), s);
+        c.privacy = Privacy::Meta;
+        assert_eq!(c.for_peer(s.clone()).er.as_deref(), Some("…"));
+        s.er = Some(String::new());
+        assert_eq!(
+            c.for_peer(s.clone()).er.as_deref(),
+            Some(""),
+            "the clear still clears"
+        );
     }
 
     #[tokio::test]

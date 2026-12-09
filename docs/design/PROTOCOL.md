@@ -173,11 +173,18 @@ session = {
   ? qd: tstr,                ; the queued message's start, <= 48 chars; "" = none (proto 0.17, key 35, §6d)
   ? lm: uint,                ; the agent's last message: its id, 0 = none        ┐ proto ≥ 0.18, keys 36-38
   ? ll: uint,                ; its length in bytes as cleaned (≤ 4096)           │ (§6e, LAST-MESSAGE.md)
-  ? lp: tstr                 ; its start, ≤ 160 bytes; "" under privacy meta     ┘
+  ? lp: tstr,                ; its start, ≤ 160 bytes; "" under privacy meta     ┘
+  ? er: tstr                 ; the error that ended the turn, ≤ 120 bytes; "" = none (proto 0.31, key 39)
 }
 ```
 
 - `q` / `rp` (keys 17, 18, proto 0.5): when an agent's turn ends on a question, the daemon reads it from the turn's last message (Claude Code's Stop hook carries `last_assistant_message`) and sends the question (≤ 120 chars) with up to 3 answers (≤ 24 chars): the options of an "A or B?" question, else `Yes, go ahead` / `No` for a yes/no one, else none. The watch lists them first under Reply, with the question above. They are cleared (`""`, `[]`: a delta cannot remove a key) as soon as the agent works again. Agent content: never sent under privacy `meta`, and only to devices with proto ≥ 0.5.
+- `er` (key 39, proto 0.31): the text of the error that ended the turn (Claude Code's `StopFailure`, which
+  carries the API error string as `last_assistant_message`; Copilot's `errorOccurred` `error.message`; pi's
+  `StopFailure` `error`), whitespace folded, ≤ 120 bytes, sent with the delta that enters `error`. The device's
+  ack turns the state to idle but keeps `er`, so a device can still say the last turn failed; the next prompt clears
+  it (`""`). Agent content: `"…"` under privacy `meta` (a turn failed, its text withheld). Only to devices with
+  proto ≥ 0.31.
 - `sum` is the current step: `"<tool> · <argument>"` (the shell command's first line, a file's last two
   path components, a URL or a search pattern), ≤ 80 chars. The daemon sends it only when the device's
   privacy is not `meta`; otherwise the device sees `tool` alone.

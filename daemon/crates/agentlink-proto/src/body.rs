@@ -403,6 +403,9 @@ body!(
         #[n(37)] #[serde(skip_serializing_if = "Option::is_none")] ll: Option<u64>,
         /// Its start, one paragraph, <= 160 bytes; "" under privacy meta.
         #[n(38)] #[serde(skip_serializing_if = "Option::is_none")] lp: Option<String>,
+        /// The error that ended the turn (proto 0.31): its text, <= 120 bytes, from the delta that enters
+        /// error until the next prompt; "" clears it, "…" under privacy meta.
+        #[n(39)] #[serde(skip_serializing_if = "Option::is_none")] er: Option<String>,
     }
 );
 impl Session {
@@ -445,6 +448,7 @@ impl Session {
             lm: None,
             ll: None,
             lp: None,
+            er: None,
         }
     }
 
@@ -453,7 +457,7 @@ impl Session {
         macro_rules! m { ($($f:ident),*) => { $(if d.$f.is_some() { self.$f = d.$f.clone(); })* }; }
         m!(
             ag, st, sub, repo, br, tool, t0, tst, sum, seen, host, hn, snz, ntf, n, ok, eta, exit,
-            ctx, mdl, pm, pr, prs, hush, fc, la, lr, tp, dur, qd, lm, ll, lp
+            ctx, mdl, pm, pr, prs, hush, fc, la, lr, tp, dur, qd, lm, ll, lp, er
         );
     }
 }

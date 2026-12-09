@@ -1,4 +1,4 @@
-; agentlink protocol 0.30, the base. Normative together with the extensions in ext/*.cddl
+; agentlink protocol 0.31, the base. Normative together with the extensions in ext/*.cddl
 ; (protocol/README.md): a codec is generated from this file plus the extensions its device claims.
 ; The version is [major, minor] in hello and welcome; its history is the comment above
 ; hello_major_l_minor in the StopWatch firmware's link_tx.c (its components/core/src).
@@ -245,8 +245,11 @@ session = {
                             ;       message (never reused in a daemon run); 0 = none. Keys 36-38 only to devices with
                             ;       proto >= 0.18. The whole text: cmd_op_detail {sid, arg: off} with no rid
   ? 37 => uint,             ; ll    its length in bytes as the reader shows it (markdown cleaned, <= 4096)
-  ? 38 => tstr              ; lp    its start, one paragraph, <= 160 bytes; "" under privacy meta (agent content:
+  ? 38 => tstr,             ; lp    its start, one paragraph, <= 160 bytes; "" under privacy meta (agent content:
                             ;       the trace shows <private>)
+  ? 39 => tstr              ; er    the error that ended the turn (proto 0.31): its text, <= 120 bytes, sent with the
+                            ;       delta that enters error and kept (through the ack's idle) until the next prompt,
+                            ;       which clears it (""); "…" under privacy meta. Only to devices with proto >= 0.31
 }
 perm_mode = perm_mode_default / perm_mode_plan / perm_mode_accept_edits / perm_mode_auto /
   perm_mode_dont_ask / perm_mode_bypass

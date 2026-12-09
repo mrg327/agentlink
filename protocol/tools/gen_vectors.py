@@ -879,6 +879,15 @@ VECTORS = {
             {0: 3, 2: 4, 8: 1793995300, 30: 3, 31: 120, 32: 14, 33: True, 34: 252},
         ),
     ),
+    "session_error_text": (
+        "Delta: session 3's turn ended in an API error, with its text (proto 0.31)",
+        {
+            "t": "session_upd",
+            "id": 32,
+            "b": {"sid": 3, "st": "error", "tst": 1793995300, "er": "API Error: 529 Overloaded"},
+        },
+        env("session_upd", 32, {0: 3, 2: 3, 8: 1793995300, 39: "API Error: 529 Overloaded"}),
+    ),
     "session_done_summary_partial": (
         "Delta: session 3 finished with the tests failed and only the time otherwise known (proto 0.14)",
         {
@@ -1863,7 +1872,7 @@ VECTORS = {
             "id": 1,
             "re": 1,
             "b": {
-                "proto": [0, 30],
+                "proto": [0, 31],
                 "host": {"id": "a1a2a3a4a5a6a7a8", "name": "dev-linux", "os": "linux"},
                 "time": {"unix": 1793995200, "tz_off": -480},
                 "cfg": {"privacy": "preview", "alert": "full", "done_buzz": "armed"},
@@ -1873,7 +1882,7 @@ VECTORS = {
             "welcome",
             1,
             {
-                0: [0, 30],
+                0: [0, 31],
                 1: {0: bytes.fromhex("a1a2a3a4a5a6a7a8"), 1: "dev-linux", 2: 2},
                 2: {0: 1793995200, 1: -480},
                 3: {0: 1, 1: 0, 5: 0},
