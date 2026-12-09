@@ -540,7 +540,13 @@ pub async fn run_link(
     let link_id = shared.next_link.fetch_add(1, Ordering::Relaxed);
     c.served.id = link_id;
     let mut dev_key = None;
-    let mut updates = handshake(&shared, &mut c, hello, link_id, &info, &mut dev_key).await?;
+    let mut updates = match handshake(&shared, &mut c, hello, link_id, &info, &mut dev_key).await {
+        Ok(u) => u,
+        Err(e) => {
+            unlist(&shared, dev_key, link_id);
+            return Err(e);
+        }
+    };
     let _usb = (transport == "usb").then(|| shared.usb.hold(&uid));
     let owner = c.served.owner.name();
     tracing::info!("device connected: {peer} ({transport}, served by {owner})");
@@ -552,17 +558,21 @@ pub async fn run_link(
             Ok(())
         }
     };
-    if let Some(key) = dev_key {
-        let mut devices = shared.devices.lock().unwrap();
-        // A newer link for the same device may already have replaced our entry.
-        if devices.get(&key).and_then(|d| d["link"].as_u64()) == Some(link_id) {
-            devices.remove(&key);
-        }
-    }
+    unlist(&shared, dev_key, link_id);
     c.served.owner.link_down(link_id);
     shared.ota.link_down(link_id);
     tracing::info!("device disconnected: {peer}");
     result
+}
+
+/// Drops the link's entry from the device list, unless a newer link for the same device has
+/// already replaced it.
+fn unlist(shared: &CoreCtx, dev_key: Option<String>, link_id: u64) {
+    let Some(key) = dev_key else { return };
+    let mut devices = shared.devices.lock().unwrap();
+    if devices.get(&key).and_then(|d| d["link"].as_u64()) == Some(link_id) {
+        devices.remove(&key);
+    }
 }
 
 /// Waits for the link's hello; `None` when the link ends first. Core's BLE pairing flags
@@ -703,6 +713,21 @@ async fn handshake(
     let pointer =
         (c.has(POINTER_MINOR, Feature::Pointer) && shared.pointer.available()).then_some(true);
     c.done_buzz = (c.peer_minor >= NOTIFY_MINOR).then(crate::notify::mode);
+    // One entry per device id, so a re-handshake or a reconnect on a new link replaces it. Listed
+    // before the welcome: a device that has its snapshot is in `agentlink status` (issue 20261209-af11).
+    let key = hex::encode(hello.1.dev.uid);
+    let dev = serde_json::to_value(&hello.1.dev).unwrap_or_default();
+    {
+        let mut devices = shared.devices.lock().unwrap();
+        if let Some(old) = dev_key.take().filter(|k| *k != key) {
+            devices.remove(&old);
+        }
+        devices.insert(
+            key.clone(),
+            json!({"transport": info.transport, "peer": peer, "dev": dev, "link": link_id}),
+        );
+    }
+    *dev_key = Some(key.clone());
     let w = welcome(&shared.host, replies, voice, keys, pointer, c.done_buzz);
     c.privacy = w.cfg.privacy.unwrap_or(Privacy::Meta);
     c.send(Some(hello.0), Message::Welcome(w)).await?;
@@ -721,19 +746,6 @@ async fn handshake(
     }
     c.send_usage(shared.registry.usage()).await?;
 
-    // One entry per device id, so a re-handshake or a reconnect on a new link replaces it.
-    let key = hex::encode(hello.1.dev.uid);
-    let dev = serde_json::to_value(&hello.1.dev).unwrap_or_default();
-    {
-        let mut devices = shared.devices.lock().unwrap();
-        if let Some(old) = dev_key.take().filter(|k| *k != key) {
-            devices.remove(&old);
-        }
-        devices.insert(
-            key.clone(),
-            json!({"transport": info.transport, "peer": peer, "dev": dev, "link": link_id}),
-        );
-    }
     let hello = c.hello.insert(hello.1);
     let dev = Device {
         id: link_id,
@@ -747,7 +759,7 @@ async fn handshake(
     if claims(hello, Feature::Ota) {
         if let Some(policy) = c.served.owner.firmware(&dev) {
             shared.ota.hello(crate::ota::OtaDevice {
-                key: key.clone(),
+                key,
                 link_id,
                 minor: hello.proto.1,
                 fw: hello.dev.fw.clone(),
@@ -758,7 +770,6 @@ async fn handshake(
             });
         }
     }
-    *dev_key = Some(key);
     Ok(updates)
 }
 
