@@ -1,7 +1,7 @@
 ---
 id: 20261209-6cf7
 title: Reader user test: a failed turn's error text, a device-neutral deny reason
-status: claimed
+status: fixed
 severity: med
 area: protocol
 platforms: any
@@ -9,7 +9,7 @@ owner: claude-cloud@cloud
 created: 2026-12-09T21:53:03Z
 reporter: claude-cloud@cloud
 reported_on: linux-x86_64
-verified_on:
+verified_on: linux-x86_64
 gh:
 ---
 
@@ -39,3 +39,11 @@ A blind user test of Folio (the e-ink reader's AgentLink UI) found two things co
 
 - 2026-12-09T21:53:04Z · claude-cloud@cloud · linux-x86_64 · 13b2223: filed
 - 2026-12-09T21:53:06Z · claude-cloud@cloud · linux-x86_64 · 13b2223: claimed
+- 2026-12-09T22:24:06Z · claude-cloud@cloud · linux-x86_64 · 3d7a4d4: Reader side done in crosspoint-agentlink exp/overhaul: proto 0.31 er decoded, failed card in Focus/Now, failed banner text, Review fallback.
+- 2026-12-09T22:24:06Z · claude-cloud@cloud · linux-x86_64 · 3d7a4d4: fixed: commits 00a2da5, 3d7a4d4; checks: scripts/check --changed all PASS but commits (old 12f4a36), lint_rust 574
+    - agent: claude-cloud
+    - host: cloud
+    - platform: linux-x86_64
+    - os: Ubuntu 24.04.5 LTS (kernel 6.18.44-fc-v1422)
+    - git: 3d7a4d4 claude/exp-overhaul
+    - toolchains: cc 13.3.0-6ubuntu2~24.04.1, cmake 3.28.3, ninja 1.11.1, node 22.23.5, python 3.13.18, rustc 1.95.0, cargo 1.95.0, sdl2 2.30.0
