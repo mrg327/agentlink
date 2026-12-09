@@ -60,8 +60,8 @@ impl PowerLog {
     }
 
     /// Appends the report (with the header first when the file is new or empty) unless its span is
-    /// already there, and keeps it as the device's last. A span from 0.29 with `t` 0 gets `t_est` from
-    /// its boot's spans before it.
+    /// already there, and keeps it as the device's last. A span from 0.29 sent from storage with `t` 0
+    /// gets `t_est` from its boot's spans before it; a live one (`bf` false) ends at `now_unix`.
     ///
     /// # Errors
     ///
@@ -81,11 +81,19 @@ impl PowerLog {
         );
         let mut t_est = None;
         let key = p.boot.map(|b| (src.uid.to_owned(), b));
+        let live = p.bf == Some(false);
         if let Some(k) = &key {
             if st.seen.contains(&(k.0.clone(), k.1, p.seq)) {
+                tracing::info!(
+                    "power span {}.{} from {} (bf {:?}): logged before",
+                    k.1,
+                    p.seq,
+                    src.uid,
+                    p.bf
+                );
                 return Ok(Recorded::Again);
             }
-            if p.t.unwrap_or(0) == 0 {
+            if !live && p.t.unwrap_or(0) == 0 {
                 t_est = st
                     .boots
                     .get(k)
@@ -97,10 +105,20 @@ impl PowerLog {
             &row(src, p, now_unix, &local_time(now_unix), t_est),
         )?;
         if let Some(k) = key {
+            tracing::info!(
+                "power span {}.{} from {} (bf {:?}, t {:?}, at {now_unix}): logged",
+                k.1,
+                p.seq,
+                src.uid,
+                p.bf,
+                p.t
+            );
             st.seen.insert((k.0.clone(), k.1, p.seq));
+            // the end as powerlog::Span::point_t reads the row back
+            let t = if live { now_unix } else { p.t.unwrap_or(0) };
             st.boots.entry(k).or_default().push(Point {
                 seq: p.seq,
-                t: p.t.unwrap_or(0),
+                t,
                 ms: ms(p),
             });
         }
@@ -121,7 +139,7 @@ impl PowerLog {
                     .or_default()
                     .push(Point {
                         seq: s.seq,
-                        t: s.t.unwrap_or(0),
+                        t: s.point_t(),
                         ms: s.ms(),
                     });
             }
@@ -418,7 +436,9 @@ mod tests {
         log.record(&SRC, &span(7, 2, 0), 1_000_900).unwrap(); // span 1 missing: counted as 5 min
         log.record(&SRC, &span(8, 0, 0), 1_000_901).unwrap(); // a boot with no time at all
         let spans = powerlog::parse(&std::fs::read_to_string(&path).unwrap());
-        assert_eq!(spans[1].end(), End::Estimated(1_000_600));
+        // from span 0's end: it came live, so the daemon's receive time, not its t
+        assert_eq!(spans[0].end(), End::Known(1_000_001));
+        assert_eq!(spans[1].end(), End::Estimated(1_000_601));
         assert_eq!(spans[2].end(), End::Unknown);
         let _ = std::fs::remove_dir_all(path.parent().unwrap()); // scratch
     }

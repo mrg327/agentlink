@@ -1179,6 +1179,15 @@ async fn handle(
             }
             Ok(())
         }
+        Message::Power(p) => {
+            tracing::debug!(
+                "power span {:?}.{} dropped: feature_power not claimed (minor {})",
+                p.boot,
+                p.seq,
+                c.peer_minor
+            );
+            Ok(())
+        }
         _ => Ok(()),
     }
 }

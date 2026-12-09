@@ -117,13 +117,29 @@ impl Span {
         self.chg || self.usb
     }
 
-    /// When it ended. A report from before 0.29 (no `boot`) went out live, so its receive time is its
-    /// end; a span from 0.29 on ends at its `t`, else at its estimate.
+    /// Sent as it closed: a report from before 0.29 (no `boot`), or a span with `bf` false.
+    pub fn live(&self) -> bool {
+        self.boot.is_none() || self.bf == Some(false)
+    }
+
+    /// When it ended. A live span ([`Span::live`]) ends at its receive time: the daemon's clock, which
+    /// the device's own only follows from welcome to welcome. A span sent from storage ends at its `t`,
+    /// else at its estimate.
     pub fn end(&self) -> End {
-        match (self.boot, self.t) {
-            (None, _) => End::Known(self.rx),
-            (Some(_), Some(t)) if t > 0 => End::Known(t),
+        if self.live() {
+            return End::Known(self.rx);
+        }
+        match self.t {
+            Some(t) if t > 0 => End::Known(t),
             _ => self.t_est.map_or(End::Unknown, End::Estimated),
+        }
+    }
+
+    /// The end as a [`Point`] holds it: the known end, 0 when it is not known.
+    pub fn point_t(&self) -> u64 {
+        match self.end() {
+            End::Known(t) => t,
+            _ => 0,
         }
     }
 
@@ -230,8 +246,10 @@ pub fn estimate(boot: &[Point], seq: u64) -> Option<u64> {
     })
 }
 
-/// Fills `t_est` for every span from 0.29 on whose `t` is 0, from the other spans of its device and boot
-/// in `spans` ([`estimate`]); an estimate already there is replaced only by a new one.
+/// Fills `t_est` for every span from 0.29 on whose end is not known.
+///
+/// The estimate comes from the other spans of its device and boot in `spans` ([`estimate`], anchored on
+/// [`Span::point_t`]); an estimate already there is replaced only by a new one.
 pub fn estimate_all(spans: &mut [Span]) {
     use std::collections::HashMap;
     let mut boots: HashMap<(String, u64), Vec<Point>> = HashMap::new();
@@ -239,14 +257,14 @@ pub fn estimate_all(spans: &mut [Span]) {
         if let Some(b) = s.boot {
             boots.entry((s.device.clone(), b)).or_default().push(Point {
                 seq: s.seq,
-                t: s.t.unwrap_or(0),
+                t: s.point_t(),
                 ms: s.ms(),
             });
         }
     }
     for s in spans.iter_mut() {
         let Some(b) = s.boot else { continue };
-        if s.t.is_some_and(|t| t > 0) {
+        if s.point_t() > 0 {
             continue;
         }
         if let Some(t) = boots
@@ -358,5 +376,38 @@ mod tests {
         assert_eq!(spans[0].end(), End::Estimated(1_999_700));
         assert_eq!(spans[1].end(), End::Known(2_000_000));
         assert_eq!(spans[2].end(), End::Unknown);
+    }
+
+    #[test]
+    fn a_live_span_ends_when_it_came_and_anchors_the_estimate() {
+        // run A': the reader's clock 9 min slow; the daemon's receive time is the end
+        let span = |seq, t, bf, rx| Span {
+            rx,
+            device: "aa".into(),
+            seq,
+            off: 300_000,
+            t: Some(t),
+            boot: Some(1),
+            bf: Some(bf),
+            ..Span::default()
+        };
+        let mut spans = vec![
+            span(0, 0, true, 3_000_000),
+            span(1, 1_999_460, false, 2_000_000),
+            span(2, 1_999_760, true, 3_000_000),
+        ];
+        estimate_all(&mut spans);
+        assert!(spans[1].live() && !spans[2].live());
+        assert_eq!(spans[1].end(), End::Known(2_000_000), "rx, not t");
+        assert_eq!(
+            spans[2].end(),
+            End::Known(1_999_760),
+            "a stored span keeps its t"
+        );
+        assert_eq!(
+            spans[0].end(),
+            End::Estimated(1_999_700),
+            "from the live span's rx"
+        );
     }
 }

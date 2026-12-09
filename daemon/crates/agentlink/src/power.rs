@@ -39,7 +39,7 @@ pub fn run(json: bool, window: Window, device: Option<&str>, csv: Option<PathBuf
     let Some(dev) = pick(&spans, device) else {
         anyhow::bail!("no power report from {}", device.unwrap_or("any device"));
     };
-    let spans = ordered(spans, &dev);
+    let spans = split_sleeps(ordered(spans, &dev));
     let label = format!("{} {dev}", spans.last().map_or("?", |s| s.board.as_str()));
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     let win = select(&spans, window, now);
@@ -84,6 +84,59 @@ fn ordered(spans: Vec<Span>, dev: &str) -> Vec<Span> {
         None => (0, 0, s.rx, s.seq),
     });
     v
+}
+
+/// Splits the sleep off a wake's first span where the firmware (before its sleep span) counted both
+/// in one, and the charger woke it: that span is plugged, but the sleep before it was not when the span
+/// before was not. The sleep goes in a span of its own, from the reading at sleep entry to an unknown
+/// end (the charger had lifted the reading), so the unplugged window keeps the time asleep; the awake
+/// part keeps the rest, with no start reading.
+fn split_sleeps(spans: Vec<Span>) -> Vec<Span> {
+    let mut out: Vec<Span> = Vec::with_capacity(spans.len());
+    for s in spans {
+        let awake_ms = s.on.saturating_add(s.dim).saturating_add(s.off);
+        let after_unplugged = out
+            .last()
+            .is_some_and(|p| !p.plugged() && p.boot.is_some() && p.boot < s.boot);
+        if s.boot.is_none() || s.deep == 0 || awake_ms == 0 || !s.plugged() || !after_unplugged {
+            out.push(s);
+            continue;
+        }
+        let back = awake_ms / 1000;
+        let zero = |x: Option<u64>| x.map(|_| 0);
+        let sleep = Span {
+            rx: s.rx.saturating_sub(back),
+            on: 0,
+            dim: 0,
+            off: 0,
+            lk: 0,
+            ble: 0,
+            hi: zero(s.hi),
+            pnl: zero(s.pnl),
+            lt: zero(s.lt),
+            ltp: zero(s.ltp),
+            drf: zero(s.drf),
+            tch: zero(s.tch),
+            rd: zero(s.rd),
+            ag: zero(s.ag),
+            radio: zero(s.radio),
+            chg: false,
+            usb: false,
+            mv: 0,
+            pct: 0,
+            t: s.t.map(|t| if t > 0 { t.saturating_sub(back) } else { 0 }),
+            t_est: s.t_est.map(|t| t.saturating_sub(back)),
+            ..s.clone()
+        };
+        out.push(sleep);
+        out.push(Span {
+            deep: 0,
+            mv0: Some(0),
+            pct0: None,
+            ..s
+        });
+    }
+    out
 }
 
 /// The spans in `window`, in order.
@@ -225,16 +278,18 @@ fn rows(spans: &[Span]) -> Vec<Row> {
                 });
             }
         }
+        // a reading at both ends: mv 0 is none (a wake on the charger ends unknown)
         let before = prev.filter(|_| next);
-        let dpct = s
-            .pct0
-            .or(before.map(|p| p.pct))
+        let start = match s.mv0 {
+            Some(0) => None,
+            Some(m) => Some((m, s.pct0)),
+            None => before.filter(|p| p.mv > 0).map(|p| (p.mv, Some(p.pct))),
+        }
+        .filter(|_| s.mv > 0);
+        let dpct = start
+            .and_then(|(_, p0)| p0)
             .map(|p0| p0 as f64 - s.pct as f64);
-        let dmv = s
-            .mv0
-            .or(before.map(|p| p.mv))
-            .filter(|&m| m > 0 && s.mv > 0)
-            .map(|m0| m0 as f64 - s.mv as f64);
+        let dmv = start.map(|(m0, _)| m0 as f64 - s.mv as f64);
         out.push(Row {
             span: s.clone(),
             h: s.ms() as f64 / 3_600_000.0,
@@ -283,9 +338,10 @@ enum Fit {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Summary {
-    /// Unplugged spans and the hours they cover.
+    /// Unplugged spans and the hours they cover, and of those the hours in deep sleep.
     n: usize,
     h: f64,
+    deep_h: f64,
     /// Percent and mV used over them (spans where it is known).
     pct: f64,
     mv: f64,
@@ -360,6 +416,7 @@ fn summary(rows: &[Row]) -> Summary {
     Summary {
         n: off.len(),
         h: all.h,
+        deep_h: off.iter().map(|r| r.span.deep as f64).sum::<f64>() / 3_600_000.0,
         pct: sum(|r| r.dpct),
         mv: sum(|r| r.dmv),
         pct_h: all.pct_h,
@@ -643,8 +700,9 @@ fn render(dev: &str, window: Window, rows: &[Row], sum: &Summary) -> String {
     }
     let _ = writeln!(
         o,
-        "Σ {:.1}h · {:.0}% · {:.0}mV · {}%/h · {}mV/h (n {})",
+        "Σ {:.1}h ☾{:.1}h · {:.0}% · {:.0}mV · {}%/h · {}mV/h (n {})",
         sum.h,
+        sum.deep_h,
         sum.pct,
         sum.mv,
         num(sum.pct_h, 2),
@@ -757,7 +815,7 @@ fn to_json(dev: &str, rows: &[Row], sum: &Summary) -> Value {
         "device": dev,
         "spans": spans,
         "summary": {
-            "n": sum.n, "h": sum.h, "pct": sum.pct, "mv": sum.mv, "pct_h": sum.pct_h, "mv_h": sum.mv_h,
+            "n": sum.n, "h": sum.h, "deep_h": sum.deep_h, "pct": sum.pct, "mv": sum.mv, "pct_h": sum.pct_h, "mv_h": sum.mv_h,
             "groups": sum.groups.iter().map(|g| json!({"state": g.name, "on": rate(&g.on), "off": rate(&g.off)})).collect::<Vec<_>>(),
             "fit": fit, "power_lost": sum.cuts, "missing": sum.missing,
         },
@@ -1000,5 +1058,56 @@ mod tests {
         let text = render("0a0b", Window::All, &r, &summary(&r));
         assert!(text.contains("100@40"), "{text}");
         assert!(text.contains("↻ boot 318 pwr ✂ log cut"), "{text}");
+    }
+
+    #[test]
+    fn a_charger_wake_keeps_the_sleep_and_leaves_its_end_unknown() {
+        // run A' as the old firmware logged it: boot 1 asleep 2 h unplugged, woken by the charger; boot
+        // 2's first span holds the sleep and 60 s awake on the charger
+        let a = span(1, 0, 10_000, 5, 1);
+        let mut w = span(2, 0, 10_000 + 7260, 0, 0);
+        w.rst = Some(8);
+        (w.off, w.on, w.deep) = (0, 60_000, 7_200_000);
+        (w.usb, w.chg) = (true, true);
+        (w.mv0, w.pct0, w.mv, w.pct) = (Some(3995), Some(79), 4100, 82);
+        let v = split_sleeps(vec![a, w]);
+        assert_eq!(v.len(), 3);
+        assert_eq!((v[1].deep, v[1].on, v[1].plugged()), (7_200_000, 0, false));
+        assert_eq!(v[1].end(), End::Known(10_000 + 7200));
+        assert_eq!((v[2].deep, v[2].on, v[2].plugged()), (0, 60_000, true));
+        let r = rows(&v);
+        assert_eq!(
+            (r[1].dpct, r[1].dmv),
+            (None, None),
+            "the charger lifted the end"
+        );
+        assert_eq!((r[2].dpct, r[2].dmv), (None, None), "no start reading");
+        let w = select(&v, Window::Unplugged, 0);
+        assert_eq!(w.len(), 2, "the sleep is in the unplugged stretch");
+        let r = rows(w);
+        let sum = summary(&r);
+        assert!((sum.deep_h - 2.0).abs() < 1e-9);
+        assert!((sum.h - (2.0 + 300.0 / 3600.0)).abs() < 1e-9);
+        assert!(
+            (sum.pct - 1.0).abs() < 1e-9,
+            "only the span with both readings"
+        );
+        assert!(render("x4", Window::Unplugged, &r, &sum).contains("☾2.0h"));
+    }
+
+    #[test]
+    fn a_sleep_span_from_the_new_firmware_stands_as_it_is() {
+        // the wake closes the sleep span at its first reading; on the charger that reading is 0
+        let a = span(1, 0, 10_000, 5, 1);
+        let mut z = span(2, 0, 10_000 + 7202, 0, 0);
+        (z.off, z.on, z.deep, z.mv, z.pct) = (0, 2000, 7_200_000, 0, 0);
+        let v = split_sleeps(vec![a, z.clone()]);
+        assert_eq!(v.len(), 2);
+        let r = rows(&v);
+        assert_eq!((r[1].dpct, r[1].dmv), (None, None));
+        z.mv = 3990;
+        z.pct = 78;
+        let r = rows(&[z]);
+        assert_eq!((r[0].dpct, r[0].dmv), (Some(2.0), Some(10.0)));
     }
 }

@@ -89,12 +89,17 @@ welcome. A span is the 0.19 report plus these optional keys (PROTOCOL.md §6f):
   message id): `ok` once it is in the log, new or not, `internal` when the log could not be written. The device
   marks a span sent only on `ok`, and sends it again after a refusal or silence; backfill goes oldest first, one
   span in flight. A span recovered after a crash keeps its boot and seq, so it is still kept once.
+- **Sleep.** The reader's span over a deep sleep runs from the reading at sleep entry (`mv0`) to the wake's first
+  reading, with the sleep in `deep`. When external power came with the wake, that reading is not the cell's own:
+  the end is sent unknown (`mv` 0) and the span counts for its hours only.
 - **Awake and supply.** The reader puts its awake time in `on` (`dim` and `off` are 0). `chg` is the charger's
   own charging status, `usb` power in; either marks a span plugged.
 - **Length.** `on + dim + off + deep` is still the time a span covers: the daemon uses it for the span's length
   and the rates (5 minutes when all four are 0).
-- **Time.** A span with `t` = 0 is placed from the spans of the same boot that have a `t`: the nearest one, plus
-  or minus the lengths between (a missing span counted as 5 minutes). The daemon writes its estimate (`t_est`)
+- **Time.** A span sent as it closed (`bf` 0) ends when the daemon received it: the device's clock only follows
+  the daemon's from welcome to welcome. A stored span (`bf` 1) ends at its `t`. A span with neither is placed
+  from the spans of the same boot whose end is known: the nearest one, plus or minus the lengths between (a
+  missing span counted as 5 minutes). The daemon writes its estimate (`t_est`)
   from the spans it has; `agentlink power` estimates again from the whole log and marks it `~`.
 - **Who logs.** Core logs `power` from any device that claims `feature_power` (flag 10, in `caps.feats_more`) and
   that no module has taken. A module that keeps its own log (the StopWatch's) takes the message first.
@@ -137,13 +142,16 @@ agentlink power [--device UID|BOARD] [--hours H | --all] [--csv FILE] [--json]
   every one. Spans are in (`boot`, `seq`) order; reports before 0.29 in the order they came. The device defaults to
   the one that reported last.
 - **One line per span**: its end (`~` estimated, `#boot:seq` unknown; `⚡` plugged, `↩` backfill), %/h and mV/h
-  (from `pct0` / `mv0`, else the span before in the same boot), then the share of the span in percent at the high
+  (from `pct0` / `mv0`, else the span before in the same boot; none when either end has `mv` 0), then the share of the span in percent at the high
   clock (`hi`), radio up (`rad`), linked (`lk`), panel powered (`pnl`), light on with its brightness (`lt@%`), in a
   book (`rd`), on the agent screens (`ag`) and in deep sleep (`dp`), and the refreshes (`drf`) and touches (`tch`).
   `·` is none, `-` not reported.
 - **Between the lines**: `↻ boot N rst` for a new boot, with `✂ log cut` when its reset reason is a power-on or a
   brownout (the spans not yet stored were lost); `⋯ seq a-b missing`; `⋯ 2.3h unlogged` for time no span covers.
-- **Summary** over the unplugged spans: `Σ` hours, % and mV used, %/h and mV/h. Then each state splits the spans in
+- **Sleep on the charger's wake**: a reader before its sleep span put the sleep in the wake's first span, which
+  the charger made plugged. When the span before it was unplugged, the sleep is split off into a span of its own
+  with an unknown end, so the unplugged stretch keeps the time asleep.
+- **Summary** over the unplugged spans: `Σ` hours, `☾` of them in deep sleep, % and mV used, %/h and mV/h. Then each state splits the spans in
   two (the clock, light and panel from a tenth of the span, radio up or not, the rest from half) and gives the
   time-weighted %/h, mV/h and hours on each side.
 - **Fit** (an estimate): with 12 or more spans, weighted least squares (weights: hours) of each span's mV/h against
