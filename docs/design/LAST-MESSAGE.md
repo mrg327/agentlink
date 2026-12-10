@@ -211,6 +211,12 @@ keys to `inbox.rs` instead: they build a line there, and Enter sends it. Copilot
   answer window, kept alive like a permission hold. A reply ends the hold at once, and the hook prints
   `{"decision":"block","reason": <reply>}`, so Copilot starts a new turn with the reply as its prompt. Silence
   prints nothing and the turn ends. `agentlink hooks install copilot` gives `agentStop` `timeoutSec` 330.
+- **Idle session: the app.** After its turn ends (an `agentStop` that started no new turn), the session is
+  idle and no hook will run. A line sent then, or left over at the turn's end, goes to the app with
+  `github session send <id> <line>` (the CLI in the app bundle; `AGENTLINK_COPILOT_APP_CLI` overrides it).
+  The app starts a new turn with it. If the send fails, the line returns to the inbox and waits for the
+  next hook. A session's tool and prompt hooks mark it busy. A session that started before the daemon
+  counts as idle; the app queues a send to a busy session until its turn ends.
 - **Queued text on the card.** A sent line that no hook has taken yet shows as the session's `qd`, as a
   terminal's queued message does. It clears when a hook takes it.
 - **Dismiss.** Dismissing the card (`ack`) ends a held `agentStop` with no reply, so the turn ends.

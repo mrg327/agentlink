@@ -5,7 +5,8 @@
 //! is this inbox: the keys build a line here and Enter files it. Copilot's hooks take it from there
 //! (agentlink-hook): `postToolUse` hands it to the model mid-turn as `additionalContext`, and
 //! `agentStop` starts a new turn with it as the prompt (`decision: block`). A finished turn's
-//! `agentStop` waits here for a reply while a device is linked (`hook_source`).
+//! `agentStop` waits here for a reply while a device is linked (`hook_source`). A line for a session
+//! that is idle with no hook waiting goes to the waker, which starts a new turn through the app.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -25,16 +26,23 @@ struct Mailbox {
     waiting: u32,
     /// The device let the waiting hook go (a dismissed card) without a reply.
     released: bool,
+    /// A turn is running: a hook will come by and take what is sent.
+    busy: bool,
 }
 
 /// Told the session's queued lines whenever they change (`""`: none), for the card's `qd`.
 pub type Observer = Box<dyn Fn(&str, &str) + Send + Sync>;
+
+/// Starts a new turn in an idle session with the lines sent to it (`key`, text). On failure it
+/// returns them with [`Inbox::requeue`].
+pub type Waker = Box<dyn Fn(&str, String) + Send + Sync>;
 
 #[derive(Default)]
 pub struct Inbox {
     boxes: Mutex<HashMap<String, Mailbox>>,
     filed: tokio::sync::Notify,
     observer: std::sync::OnceLock<Observer>,
+    waker: std::sync::OnceLock<Waker>,
 }
 
 static GLOBAL: LazyLock<Inbox> = LazyLock::new(Inbox::default);
@@ -55,6 +63,48 @@ impl Inbox {
         let _ = self.observer.set(f);
     }
 
+    /// Sets the waker for idle sessions (once; the running daemon).
+    pub fn wake_with(&self, f: Waker) {
+        let _ = self.waker.set(f);
+    }
+
+    /// A turn of `key` started (`true`) or ended (`false`). Lines left when it ends go to the waker.
+    pub fn turn(&self, key: &str, busy: bool) {
+        let idle_with_lines = {
+            let mut g = self.boxes();
+            let b = g.entry(key.to_owned()).or_default();
+            b.busy = busy;
+            !busy && b.waiting == 0 && !b.sent.is_empty()
+        };
+        if idle_with_lines {
+            self.wake(key);
+        }
+    }
+
+    /// Hands the sent lines of idle `key` to the waker, if there is one.
+    fn wake(&self, key: &str) -> bool {
+        let Some(f) = self.waker.get() else {
+            return false;
+        };
+        let Some(text) = self.take(key) else {
+            return false;
+        };
+        tracing::info!("inbox: {key} is idle: waking it with the sent lines");
+        f(key, text);
+        true
+    }
+
+    /// Puts back lines the waker could not deliver, ahead of anything sent since.
+    pub fn requeue(&self, key: &str, text: String) {
+        let queued = {
+            let mut g = self.boxes();
+            let b = g.entry(key.to_owned()).or_default();
+            b.sent.insert(0, text);
+            b.sent.join(" ")
+        };
+        self.changed(key, &queued);
+    }
+
     fn changed(&self, key: &str, queued: &str) {
         if let Some(f) = self.observer.get() {
             f(key, queued);
@@ -73,7 +123,7 @@ impl Inbox {
             return Err(FocusError::Unsupported);
         }
         let mut filed = false;
-        let held = {
+        let (held, busy) = {
             let mut g = self.boxes();
             let b = g.entry(key.to_owned()).or_default();
             let mut rest = keys;
@@ -100,11 +150,15 @@ impl Inbox {
                     rest = &rest[1..];
                 }
             }
-            b.waiting > 0
+            (b.waiting > 0, b.busy)
         };
         if filed {
             if held {
                 tracing::info!("inbox: line sent for {key}, a held hook takes it");
+            } else if busy {
+                tracing::info!("inbox: line sent for {key}, mid-turn: the next hook takes it");
+            } else if self.wake(key) {
+                return Ok(());
             } else {
                 tracing::info!("inbox: line sent for {key}, no hold: queued until the next hook");
             }
@@ -288,5 +342,55 @@ mod tests {
         i.send_keys("k", "one\\rtwo\\r").unwrap();
         i.take("k");
         assert_eq!(*seen.lock().unwrap(), vec!["k=one two", "k="]);
+    }
+
+    #[test]
+    fn an_idle_session_is_woken_and_a_busy_one_waits_for_its_hook() {
+        let i = Inbox::default();
+        let woke = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let w = std::sync::Arc::clone(&woke);
+        i.wake_with(Box::new(move |k, t| {
+            w.lock().unwrap().push(format!("{k}={t}"))
+        }));
+        i.send_keys("k", "first\\r").unwrap();
+        assert_eq!(
+            *woke.lock().unwrap(),
+            vec!["k=first"],
+            "idle: woken at once"
+        );
+        assert_eq!(i.take("k"), None, "and not left for a hook");
+        i.turn("k", true);
+        i.send_keys("k", "mid turn\\r").unwrap();
+        assert_eq!(
+            woke.lock().unwrap().len(),
+            1,
+            "busy: the next hook takes it"
+        );
+        i.turn("k", false);
+        assert_eq!(
+            *woke.lock().unwrap(),
+            vec!["k=first", "k=mid turn"],
+            "left over when the turn ends: woken"
+        );
+        i.requeue("k", "back".into());
+        assert_eq!(
+            i.take("k").as_deref(),
+            Some("back"),
+            "a failed wake leaves it queued"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_held_hook_takes_the_line_instead_of_the_waker() {
+        let i = std::sync::Arc::new(Inbox::default());
+        let woke = std::sync::Arc::new(Mutex::new(0));
+        let w = std::sync::Arc::clone(&woke);
+        i.wake_with(Box::new(move |_, _| *w.lock().unwrap() += 1));
+        let j = std::sync::Arc::clone(&i);
+        let hold = tokio::spawn(async move { j.wait("k", Duration::from_secs(5)).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        i.send_keys("k", "reply\\r").unwrap();
+        assert_eq!(hold.await.unwrap().as_deref(), Some("reply"));
+        assert_eq!(*woke.lock().unwrap(), 0);
     }
 }

@@ -258,6 +258,38 @@ fn copilot_app_link(key: &str, os: &str) -> Option<String> {
     (os == "macos").then(|| format!("ghapp://sessions/{id}"))
 }
 
+/// The GitHub Copilot app's command line (`github session send`). `AGENTLINK_COPILOT_APP_CLI`
+/// overrides the app bundle's; `None` when there is none (not macOS, app not installed).
+pub fn copilot_app_cli() -> Option<std::path::PathBuf> {
+    if let Some(p) = std::env::var_os("AGENTLINK_COPILOT_APP_CLI") {
+        return Some(p.into()).filter(|p: &std::path::PathBuf| p.is_file());
+    }
+    let p = std::path::PathBuf::from("/Applications/GitHub Copilot.app/Contents/MacOS/github");
+    (std::env::consts::OS == "macos" && p.is_file()).then_some(p)
+}
+
+/// Sends `text` to the desktop session of inbox `key` through the app, which runs it as a new
+/// turn. Blocking.
+pub fn send_to_copilot_app(cli: &std::path::Path, key: &str, text: &str) -> Result<(), String> {
+    let id = key
+        .strip_prefix("copilot:")
+        .filter(|id| valid_copilot_session(id))
+        .ok_or_else(|| format!("not a Copilot session: {key}"))?;
+    let out = Command::new(cli)
+        .args(["session", "send", id, text])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{}: {e}", cli.display()))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
+}
+
 /// The hook inbox of a session with no terminal at all.
 fn inbox_of(ctx: &HostCtx) -> Option<&str> {
     ctx.inbox.as_deref().filter(|_| ctx.tty.is_none())
@@ -303,6 +335,31 @@ pub use scroll::{default_driver as default_scroll_driver, ScrollDriver};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desktop_reply_goes_to_the_app_as_session_send() {
+        let dir = std::env::temp_dir().join(format!("agentlink-appcli-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = dir.join("args");
+        let cli = dir.join("github");
+        std::fs::write(
+            &cli,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n[ \"$4\" != fail ] || {{ echo nope >&2; exit 3; }}\n", args.display()),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        send_to_copilot_app(&cli, "copilot:ab-12", "keep going; it's fine").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&args).unwrap(),
+            "session\nsend\nab-12\nkeep going; it's fine\n"
+        );
+        let err = send_to_copilot_app(&cli, "copilot:ab-12", "fail").unwrap_err();
+        assert!(err.contains("nope"), "{err}");
+        assert!(send_to_copilot_app(&cli, "claude:x", "hi").is_err());
+        assert!(send_to_copilot_app(&cli, "copilot:a b", "hi").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     pub(super) fn ctx(env: &[(&str, &str)]) -> HostCtx {
         HostCtx {

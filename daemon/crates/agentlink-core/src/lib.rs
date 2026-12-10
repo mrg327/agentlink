@@ -282,6 +282,27 @@ impl Core {
             stt.warm();
         }
         ctx.jobs.spawn_ticker();
+        if let Some(cli) = focus::copilot_app_cli() {
+            // a reply for an idle Copilot desktop session starts its next turn through the app
+            tracing::info!(
+                "inbox: idle desktop sessions are woken via {}",
+                cli.display()
+            );
+            inbox::global().wake_with(Box::new(move |key, text| {
+                let (cli, key) = (cli.clone(), key.to_owned());
+                std::thread::spawn(
+                    move || match focus::send_to_copilot_app(&cli, &key, &text) {
+                        Ok(()) => tracing::info!("inbox: woke {key} through the Copilot app"),
+                        Err(e) => {
+                            tracing::warn!(
+                                "inbox: could not wake {key} through the Copilot app: {e}"
+                            );
+                            inbox::global().requeue(&key, text);
+                        }
+                    },
+                );
+            }));
+        }
         queue::spawn_delivery(Arc::clone(&ctx), queue::SETTLE);
         let awake = keepawake::spawn(
             Arc::clone(&ctx.registry),

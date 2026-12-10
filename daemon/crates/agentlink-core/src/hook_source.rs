@@ -362,9 +362,20 @@ where
                     // a new turn: a Stop for the last one is spent
                     crate::inbox::global().clear_stop(key);
                 }
+                let desktop = copilot && v["tty"].is_null() && via == Via::Local;
+                if desktop
+                    && ["userpromptsubmitted", "pretooluse", "posttooluse"]
+                        .contains(&lower.as_str())
+                {
+                    crate::inbox::global().turn(key, true);
+                }
                 if copilot && v["inbox"] == true && via == Via::Local {
                     let reply = inbox_reply(&env, &v, key, &lower, &mut w).await;
                     let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
+                    if desktop && lower == "agentstop" {
+                        // a reply starts the next turn; without one the session is idle
+                        crate::inbox::global().turn(key, reply.get("reply").is_some());
+                    }
                 }
             }
             continue;
