@@ -163,6 +163,42 @@ impl Words {
         Some((edit, Some(short)))
     }
 
+    /// Word `i` becomes `new` (`None`: it goes, with its space): erase from word `i` to the end and
+    /// type the words from there again. Returns the edit and the words after it.
+    fn rewrite(&self, i: usize, new: Option<&str>) -> (Edit, Vec<String>) {
+        let erase = (i..self.0.len())
+            .map(|j| self.typed(j).chars().count())
+            .sum();
+        let mut words = self.0.clone();
+        match new {
+            Some(w) => w.clone_into(&mut words[i]),
+            None => {
+                words.remove(i);
+            }
+        }
+        let after = Words(words, self.1);
+        let text = (i..after.0.len()).map(|j| after.typed(j)).collect();
+        (Edit { erase, text }, after.0)
+    }
+
+    /// The composed text as `line` shows it, from byte `off` for at most `max` bytes, both moved
+    /// onto character boundaries; and the text's whole length in bytes.
+    fn page(&self, space: bool, off: usize, max: usize) -> (String, usize) {
+        let mut s = self.0.join(" ");
+        if space && !s.is_empty() {
+            s.push(' ');
+        }
+        let mut a = off.min(s.len());
+        while !s.is_char_boundary(a) {
+            a += 1;
+        }
+        let mut b = a.saturating_add(max).min(s.len());
+        while !s.is_char_boundary(b) {
+            b -= 1;
+        }
+        (s[a..b].to_owned(), s.len())
+    }
+
     /// The composed text's last [`MAX_LINE_BYTES`] bytes, cut on a character boundary; with
     /// `space`, it ends in the space tapped after the last word (not typed yet).
     fn line(&self, space: bool) -> String {
@@ -176,6 +212,16 @@ impl Words {
         }
         s[i..].to_owned()
     }
+}
+
+/// The candidates a word was typed from: an earlier word can be changed to another one
+/// (`kb_sel`, proto 0.32). Kept only while the word is `word`.
+#[derive(Clone, Default, Debug, PartialEq)]
+struct Choice {
+    word: String,
+    /// The glued text before the decoded part; a candidate replaces only what follows it.
+    prefix: String,
+    cands: Vec<String>,
 }
 
 /// The decoder and what it was told about the conversation.
@@ -199,6 +245,8 @@ struct Comp {
     build: Build,
     words: Words,
     last_cands: Vec<String>,
+    /// One per word of `words`: what each could be instead.
+    choices: Vec<Choice>,
     taps: Vec<Point>,
     /// The last word typed came from `taps` and the next tap extends it.
     tap_open: bool,
@@ -244,6 +292,58 @@ impl Comp {
             Build::Ready(e) => Some(e.clone()),
             Build::Pending(_) => None,
         }
+    }
+
+    /// Brings `choices` in line with `words` after an edit: a word that changed forgets its
+    /// candidates, and the last word takes the ones it was just typed or reopened with.
+    fn settle(&mut self) {
+        self.choices
+            .resize_with(self.words.0.len(), Choice::default);
+        for (c, w) in self.choices.iter_mut().zip(&self.words.0) {
+            if c.word != *w {
+                *c = Choice {
+                    word: w.clone(),
+                    ..Choice::default()
+                };
+            }
+        }
+        if let (Some(c), false) = (self.choices.last_mut(), self.last_cands.is_empty()) {
+            c.prefix.clone_from(&self.prefix);
+            c.cands.clone_from(&self.last_cands);
+        }
+    }
+
+    /// Word `i` becomes `new` (`None`: it goes): erased from there to the end and typed again
+    /// (proto 0.32). When the last word changes, its candidates and prefix come back from its
+    /// choice, so a pick still replaces it.
+    async fn change(
+        &mut self,
+        term: &Arc<dyn Terminal>,
+        t: &Target,
+        i: usize,
+        new: Option<String>,
+    ) -> Result<(), (ResultErr, String)> {
+        let last = self.words.0.len().checked_sub(1);
+        if last.is_none_or(|l| i > l) {
+            return Err((ResultErr::Stale, "no such word".to_owned()));
+        }
+        let (edit, after) = self.words.rewrite(i, new.as_deref());
+        self.apply(term, t, &edit).await?;
+        self.words.0 = after;
+        match new {
+            Some(w) => self.choices[i].word = w,
+            None => {
+                self.choices.remove(i);
+            }
+        }
+        if Some(i) == last {
+            self.end_tap_run();
+            self.glue = false;
+            let c = self.choices.last().cloned().unwrap_or_default();
+            self.prefix = c.prefix;
+            self.last_cands = c.cands;
+        }
+        Ok(())
     }
 
     fn end_tap_run(&mut self) {
@@ -596,6 +696,7 @@ impl KeysLink {
             build,
             words: Words(Vec::new(), after_kept),
             last_cands: Vec::new(),
+            choices: Vec::new(),
             taps: Vec::new(),
             tap_open: false,
             prefix: String::new(),
@@ -664,6 +765,7 @@ impl KeysLink {
         }
         if let Some(c) = self.comp.as_mut().filter(|c| c.kid == kid) {
             c.last_seq = seq;
+            c.settle();
         }
         reply.unwrap_or_else(|| bare_reply(kid, seq, ResultErr::Stale))
     }
@@ -820,6 +922,21 @@ impl KeysLink {
     /// `kb_pick`, `kb_del`, `kb_send`, `kb_end`. With the result comes the `kb_cands` that shows the
     /// composition after a pick, a delete or a send (sent only to a device with proto >= 0.27).
     pub async fn cmd(
+        &mut self,
+        term: &Arc<dyn Terminal>,
+        t: &Target,
+        op: CmdOp,
+        arg: Option<Arg>,
+        hold_ms: Option<u64>,
+    ) -> (CmdResult, Option<KbCands>) {
+        let out = self.cmd_op(term, t, op, arg, hold_ms).await;
+        if let Some(c) = self.comp.as_mut() {
+            c.settle();
+        }
+        out
+    }
+
+    async fn cmd_op(
         &mut self,
         term: &Arc<dyn Terminal>,
         t: &Target,
@@ -1261,6 +1378,40 @@ mod tests {
     }
 
     #[test]
+    fn a_rewrite_retypes_from_the_word_it_changes() {
+        let w = Words(vec!["go".into(), "on".into(), "now".into()], false);
+        let (e, after) = w.rewrite(1, Some("in"));
+        assert_eq!((e.erase, e.text.as_str()), (7, " in now"));
+        assert_eq!(after, ["go", "in", "now"]);
+        let (e, after) = w.rewrite(0, None);
+        assert_eq!(
+            (e.erase, e.text.as_str()),
+            (9, "on now"),
+            "the new first word has no space"
+        );
+        assert_eq!(after, ["on", "now"]);
+        let (e, after) = w.rewrite(2, None);
+        assert_eq!((e.erase, e.text.as_str(), after.len()), (4, "", 2));
+        let kept = Words(vec!["go".into()], true);
+        assert_eq!(
+            kept.rewrite(0, None).0,
+            Edit {
+                erase: 3,
+                text: String::new()
+            }
+        );
+    }
+
+    #[test]
+    fn a_page_is_cut_on_character_boundaries() {
+        let w = Words(vec!["héllo".into(), "world".into()], false);
+        assert_eq!(w.page(true, 0, 400), ("héllo world ".into(), 13));
+        assert_eq!(w.page(false, 0, 2).0, "h", "é is not split");
+        assert_eq!(w.page(false, 2, 3).0, "llo", "starts after é");
+        assert_eq!(w.page(false, 99, 3), (String::new(), 12));
+    }
+
+    #[test]
     fn a_trim_takes_one_character_and_an_empty_word_with_its_space() {
         let mut w = Words(vec!["go".into(), "on".into()], false);
         let (e, short) = w.trim().unwrap();
@@ -1280,6 +1431,40 @@ mod tests {
         // a 2-byte character straddles the cut: it is left out, not split
         let w = Words(vec![format!("é{}", "y".repeat(MAX_LINE_BYTES - 1))], false);
         assert_eq!(w.line(false), "y".repeat(MAX_LINE_BYTES - 1));
+    }
+
+    #[tokio::test]
+    async fn an_earlier_word_keeps_its_candidates_and_changes_by_retyping() {
+        let (mut k, fake, term, layout) = open().await;
+        let t = target(None);
+        for (i, w) in ["hello", "there", "world"].iter().enumerate() {
+            let r = k.stroke(&term, &t, &swipe(&layout, w, i as u64 + 1)).await;
+            assert_eq!(r.err, None);
+        }
+        sent(&fake);
+        let c = k.comp.as_mut().unwrap();
+        assert_eq!(c.choices.len(), 3);
+        assert!(c.choices.iter().all(|ch| !ch.cands.is_empty()));
+        let first = c.words.0[0].clone();
+        let other = c.choices[0]
+            .cands
+            .iter()
+            .find(|w| **w != first)
+            .cloned()
+            .unwrap();
+        let (third, cands) = (c.words.0[2].clone(), c.last_cands.clone());
+        c.change(&term, &t, 0, Some(other.clone())).await.unwrap();
+        let line = format!("{} {} {third}", c.words.0[0], c.words.0[1]);
+        assert_eq!(c.words.0[0], other);
+        assert_eq!(c.choices[0].word, other, "it can be changed again");
+        assert_eq!(c.last_cands, cands, "the last word is untouched");
+        let typed = sent(&fake).concat();
+        assert!(typed.ends_with(&line), "{typed}");
+        // deleting the last word brings back the one before it with its candidates
+        c.change(&term, &t, 2, None).await.unwrap();
+        assert_eq!(c.words.0.len(), 2);
+        assert_eq!(c.last_cands, c.choices[1].cands);
+        assert!(c.change(&term, &t, 2, None).await.is_err());
     }
 
     #[tokio::test]
