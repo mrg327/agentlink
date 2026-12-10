@@ -1,0 +1,23 @@
+{
+  "desc": "Proto 0.32: the user tapped the earlier word \"there\": its own candidates, the whole length and the selection",
+  "symbolic": {
+    "t": "kb_cands",
+    "id": 35,
+    "b": {
+      "kid": 5,
+      "seq": 3,
+      "cands": [
+        "there",
+        "three",
+        "their"
+      ],
+      "line": "hello there world",
+      "tl": 17,
+      "sel": [
+        6,
+        5
+      ]
+    }
+  },
+  "cbor_hex": "a3001601182303a6000501030283657468657265657468726565657468656972057168656c6c6f20746865726520776f726c64061107820605"
+}

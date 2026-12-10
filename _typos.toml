@@ -38,6 +38,8 @@ teh = "teh"
 thw = "thw"
 # Accepted spelling; the UI palette's accent colour is named "vermillion" in code and docs
 vermillion = "vermillion"
+# ask_q field: the Other option label key (proto 0.32, protocol/agentlink.cddl)
+ot = "ot"
 # Power report field: number of deep sleeps that ended (protocol/agentlink.cddl)
 nd = "nd"
 # Prefix of the "home" sound cues in sound_bank.c (hom_poke_lead, ...)

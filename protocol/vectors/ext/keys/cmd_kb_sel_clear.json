@@ -1,0 +1,12 @@
+{
+  "desc": "Proto 0.32: device clears the selection (no arg)",
+  "symbolic": {
+    "t": "cmd",
+    "id": 23,
+    "b": {
+      "op": "kb_sel",
+      "sid": 3
+    }
+  },
+  "cbor_hex": "a30008011703a20018210103"
+}

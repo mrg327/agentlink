@@ -32,6 +32,7 @@ messages! {
     27 Power(Power),
     28 Graph(Graph),
     32 KbReplies(KbReplies),
+    33 KbText(KbText),
     64 DbgUiStateReq(Empty),
     65 DbgUiState(DbgUiState),
     66 DbgScreenshotReq(Empty),

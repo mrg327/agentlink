@@ -1,21 +1,24 @@
 ; agentlink extension `keys`. KEYS swipe keyboard (PROTOCOL.md §6a): key geometry and finger paths in, candidates out.
 ; Claimed by feature_keys; the daemon offers it with welcome.keys. Hooks in the base: welcome key 6,
 ; cmd_op_kb_pick / kb_del / kb_send / kb_end (13-16), kb_reply (32). kb_cands.line and kb_del `arg` 1:
-; proto 0.27. kb_replies and cmd_op_kb_reply: proto 0.28.
+; proto 0.27. kb_replies and cmd_op_kb_reply: proto 0.28. kb_cands tl / sel, kb_start rid / qi,
+; cmd_op_kb_sel / kb_text (33, 34) and kb_text: proto 0.32.
 ; A codec for a device that claims it is generated from agentlink.cddl plus this file
 ; (protocol/README.md); the vectors are in vectors/ext/keys/.
 
-envelope /= msg_kb_start / msg_kb_stroke / msg_kb_cands / msg_kb_replies
+envelope /= msg_kb_start / msg_kb_stroke / msg_kb_cands / msg_kb_replies / msg_kb_text
 
 msg_kb_start             = { 0 => mt_kb_start, hdr, 3 => kb_start }
 msg_kb_stroke            = { 0 => mt_kb_stroke, hdr, 3 => kb_stroke }
 msg_kb_cands             = { 0 => mt_kb_cands, hdr, 3 => kb_cands }
 msg_kb_replies           = { 0 => mt_kb_replies, hdr, 3 => kb_replies }
+msg_kb_text              = { 0 => mt_kb_text, hdr, 3 => kb_text }
 
 mt_kb_start = 20
 mt_kb_stroke = 21
 mt_kb_cands = 22
 mt_kb_replies = 32  ; proto 0.28
+mt_kb_text = 33     ; proto 0.32, daemon -> device
 
 ; ───────────────────────── keyboard (proto 0.7) ─────────────────────────
 ; KEYS (PROTOCOL.md §7): the watch sends key geometry and finger paths, never text; the daemon decodes
@@ -23,7 +26,10 @@ mt_kb_replies = 32  ; proto 0.28
 kb_start = {
   0 => uint,                    ; kid    one per opening of the keyboard; a repeat with the same kid swaps the layer
   1 => uint,                    ; sid
-  2 => bstr .size (0..640)      ; keys   per key 10 B LE: u16 cp, i16 x, i16 y, u16 w, u16 h (top-left, px)
+  2 => bstr .size (0..640),     ; keys   per key 10 B LE: u16 cp, i16 x, i16 y, u16 w, u16 h (top-left, px)
+  ? 3 => uint,                  ; rid    (proto 0.32) compose a typed answer for pending request `rid`, not text
+                                ;        for the terminal; kb_send is Done (PROTOCOL.md §6a)
+  ? 4 => uint                   ; qi     (proto 0.32) the question of `rid` it answers; absent = 0
 }
 kb_stroke = {
   0 => uint,                    ; kid
@@ -39,8 +45,21 @@ kb_cands = {
   2 => [0*4 tstr],              ; cands  best first, each <= 24 chars
   ? 3 => uint,                  ; typed  index of the candidate now in the terminal (absent: none typed)
   ? 4 => result_err,            ; err    why nothing was typed
-  ? 5 => tstr                   ; line   the composed text, its last <= 120 bytes cut on a character boundary
+  ? 5 => tstr,                  ; line   the composed text, its last <= 120 bytes cut on a character boundary
                                 ;        ("" = empty); only to a device with proto >= 0.27 (PROTOCOL.md §6a)
+  ? 6 => uint,                  ; tl     the whole composition's length in bytes (proto 0.32)
+  ? 7 => byte_span              ; sel    the selected word: byte offset and length in the composition, without
+                                ;        the space before it (proto 0.32); absent = none selected
+}
+byte_span = [off: uint, len: uint]
+
+; The composition in pages (proto 0.32, PROTOCOL.md §6a): the answer to cmd_op_kb_text {sid, arg: off}.
+kb_text = {
+  0 => uint,                    ; kid
+  1 => uint,                    ; off    byte offset of `text` in the composition
+  2 => tstr .size (0..1024),    ; text   from `off`, at most 1024 bytes, cut on a character boundary
+  3 => uint,                    ; tl     the whole composition's length in bytes
+  ? 4 => byte_span              ; sel    as kb_cands.sel
 }
 
 ; Quick replies (proto 0.28, PROTOCOL.md §6a): the daemon's stock phrases for the open keyboard, sent

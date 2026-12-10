@@ -95,7 +95,7 @@ device                                 daemon
 
 ```cddl
 hello = {
-  proto: [uint, uint],             ; [major, minor] = [0, 29]
+  proto: [uint, uint],             ; [major, minor] = [0, 32]
   dev: { class: tstr,              ; "watch" | "desk" | "pad" | "sim" | ...
          board: tstr,              ; "m5stopwatch"
          fw: tstr,                 ; semver
@@ -108,7 +108,9 @@ hello = {
     max_msg: uint,
     feats: [* 0..8],               ; feature flags 0-8 only: a daemon before 0.25 reads them as a closed enum
     ? ext: { * tstr => uint },     ; key 9: an extension's own minor, by namespace
-    ? feats_more: [* uint]         ; key 10: flags 9 and up (open list); a receiver unions it with feats
+    ? feats_more: [* uint],        ; key 10: flags 9 and up (open list); a receiver unions it with feats
+    ? ql: [qn: 1..8, qo: 1..8]     ; key 11 (proto 0.32): the most questions per request and options per
+                                   ; question the device shows; absent = [4, 4] (§6e)
   },
   ? batt: uint                     ; percent
 }
@@ -363,13 +365,17 @@ cmd { op: "dictate", sid, rid?, arg: aid, hold_ms }  device → daemon
 ```text
 kb_start  { kid, sid, keys: bstr }                    device → daemon (≤ 64 keys × 10 B)
 kb_stroke { kid, seq, pts: bstr }                     device → daemon (≤ 200 points × 6 B)
-kb_cands  { kid, seq, cands: [≤ 4 tstr], typed?, err?, line? } daemon → device
+kb_start  { kid, sid, keys, rid?, qi? }               device → daemon (rid / qi: proto 0.32, §6e)
+kb_cands  { kid, seq, cands: [≤ 4 tstr], typed?, err?, line?, tl?, sel? } daemon → device
 cmd { op: "kb_pick", sid, arg: index }                device → daemon
 cmd { op: "kb_del",  sid, arg?: 1 one char / 0 word }  device → daemon
 cmd { op: "kb_send", sid, hold_ms }                   device → daemon
 cmd { op: "kb_end",  sid, arg: 1 erase / 0 keep }     device → daemon
 kb_replies { kid, tiles: [≤ 8 { g, text }] }          daemon → device (proto 0.28)
 cmd { op: "kb_reply", sid, arg: tile index }          device → daemon (proto 0.28)
+cmd { op: "kb_sel",  sid, arg?: byte offset }         device → daemon (proto 0.32)
+cmd { op: "kb_text", sid, arg: byte offset }          device → daemon (proto 0.32)
+kb_text { kid, off, text: ≤ 1024 B, tl, sel? }        daemon → device (proto 0.32)
 ```
 
 - The daemon offers KEYS with `welcome.keys: true` only to devices that advertise `feature_keys` with proto ≥ 0.7. The device draws the keyboard and owns its geometry; the daemon owns the lexicon and the decoder. The device still never sends text: only key rectangles, touch points and candidate indices.
@@ -386,7 +392,12 @@ cmd { op: "kb_reply", sid, arg: tile index }          device → daemon (proto 0
 - **Quick replies (proto 0.28, issue 20261207-82c5).** Most replies to an agent are a few stock phrases, so the daemon offers them as tiles on the keyboard:
   - *The list.* After a `kb_start` that opens a keyboard (a new `kid`; not a layer swap), the daemon sends `kb_replies { kid, tiles }`: at most 8 tiles, each a glyph id `g` (1-12 bytes of `[a-z0-9_-]`, also the word drawn under the glyph) and the `text` it puts into the line (1-64 bytes). A device draws the glyph it has for `g` with the word under it, or the word alone. No message when the list is empty, and none to a device below 0.28. The list is the daemon's: `~/.agentlink/tiles.txt` for the session's agent, read each time a keyboard opens, else eight built-in tiles (yes, no, continue, stop, run the tests, commit, explain, undo that); see the daemon's README.
   - *A tap.* `cmd kb_reply { sid, arg: i }` puts tile `i`'s text into the line: alone when the line is empty, otherwise after a space, as one word (a word delete takes it back whole). It is typed into the terminal like a word, with the same refusals, and answered like `kb_pick`: a `kb_cands` with the new `line` (no candidates), then the `result`; `denied` for an index the latest `kb_replies` did not have. Nothing is sent to the agent: `kb_send`'s hold does that, as for typed words. The device still never sends text. A device sends `kb_reply` only to a daemon that sent it a `kb_replies` (an older one does not know the op).
-- Strokes, candidates and typed words never reach the audit log; the trace replaces `keys`, `pts`, `cands` and `line` with `<private>`. The daemon logs only word counts.
+- **Selecting and reviewing (proto 0.32).** Between a daemon and a device that both speak 0.32 with KEYS:
+  - *`tl` and `sel`.* Every `kb_cands` also carries `tl`, the whole composition's length in bytes (a pending space included), and `sel` when a word is selected: `[off, len]` of that word in the composition, without the space before it.
+  - *Select.* `cmd kb_sel { sid, arg: off }` selects the word at byte `off` (on a space, the word after it); no `arg`, or an `off` past the end, clears the selection. The daemon answers with a `kb_cands` (the selected word's own candidates from when it was typed, `sel` set, no `typed`), then `result ok`; `stale` with no keyboard open for `sid`. Nothing is typed. While a word is selected, `kb_pick i` replaces it with its candidate `i` and `kb_del` deletes it with the space before it; both erase from that word to the end of the line and type the rest again (one `send-text`), and the selection is kept after a pick and cleared after a delete. Letter taps or a swipe respell the selected word the same way (taps since the selection form its new spelling); backspace deletes it; a space tap only clears the selection; a symbol, `kb_reply` or `kb_send` clears it and acts at the end as before.
+  - *Review.* `cmd kb_text { sid, arg: off }` answers with one `kb_text { kid, off, text, tl, sel? }`: the composition from byte `off`, at most 1024 bytes cut on a character boundary, then `result ok`. An `off` past `tl` gets an empty page at the end and `stale`. A device pages forward with `off + len(text)` until it reaches `tl`.
+  - A device below 0.32, or one without KEYS, gets `unsupported` for `kb_sel` and `kb_text`, and its `kb_cands` never carries `tl` or `sel`.
+- Strokes, candidates and typed words never reach the audit log; the trace replaces `keys`, `pts`, `cands`, `line` and `kb_text.text` with `<private>`. The daemon logs only word counts.
 
 ## 6b. Usage (proto 0.10, [GAUGES.md](GAUGES.md))
 
@@ -487,6 +498,29 @@ Until 2026-11-13 the daemon also held it through `start`/`work` until the turn e
   `answers` (`{question: label}`, several labels joined with `", "`, or the transcript). `PreToolUse` no longer
   holds a question. A device below 0.18 gets no `qs`: one single-choice question keeps `opts` (`reply`, or
   `dictate` with the `rid`), anything else is Open on PC only.
+- **Question kinds and typed answers (proto 0.32).** Copilot's `ask_user` form maps to `qs`, one question per
+  field (at most 8), headed by the field's title (else its key): `enum` / `oneOf` / `anyOf` strings are choices
+  (`oneOf` / `anyOf` labels: `title`, else `const`), `boolean` is `qk: bool` (options Yes, No), an `array` of such
+  items is a multi-select (`minItems` default 1, `maxItems` default the option count), a plain `string` is
+  `qk: text` and `number` / `integer` is `qk: number`. A field's `default` becomes `df` (choices, matched by value
+  or label) or `dt` (text and number, ≤ 48 bytes). Choices also allow a typed "Other" (`ot`). A form with any
+  other field type, more than 8 options on a question, or two fields with one question text, is left to the app.
+  - *Typed drafts.* `kb_start { kid, sid, keys, rid, qi }` opens an answer keyboard for question `qi` of request
+    `rid`, starting from the question's draft, else `dt`, else empty. It types nothing into the terminal.
+    `kb_send` is Done (no hold): the text becomes the draft and the keyboard closes; `kb_end` keeps the draft
+    too, except with `arg` 1 (the earlier draft is left as it was). A `kb_start` for a request that is not open,
+    or that belongs to another session, gets a `kb_cands` with `err: stale`; one for a question with no typed
+    answer (a choice without `ot`, a bool, a bad `qi`) gets `err: denied`.
+  - *Answering.* `cmd answer` gains `tx`: bit `i` means question `i` is answered by its draft. Per question
+    exactly one of a pick, an `aid` or a `tx` bit; text and number questions take only `tx`. A number draft must
+    be a JSON number (an integer for `integer`). The hold is required as before. A refusal names the question it
+    failed on in `result.qi` (key 4). Answers go back typed: bool as `true` / `false`, a multi-select as a JSON
+    array of labels, a number as a number, a typed "Other" as its text.
+  - *Limits.* A device that speaks 0.32 says in `caps.ql` how many questions and options it shows (default
+    [4, 4]). The daemon holds a form only if some linked device can show it, and sends each device only the forms
+    it can show; a device below 0.32 never gets `qk`, `df`, `dt` or `ot`, so it gets only forms of choices (a lone
+    dictated text field still reaches it as a plain card). Below 0.32, `tx` is not read and `result.qi` is not
+    sent. Drafts are agent answers: their text never reaches the trace or the audit log.
 
 ## 6f. Power report (proto 0.19, spans 0.29, [POWER.md](POWER.md))
 

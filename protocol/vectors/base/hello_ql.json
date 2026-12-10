@@ -1,0 +1,49 @@
+{
+  "desc": "Proto 0.32: a reader that shows up to 6 questions of 6 options each (caps.ql)",
+  "symbolic": {
+    "t": "hello",
+    "id": 1,
+    "b": {
+      "proto": [
+        0,
+        32
+      ],
+      "dev": {
+        "class": "sim",
+        "board": "sim",
+        "fw": "0.1.0",
+        "uid": "0102030405060708"
+      },
+      "caps": {
+        "disp": {
+          "shape": "rect",
+          "w": 480,
+          "h": 800,
+          "color": false
+        },
+        "input": [
+          "touch",
+          "btn"
+        ],
+        "nbtn": 2,
+        "haptic": false,
+        "spk": false,
+        "mic": false,
+        "batt": true,
+        "max_msg": 4096,
+        "feats": [
+          "focus",
+          "ack",
+          "approve",
+          "reply",
+          "keys"
+        ],
+        "ql": [
+          6,
+          6
+        ]
+      }
+    }
+  },
+  "cbor_hex": "a30001010103a3008200182001a40003016373696d0265302e312e300348010203040506070802aa00a40001011901e00219032003f401820001020203f404f405f406f507191000088500010203080b820606"
+}

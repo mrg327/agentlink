@@ -533,7 +533,9 @@ async fn await_decision<W: AsyncWrite + Unpin>(
         here,
     });
     let window = if talks { window } else { window.min(hook_wait) };
-    let Some(req) = request_of(sid, key, agent, event, &v["payload"], window) else {
+    // a form no linked device can show (proto 0.32 limits) is left to the agent
+    let req = request_of(sid, key, agent, event, &v["payload"], window).filter(|r| broker.shows(r));
+    let Some(req) = req else {
         trace.record(
             "hook",
             Dir::Internal,
@@ -1680,7 +1682,7 @@ mod tests {
             loop {
                 if let Some(a) = broker.pending().pop() {
                     return broker
-                        .answer_questions(a.rid, &[2], &[None])
+                        .answer_questions(a.rid, &[2], &[None], 0)
                         .map(|o| o.decision);
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;

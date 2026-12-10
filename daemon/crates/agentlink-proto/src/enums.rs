@@ -55,6 +55,8 @@ uint_enum!(Agent { Copilot = 0, Claude = 1, Cloud = 2, Shell = 3, Pi = 4, Other 
 uint_enum!(SessState { Start = 0, Work = 1, Input = 2, Error = 3, Done = 4, Idle = 5, Ended = 6 });
 // CDDL `input_sub`.
 uint_enum!(InputSub { Approval = 0, Question = 1 });
+// CDDL `q_kind`.
+uint_enum!(QKind { Choice = 0, Bool = 1, Text = 2, Number = 3 });
 // CDDL `review_kind`.
 uint_enum!(ReviewKind { Diff = 1, Plan = 2 });
 // CDDL `rule_scope`.
@@ -68,7 +70,7 @@ uint_enum!(CmdOp {
     Focus = 0, Ack = 1, Snooze = 2, Approve = 3, Deny = 4, Reply = 5, Cancel = 6, Detail = 7,
     NotifyDone = 8, Quiet = 9, Scroll = 10, Type = 11, Dictate = 12, KbPick = 13, KbDel = 14,
     KbSend = 15, KbEnd = 16, Rerun = 17, Unqueue = 18, Answer = 19, Pointer = 20, Graph = 21,
-    Review = 22, KbReply = 32,
+    Review = 22, KbReply = 32, KbSel = 33, KbText = 34,
 });
 // CDDL `scroll_unit`.
 uint_enum!(ScrollUnit { Lines = 0, Pages = 1, ToEnd = 2 });

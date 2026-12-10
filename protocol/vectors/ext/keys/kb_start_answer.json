@@ -1,0 +1,15 @@
+{
+  "desc": "Proto 0.32: keyboard 6 composes the typed answer to question 2 of request 23 (no keys reach the terminal; kb_send is Done)",
+  "symbolic": {
+    "t": "kb_start",
+    "id": 17,
+    "b": {
+      "kid": 6,
+      "sid": 3,
+      "keys": "71002100a6002800300077004900a60028003000200099003601a0003000",
+      "rid": 23,
+      "qi": 2
+    }
+  },
+  "cbor_hex": "a30014011103a50006010302581e71002100a6002800300077004900a60028003000200099003601a000300003170402"
+}

@@ -58,6 +58,7 @@ pub fn redact_keys(kind: &str, msg: &mut Value) -> bool {
         "kb_start" => &["keys"],
         "kb_stroke" => &["pts"],
         "kb_cands" => &["cands", "line"],
+        "kb_text" => &["text"],
         _ => return false,
     };
     let mut hit = false;

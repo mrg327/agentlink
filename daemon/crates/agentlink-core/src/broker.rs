@@ -13,13 +13,13 @@ use crate::review::Review;
 use crate::standing::Standing;
 use crate::text::fit;
 use agentlink_proto::{
-    limits, Action, AskOpt, AskQ, AttKind, Attention, Clear, ClearWhy, Envelope, Message,
+    limits, Action, AskOpt, AskQ, AttKind, Attention, Clear, ClearWhy, Envelope, Message, QKind,
     ResultErr, ReviewKind, RuleScope,
 };
 use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
@@ -38,6 +38,10 @@ const QS_QUESTION: usize = limits::ASK_QUESTION;
 const QS_LABEL: usize = limits::ASK_LABEL;
 const QS_DESC: usize = limits::ASK_DESC;
 const QS_DESC_SHORT: usize = 60;
+/// Bytes of a question's default text as the device pre-loads it (`ask_q.dt`, proto 0.32).
+const QS_DEFAULT: usize = 48;
+/// Most questions, and options per question, the wire carries (`ask_q.o`, proto 0.32).
+const QS_MAX: usize = 8;
 
 /// What the device answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -137,6 +141,170 @@ pub struct Question {
     pub options: Vec<(String, Option<String>)>,
     /// Multi-select: any number of options, at least one.
     pub multi: bool,
+    /// What kind of answer it takes (proto 0.32): text and number questions have no options.
+    pub kind: QKind,
+    /// The options picked by default, as a bit mask.
+    pub default_picks: u64,
+    /// The text a typed answer starts from.
+    pub default_text: Option<String>,
+    /// A typed answer is allowed besides the options ("Other").
+    pub other: bool,
+    /// How the answer goes back to the agent.
+    pub value: Shape,
+}
+
+/// How a question's answer is handed to the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// The label (several joined with `", "`), or the typed text: Claude Code, and Copilot strings.
+    Text,
+    /// Copilot `boolean`: `true` for the first option (Yes).
+    Bool,
+    /// Copilot `array`: the labels picked, with `minItems` / `maxItems`.
+    List { min: u64, max: u64 },
+    /// Copilot `number` / `integer`: the typed text must be a JSON number.
+    Number { integer: bool },
+}
+
+impl Question {
+    /// A multiple-choice question as Claude Code's `AskUserQuestion` asks it ("Other" is offered).
+    fn choice(
+        header: String,
+        question: String,
+        options: Vec<(String, Option<String>)>,
+        multi: bool,
+    ) -> Self {
+        Question {
+            header,
+            question,
+            options,
+            multi,
+            kind: QKind::Choice,
+            default_picks: 0,
+            default_text: None,
+            other: true,
+            value: Shape::Text,
+        }
+    }
+
+    fn typed(&self) -> bool {
+        matches!(self.kind, QKind::Text | QKind::Number)
+    }
+
+    /// The value of the options in `pick` (already checked).
+    fn picked(&self, pick: u64) -> Value {
+        let labels = self
+            .options
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| pick & (1 << i) != 0)
+            .map(|(_, (label, _))| label.as_str());
+        match self.value {
+            Shape::Bool => Value::Bool(pick & 1 != 0),
+            Shape::List { .. } => {
+                Value::Array(labels.map(|l| Value::String(l.to_owned())).collect())
+            }
+            Shape::Text | Shape::Number { .. } => {
+                Value::String(labels.collect::<Vec<_>>().join(", "))
+            }
+        }
+    }
+
+    /// The value of a typed answer: a JSON number for a number question, else the text.
+    fn typed_value(&self, text: &str) -> Result<Value, &'static str> {
+        match self.value {
+            Shape::Number { integer } if self.kind == QKind::Number => {
+                let n = serde_json::from_str::<serde_json::Number>(text.trim())
+                    .map_err(|_| "not a number")?;
+                if integer && !(n.is_i64() || n.is_u64()) {
+                    return Err("not a number");
+                }
+                Ok(Value::Number(n))
+            }
+            _ => Ok(Value::String(text.to_owned())),
+        }
+    }
+}
+
+/// What one linked device can show of a request's questions (`caps.ql`, proto 0.32).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shows {
+    /// Most questions per request.
+    pub qn: usize,
+    /// Most options per question.
+    pub qo: usize,
+    /// It takes question kinds, defaults and "Other" (proto 0.32).
+    pub kinds: bool,
+}
+
+impl Shows {
+    /// A device below proto 0.32: four questions of four options, choices only.
+    pub const OLD: Shows = Shows {
+        qn: 4,
+        qo: 4,
+        kinds: false,
+    };
+
+    /// A device that says `ql` in its hello (absent = four by four).
+    pub fn of(kinds: bool, ql: Option<[u64; 2]>) -> Self {
+        if !kinds {
+            return Shows::OLD;
+        }
+        let [qn, qo] = ql
+            .unwrap_or([4, 4])
+            .map(|n| n.clamp(1, QS_MAX as u64) as usize);
+        Shows { qn, qo, kinds }
+    }
+
+    /// Whether these questions can be shown as `qs`. A device without kinds shows a typed question
+    /// only as a lone dictated one (`dictate`), and then without `qs`.
+    pub fn fits(&self, qs: &[AskQ], dictate: bool) -> Fit {
+        let typed = qs
+            .iter()
+            .any(|q| matches!(q.qk, Some(QKind::Text | QKind::Number)));
+        if !self.kinds && typed {
+            return if dictate { Fit::Plain } else { Fit::No };
+        }
+        if qs.len() > self.qn || qs.iter().any(|q| q.o.len() > self.qo) {
+            return Fit::No;
+        }
+        Fit::Yes
+    }
+}
+
+/// [`Shows::fits`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    Yes,
+    /// Shown without its questions (answered by dictation).
+    Plain,
+    No,
+}
+
+/// A refused answer: the error, why, and the question it is about (`result.qi`, proto 0.32).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub err: ResultErr,
+    pub why: Cow<'static, str>,
+    pub qi: Option<usize>,
+}
+
+impl Refusal {
+    fn of(err: ResultErr, why: &'static str) -> Self {
+        Refusal {
+            err,
+            why: Cow::Borrowed(why),
+            qi: None,
+        }
+    }
+
+    fn at(qi: usize, why: impl Into<Cow<'static, str>>) -> Self {
+        Refusal {
+            err: ResultErr::Denied,
+            why: why.into(),
+            qi: Some(qi),
+        }
+    }
 }
 
 /// A request as the hook describes it, before it has a `rid`.
@@ -186,6 +354,8 @@ struct Pending {
     questions: Vec<Question>,
     /// The review body `att.rv` / `att.rl` announce (proto 0.30), served by [`Broker::review`].
     review: Option<Review>,
+    /// Typed answers composed on a device so far, by question (proto 0.32). Never logged.
+    drafts: HashMap<usize, String>,
 }
 
 #[derive(Default)]
@@ -197,16 +367,37 @@ struct Inner {
 pub struct Broker {
     inner: Mutex<Inner>,
     registry: Arc<Registry>,
-    /// Devices linked right now (device.rs holds a [`Linked`] per handshaken link).
-    linked: Arc<AtomicUsize>,
+    /// Devices linked right now and what each shows (device.rs holds a [`Linked`] per handshaken link).
+    linked: Arc<Mutex<Links>>,
+}
+
+#[derive(Default)]
+struct Links {
+    next: u64,
+    shows: HashMap<u64, Shows>,
 }
 
 /// Counts one linked device while it lives.
-pub struct Linked(Arc<AtomicUsize>);
+pub struct Linked(Arc<Mutex<Links>>, u64);
+
+impl Linked {
+    /// What the device shows changed (a new hello on the same link).
+    pub fn set(&self, shows: Shows) {
+        let mut l = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        l.shows.insert(self.1, shows);
+    }
+}
 
 impl Drop for Linked {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        let mut l = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        l.shows.remove(&self.1);
     }
 }
 
@@ -279,19 +470,53 @@ impl Broker {
                 ..Default::default()
             }),
             registry,
-            linked: Arc::new(AtomicUsize::new(0)),
+            linked: Arc::default(),
         }
     }
 
     /// A device finished its handshake; it counts as linked until the guard drops.
+    #[cfg(test)]
     pub fn link(&self) -> Linked {
-        self.linked.fetch_add(1, Ordering::Relaxed);
-        Linked(self.linked.clone())
+        self.link_as(Shows::OLD)
+    }
+
+    /// [`Self::link`] for a device that shows `shows` of a request's questions.
+    pub fn link_as(&self, shows: Shows) -> Linked {
+        let mut l = self
+            .linked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        l.next += 1;
+        let id = l.next;
+        l.shows.insert(id, shows);
+        Linked(self.linked.clone(), id)
     }
 
     /// Devices linked right now: with none, nobody can answer (window.rs).
     pub fn devices(&self) -> usize {
-        self.linked.load(Ordering::Relaxed)
+        let l = self
+            .linked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        l.shows.len()
+    }
+
+    /// Whether a linked device can show `req`: one with no questions, any; one with questions, a
+    /// device whose limits they fit (proto 0.32). Otherwise the hook is not held: the agent asks.
+    pub fn shows(&self, req: &Request) -> bool {
+        if req.questions.is_empty() {
+            return true;
+        }
+        let qs = ask_qs(&req.questions, 0);
+        let l = self
+            .linked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        l.shows.values().any(|s| match s.fits(&qs, req.dictate) {
+            Fit::Yes => !s.kinds || qs_fit(req, &qs),
+            Fit::Plain => true,
+            Fit::No => false,
+        })
     }
 
     /// Registers the request, tells every device, and returns the channel the hook waits on.
@@ -389,6 +614,7 @@ impl Broker {
                 standing,
                 questions: req.questions,
                 review: req.review,
+                drafts: HashMap::new(),
             },
         );
         drop(g);
@@ -438,7 +664,7 @@ impl Broker {
                 Some(Meaning::Deny) => Outcome::of("deny", None, Some(i)),
                 // AskUserQuestion's one question, from a device that knows no `qs`
                 Some(Meaning::Answer(a)) => match p.questions.first() {
-                    Some(q) => Outcome::answers(answer_of(q, a.clone()), Some(i)),
+                    Some(q) => Outcome::answers(answer_of(q, q.picked(1 << i)), Some(i)),
                     None => Outcome::of("allow", Some(a.clone()), Some(i)),
                 },
                 None => return Err((ResultErr::Denied, "no such option")),
@@ -470,58 +696,125 @@ impl Broker {
             return Err((ResultErr::Denied, "this card takes no dictation"));
         }
         let outcome = match p.questions.first() {
-            Some(q) => Outcome::answers(answer_of(q, text), None),
-            None => Outcome::of("allow", Some(text), None),
+            // a lone text field is answered as it was before proto 0.32
+            Some(q) if !q.typed() => Outcome::answers(answer_of(q, Value::String(text)), None),
+            _ => Outcome::of("allow", Some(text), None),
         };
         self.settle(g, rid, outcome)
     }
 
     /// A device's answers to request `rid`'s questions (`cmd answer`, LAST-MESSAGE.md §3.2): per
-    /// question, the options picked as a bit mask or the free answer's text (a transcript). Refused,
-    /// with the request left open, unless there is one entry per question and each is either a pick
-    /// (exactly one option on a single-choice question, only bits of its options) or a non-empty
-    /// text, never both. Several labels are joined with `", "` in option order.
+    /// question, the options picked as a bit mask, a free answer's text (a transcript), or (bit `i`
+    /// of `tx`, proto 0.32) the draft typed for it. Refused, with the request left open, unless there
+    /// is one entry per question and each is exactly one of those: a pick of only its own options
+    /// (one on a single choice, within `minItems` / `maxItems` on a list), or a non-blank text where a
+    /// typed answer is allowed (a number where a number is asked). A refusal about one question
+    /// names it (`qi`).
     pub fn answer_questions(
         &self,
         rid: u64,
         picks: &[u64],
         texts: &[Option<String>],
-    ) -> Result<Outcome, (ResultErr, &'static str)> {
+        tx: u64,
+    ) -> Result<Outcome, Refusal> {
         let g = self.inner.lock().unwrap();
         let Some(p) = g.pending.get(&rid) else {
-            return Err((ResultErr::Stale, "no pending request for rid"));
+            return Err(Refusal::of(ResultErr::Stale, "no pending request for rid"));
         };
         if p.questions.is_empty() {
-            return Err((ResultErr::Denied, "no questions to answer"));
+            return Err(Refusal::of(ResultErr::Denied, "no questions to answer"));
         }
         if picks.len() != p.questions.len() || texts.len() != picks.len() {
-            return Err((ResultErr::Denied, "one entry per question"));
+            return Err(Refusal::of(ResultErr::Denied, "one entry per question"));
+        }
+        if tx >> p.questions.len() != 0 {
+            return Err(Refusal::of(ResultErr::Denied, "no such question"));
         }
         let mut answers = Map::new();
-        for ((q, &pick), text) in p.questions.iter().zip(picks).zip(texts) {
-            let value = match text.as_deref().map(str::trim) {
-                Some(_) if pick != 0 => return Err((ResultErr::Denied, "a pick and a recording")),
-                Some("") => return Err((ResultErr::Denied, "an empty answer")),
-                Some(t) => t.to_owned(),
-                None if pick == 0 => return Err((ResultErr::Denied, "nothing picked")),
-                None if pick >> q.options.len() != 0 => {
-                    return Err((ResultErr::Denied, "no such option"))
+        for (i, ((q, &pick), text)) in p.questions.iter().zip(picks).zip(texts).enumerate() {
+            let typed = tx & (1 << i) != 0;
+            let value = if typed {
+                if pick != 0 || text.is_some() {
+                    return Err(Refusal::at(i, "a pick and a typed answer"));
                 }
-                None if !q.multi && pick.count_ones() != 1 => {
-                    return Err((ResultErr::Denied, "one option on this question"))
+                if !q.typed() && !q.other {
+                    return Err(Refusal::at(i, "no typed answer here"));
                 }
-                None => q
-                    .options
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| pick & (1 << i) != 0)
-                    .map(|(_, (label, _))| label.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                match p.drafts.get(&i).map(|d| d.trim()).filter(|d| !d.is_empty()) {
+                    Some(d) => q.typed_value(d).map_err(|why| Refusal::at(i, why))?,
+                    None => return Err(Refusal::at(i, "no typed answer")),
+                }
+            } else {
+                match text.as_deref().map(str::trim) {
+                    Some(_) if pick != 0 => return Err(Refusal::at(i, "a pick and a recording")),
+                    Some("") => return Err(Refusal::at(i, "an empty answer")),
+                    Some(t) => q.typed_value(t).map_err(|why| Refusal::at(i, why))?,
+                    None if q.typed() => return Err(Refusal::at(i, "no typed answer")),
+                    None if pick == 0 => return Err(Refusal::at(i, "nothing picked")),
+                    None if pick >> q.options.len() != 0 => {
+                        return Err(Refusal::at(i, "no such option"))
+                    }
+                    None if !q.multi && pick.count_ones() != 1 => {
+                        return Err(Refusal::at(i, "one option on this question"))
+                    }
+                    None => match q.value {
+                        Shape::List { min, max }
+                            if !(min..=max).contains(&u64::from(pick.count_ones())) =>
+                        {
+                            return Err(Refusal::at(i, format!("pick {min} to {max}")))
+                        }
+                        _ => q.picked(pick),
+                    },
+                }
             };
-            answers.insert(q.question.clone(), Value::String(value));
+            answers.insert(q.question.clone(), value);
         }
         self.settle(g, rid, Outcome::answers(answers, None))
+            .map_err(|(err, why)| Refusal::of(err, why))
+    }
+
+    /// The text an answer keyboard for question `qi` of request `rid` starts from (proto 0.32): its
+    /// draft so far, else its default, else nothing. `stale` when the request is not open (or is
+    /// another session's), `denied` when the question takes no typed answer.
+    pub fn draft_of(
+        &self,
+        rid: u64,
+        qi: u64,
+        sid: u64,
+    ) -> Result<String, (ResultErr, &'static str)> {
+        let g = self.inner.lock().unwrap();
+        let Some(p) = g.pending.get(&rid).filter(|p| p.att.sid == sid) else {
+            return Err((ResultErr::Stale, "no pending request for rid"));
+        };
+        let i = usize::try_from(qi).unwrap_or(usize::MAX);
+        let Some(q) = p.questions.get(i) else {
+            return Err((ResultErr::Denied, "no such question"));
+        };
+        if !q.typed() && !q.other {
+            return Err((ResultErr::Denied, "no typed answer here"));
+        }
+        Ok(p.drafts
+            .get(&i)
+            .or(q.default_text.as_ref())
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Keeps `text` as the typed answer to question `qi` of request `rid` (empty: none). Nothing when
+    /// the request has ended: its drafts went with it.
+    pub fn set_draft(&self, rid: u64, qi: u64, text: String) {
+        let mut g = self.inner.lock().unwrap();
+        let Some(p) = g.pending.get_mut(&rid) else {
+            return;
+        };
+        let Some(i) = usize::try_from(qi).ok().filter(|i| *i < p.questions.len()) else {
+            return;
+        };
+        if text.trim().is_empty() {
+            p.drafts.remove(&i);
+        } else {
+            p.drafts.insert(i, text);
+        }
     }
 
     fn settle(
@@ -805,12 +1098,12 @@ fn question_request(
                 ))
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(Question {
-            header: header(q),
-            question: question.to_owned(),
+        Some(Question::choice(
+            header(q),
+            question.to_owned(),
             options,
-            multi: q["multiSelect"].as_bool() == Some(true),
-        })
+            q["multiSelect"].as_bool() == Some(true),
+        ))
     };
     let questions = (qs.len() <= 4)
         .then(|| qs.iter().map(parse).collect::<Option<Vec<_>>>())
@@ -877,9 +1170,12 @@ fn question_request(
 }
 
 /// Copilot's `ask_user` (`toolArgs`: `message` + `requestedSchema`) held for a session with no
-/// terminal: its answers go back in the `preToolUse` deny reason (agentlink-hook). Answered on the
-/// watch: one to four fields with one to four choices each (keyed by field title, else key; a lone
-/// field by the message), or a lone free-text field (dictated). Anything else is `None`: the app asks.
+/// terminal: its answers go back in the `preToolUse` deny reason (agentlink-hook). One question per
+/// field, in schema order (proto 0.32): choices (`enum` / `oneOf`), yes or no (`boolean`), several
+/// choices (`array` of `enum` / `anyOf`), text (`string`) or a number; at most eight fields of eight
+/// choices, keyed by field title, else key (a lone field by the message). A lone text or number field
+/// is also dictated, as before proto 0.32. Any other field is `None`: the app asks. Whether a linked
+/// device can show the form is [`Broker::shows`].
 fn copilot_question_request(
     sid: u64,
     key: String,
@@ -897,7 +1193,7 @@ fn copilot_question_request(
     let message = args["message"].as_str().map_or("", str::trim);
     let props = args["requestedSchema"]["properties"]
         .as_object()
-        .filter(|p| (1..=4).contains(&p.len()))?;
+        .filter(|p| (1..=QS_MAX).contains(&p.len()))?;
     let name = |k: &str, f: &Value| {
         f["title"]
             .as_str()
@@ -906,29 +1202,7 @@ fn copilot_question_request(
             .unwrap_or(k)
             .to_owned()
     };
-    if props.len() == 1 {
-        let (k, f) = props.iter().next()?;
-        if crate::prompt::field_labels(f).is_empty() && crate::prompt::is_text_field(f) {
-            return Some(Request {
-                sid,
-                key,
-                tool: Some("ask_user".into()),
-                kind: AttKind::Question,
-                title: Some(name(k, f)),
-                text: (!message.is_empty()).then(|| message.to_owned()),
-                opts: Vec::new(),
-                ttl,
-                focus_only: false,
-                dictate: true,
-                notice: false,
-                standing: None,
-                questions: Vec::new(),
-                review: None,
-                note: None,
-            });
-        }
-    }
-    let questions: Vec<Value> = props
+    let questions = props
         .iter()
         .map(|(k, f)| {
             let n = name(k, f);
@@ -937,32 +1211,156 @@ fn copilot_question_request(
             } else {
                 n.clone()
             };
-            let options: Vec<Value> = crate::prompt::field_labels(f)
-                .into_iter()
-                .map(|l| json!({"label": l}))
-                .collect();
-            json!({"header": n, "question": question, "options": options})
+            copilot_field(n, question, f)
         })
-        .collect();
-    let mut req = question_request(
-        sid,
-        key,
-        Some("ask_user".into()),
-        &json!({"questions": questions}),
-        ttl,
-    )?;
-    if req.notice {
+        .collect::<Option<Vec<_>>>()?;
+    // answers are keyed by the question's text: two alike could not both be answered
+    if (1..questions.len()).any(|i| {
+        questions[..i]
+            .iter()
+            .any(|o| o.question == questions[i].question)
+    }) {
         return None;
     }
-    if req.questions.len() > 1 && !message.is_empty() {
-        req.text = Some(message.to_owned());
+    let title = match questions.as_slice() {
+        [q] => q.header.clone(),
+        v => format!("{} questions", v.len()),
+    };
+    let text = if message.is_empty() {
+        questions[0].question.clone()
+    } else {
+        message.to_owned()
+    };
+    let single = match questions.as_slice() {
+        [q] if !q.multi && !q.typed() => Some(q),
+        _ => None,
+    };
+    let opts = single
+        .map(|q| {
+            q.options
+                .iter()
+                .map(|(l, _)| (l.clone(), Meaning::Answer(l.clone())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let lone_text = matches!(questions.as_slice(), [q] if q.typed());
+    Some(Request {
+        sid,
+        key,
+        tool: Some("ask_user".into()),
+        kind: AttKind::Question,
+        title: Some(title),
+        text: Some(text),
+        opts,
+        ttl,
+        focus_only: single.is_none() && !lone_text,
+        dictate: single.is_some() || lone_text,
+        notice: false,
+        standing: None,
+        questions,
+        review: None,
+        note: None,
+    })
+}
+
+/// One field of a Copilot `ask_user` form as a question, or `None` for a kind no device shows.
+fn copilot_field(header: String, question: String, f: &Value) -> Option<Question> {
+    let mut q = Question {
+        header,
+        question,
+        options: Vec::new(),
+        multi: false,
+        kind: QKind::Choice,
+        default_picks: 0,
+        default_text: None,
+        // Copilot's app offers "Other" under every choice
+        other: true,
+        value: Shape::Text,
+    };
+    let default = &f["default"];
+    let labels = |v: &Value| -> Option<Vec<(String, String)>> {
+        // (label, value): title else const for `oneOf` / `anyOf`
+        let l: Vec<(String, String)> = if let Some(e) = v["enum"].as_array() {
+            e.iter()
+                .map(|x| x.as_str().map(|s| (s.to_owned(), s.to_owned())))
+                .collect::<Option<_>>()?
+        } else if let Some(o) = v["oneOf"].as_array().or(v["anyOf"].as_array()) {
+            o.iter()
+                .map(|x| {
+                    let c = x["const"].as_str();
+                    let t = x["title"].as_str().or(c)?;
+                    Some((t.to_owned(), c.unwrap_or(t).to_owned()))
+                })
+                .collect::<Option<_>>()?
+        } else {
+            return Some(Vec::new());
+        };
+        Some(l)
+    };
+    let bit_of = |opts: &[(String, String)], d: &Value| {
+        d.as_str()
+            .and_then(|d| opts.iter().position(|(l, v)| v == d || l == d))
+            .map_or(0, |i| 1u64 << i)
+    };
+    let ty = f["type"].as_str();
+    match ty {
+        Some("boolean") => {
+            q.kind = QKind::Bool;
+            q.options = vec![("Yes".into(), None), ("No".into(), None)];
+            q.value = Shape::Bool;
+            q.default_picks = default.as_bool().map_or(0, |b| if b { 1 } else { 2 });
+        }
+        Some("array") => {
+            let opts = labels(&f["items"])?;
+            if opts.is_empty() {
+                return None;
+            }
+            q.multi = true;
+            q.default_picks = default
+                .as_array()
+                .map_or(0, |a| a.iter().fold(0, |m, d| m | bit_of(&opts, d)));
+            q.options = opts.into_iter().map(|(l, _)| (l, None)).collect();
+            let n = q.options.len() as u64;
+            let min = f["minItems"].as_u64().unwrap_or(1).max(1);
+            let max = f["maxItems"].as_u64().unwrap_or(n).min(n);
+            if min > max {
+                return None;
+            }
+            q.value = Shape::List { min, max };
+        }
+        None | Some("string") => {
+            let opts = labels(f)?;
+            if opts.is_empty() {
+                q.kind = QKind::Text;
+                q.other = false;
+                q.default_text = default
+                    .as_str()
+                    .map(str::to_owned)
+                    .filter(|d| !d.is_empty());
+            } else {
+                q.default_picks = bit_of(&opts, default);
+                q.options = opts.into_iter().map(|(l, _)| (l, None)).collect();
+            }
+        }
+        Some(t @ ("number" | "integer")) => {
+            q.kind = QKind::Number;
+            q.other = false;
+            q.value = Shape::Number {
+                integer: t == "integer",
+            };
+            q.default_text = default.as_number().map(ToString::to_string);
+        }
+        _ => return None,
     }
-    Some(req)
+    if q.options.len() > QS_MAX || q.options.iter().any(|(l, _)| l.trim().is_empty()) {
+        return None;
+    }
+    Some(q)
 }
 
 /// `{question: answer}` for a request's one question.
-fn answer_of(q: &Question, answer: String) -> Map<String, Value> {
-    Map::from_iter([(q.question.clone(), Value::String(answer))])
+fn answer_of(q: &Question, answer: Value) -> Map<String, Value> {
+    Map::from_iter([(q.question.clone(), answer)])
 }
 
 /// `qs` as the watch shows it: each part tidied and clipped to its byte limit, descriptions at most
@@ -985,8 +1383,56 @@ fn ask_qs(questions: &[Question], desc: usize) -> Vec<AskQ> {
                 })
                 .collect(),
             m: q.multi.then_some(true),
+            qk: (q.kind != QKind::Choice).then_some(q.kind),
+            df: (q.default_picks != 0).then_some(q.default_picks),
+            dt: q
+                .default_text
+                .as_deref()
+                .map(|t| clip(t, QS_DEFAULT))
+                .filter(|t| !t.is_empty()),
+            ot: (q.other && !q.typed()).then_some(true),
         })
         .collect()
+}
+
+/// `s` cut to at most `max` bytes on a character boundary.
+fn clip(s: &str, max: usize) -> String {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
+
+/// Whether `req`'s questions, without descriptions, fit the [`QS_BUDGET`] of an attention.
+fn qs_fit(req: &Request, qs: &[AskQ]) -> bool {
+    let att = Attention {
+        rid: u64::from(u32::MAX),
+        sid: req.sid,
+        kind: req.kind,
+        title: req.title.as_deref().map(|t| fit(&tidy(t), limits::TITLE)),
+        text: req.text.as_deref().map(|t| fit(&tidy(t), limits::TEXT)),
+        opts: None,
+        acts: vec![Action::Focus, Action::Reply, Action::Dictate],
+        exp: Some(u64::from(u32::MAX)),
+        grant_mask: None,
+        left: Some(u64::from(u32::MAX)),
+        win: Some(u64::from(u32::MAX)),
+        len: Some(u64::from(u32::MAX)),
+        hush: None,
+        rule: None,
+        scope: None,
+        wide: None,
+        qs: Some(qs.to_vec()),
+        rv: None,
+        rl: None,
+        note: req.note.clone(),
+        la: None,
+        lr: None,
+    };
+    Envelope::new(u64::from(u32::MAX), Message::Attention(att))
+        .to_bytes()
+        .is_ok_and(|b| b.len() <= QS_BUDGET)
 }
 
 /// Sets `att.qs`, shortening and then dropping the descriptions until the encoded attention fits
@@ -1523,12 +1969,14 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                b.answer_questions(rid, picks, texts).unwrap_err(),
-                (ResultErr::Denied, why)
+                b.answer_questions(rid, picks, texts, 0)
+                    .map_err(|e| (e.err, e.why))
+                    .unwrap_err(),
+                (ResultErr::Denied, why.into())
             );
         }
         assert_eq!(b.pending().len(), 1, "a refused answer leaves it open");
-        let out = b.answer_questions(rid, &[1, 0b101], &none).unwrap();
+        let out = b.answer_questions(rid, &[1, 0b101], &none, 0).unwrap();
         let line = serde_json::to_value(&out).unwrap();
         assert_eq!(
             line,
@@ -1540,12 +1988,12 @@ mod tests {
         };
         assert_eq!((c.rid, c.why), (rid, ClearWhy::AnsweredDev));
         assert_eq!(
-            b.answer_questions(rid, &[1, 1], &none).unwrap_err().0,
+            b.answer_questions(rid, &[1, 1], &none, 0).unwrap_err().err,
             ResultErr::Stale
         );
         // a free answer, and a request without questions
         let (rid, wait) = b.open(ask(two_questions()).unwrap());
-        b.answer_questions(rid, &[0, 2], &[Some(" Svelte ".into()), None])
+        b.answer_questions(rid, &[0, 2], &[Some(" Svelte ".into()), None], 0)
             .unwrap();
         let a = wait.await.unwrap().answers.unwrap();
         assert_eq!(
@@ -1554,7 +2002,7 @@ mod tests {
         );
         let (rid, _w) = b.open(perm(false));
         assert_eq!(
-            b.answer_questions(rid, &[1], &[None]).unwrap_err().0,
+            b.answer_questions(rid, &[1], &[None], 0).unwrap_err().err,
             ResultErr::Denied
         );
     }
@@ -1592,7 +2040,7 @@ mod tests {
         );
         // the answer uses the whole label, keyed by the whole question
         let out = b
-            .answer_questions(rid, &[2, 1, 1, 8], &[None, None, None, None])
+            .answer_questions(rid, &[2, 1, 1, 8], &[None, None, None, None], 0)
             .unwrap();
         let a = out.answers.unwrap();
         assert_eq!(a[&format!("0{}", long(200))], format!("1{}", long(60)));
@@ -1785,27 +2233,30 @@ mod tests {
         assert_eq!(req.text.as_deref(), Some("Setup"));
         let (rid, wait) = b.open(req);
         let none = [None, None];
-        b.answer_questions(rid, &[0b10, 0b01], &none).unwrap();
+        b.answer_questions(rid, &[0b10, 0b01], &none, 0).unwrap();
         let answers = wait.await.unwrap().answers.unwrap();
         assert_eq!(answers["Language"], "Go");
-        assert_eq!(answers["ok"], "Yes");
-        // a lone free-text field: dictated
+        assert_eq!(answers["ok"], true, "a boolean field is answered as one");
+        // a lone free-text field: dictated, as before proto 0.32
         let name = json!({"message": "Project name?", "requestedSchema": {"properties": {
             "name": {"type": "string"}}}});
         let req = copilot_ask(&name).unwrap();
-        assert!(req.dictate && req.questions.is_empty());
+        assert!(req.dictate && req.questions[0].kind == QKind::Text);
         let (rid, wait) = b.open(req);
         b.answer_text(rid, "atlas".into()).unwrap();
         assert_eq!(wait.await.unwrap().answer.as_deref(), Some("atlas"));
-        // what the watch cannot answer is left to the app
+        // what no device can answer is left to the app
+        let nine: Vec<String> = (1..=9).map(|i| i.to_string()).collect();
         for args in [
             json!({"message": "x"}),
             json!({"message": "x", "requestedSchema": {"properties": {
-                "a": {"type": "string", "enum": ["1", "2"]}, "b": {"type": "string"}}}}),
+                "a": {"type": "object"}}}}),
             json!({"message": "x", "requestedSchema": {"properties": {
-                "a": {"type": "array", "items": {"enum": ["1", "2"]}}}}}),
+                "a": {"type": "array", "items": {"type": "string"}}}}}),
             json!({"message": "x", "requestedSchema": {"properties": {
-                "a": {"type": "string", "enum": ["1", "2", "3", "4", "5"]}}}}),
+                "a": {"type": "string", "enum": nine}}}}),
+            json!({"message": "x", "requestedSchema": {"properties": {
+                "a": {"type": "array", "items": {"enum": ["1"]}, "minItems": 2}}}}),
         ] {
             assert!(copilot_ask(&args).is_none(), "{args}");
         }
@@ -1819,6 +2270,126 @@ mod tests {
             Duration::from_secs(5)
         )
         .is_none());
+    }
+
+    fn mixed_form() -> Value {
+        json!({"message": "Release", "requestedSchema": {"properties": {
+            "env": {"type": "string", "title": "Env", "enum": ["dev", "prod"], "default": "prod"},
+            "go": {"type": "boolean", "title": "Go", "default": false},
+            "parts": {"type": "array", "title": "Parts", "minItems": 1, "maxItems": 2,
+                "items": {"anyOf": [{"const": "ui", "title": "UI"}, {"const": "db", "title": "DB"},
+                    {"const": "api", "title": "API"}]}, "default": ["db"]},
+            "note": {"type": "string", "title": "Note", "default": "ship it"},
+            "count": {"type": "integer", "title": "Count", "default": 3}}}})
+    }
+
+    #[tokio::test]
+    async fn a_copilot_form_maps_to_question_kinds_with_defaults() {
+        let (b, mut rx) = broker();
+        let (_rid, _w) = b.open(copilot_ask(&mixed_form()).unwrap());
+        let Update::Attention(att) = next_update(&mut rx) else {
+            panic!()
+        };
+        let qs = att.qs.unwrap();
+        let kinds: Vec<_> = qs
+            .iter()
+            .map(|q| (q.h.as_str(), q.qk, q.m, q.df, q.dt.as_deref(), q.ot))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("Env", None, None, Some(0b10), None, Some(true)),
+                ("Go", Some(QKind::Bool), None, Some(0b10), None, Some(true)),
+                ("Parts", None, Some(true), Some(0b10), None, Some(true)),
+                ("Note", Some(QKind::Text), None, None, Some("ship it"), None),
+                ("Count", Some(QKind::Number), None, None, Some("3"), None),
+            ]
+        );
+        assert!(qs[3].o.is_empty() && qs[4].o.is_empty());
+        assert_eq!(
+            qs[2].o.iter().map(|o| o.l.as_str()).collect::<Vec<_>>(),
+            ["UI", "DB", "API"]
+        );
+    }
+
+    #[tokio::test]
+    async fn typed_answers_are_drafted_checked_and_converted() {
+        let (b, _rx) = broker();
+        let (rid, wait) = b.open(copilot_ask(&mixed_form()).unwrap());
+        // the keyboard starts from the default, then from the draft
+        assert_eq!(b.draft_of(rid, 3, 4).unwrap(), "ship it");
+        assert_eq!(
+            b.draft_of(rid, 3, 5).unwrap_err().0,
+            ResultErr::Stale,
+            "another session"
+        );
+        assert_eq!(b.draft_of(rid, 9, 4).unwrap_err().0, ResultErr::Denied);
+        assert_eq!(b.draft_of(rid, 0, 4).unwrap(), "", "Other on a choice");
+        b.set_draft(rid, 3, "wait for QA".into());
+        assert_eq!(b.draft_of(rid, 3, 4).unwrap(), "wait for QA");
+        let none = [None, None, None, None, None];
+        let refused = |picks: &[u64], tx: u64| {
+            let r = b.answer_questions(rid, picks, &none, tx).unwrap_err();
+            (r.qi, r.why.into_owned())
+        };
+        assert_eq!(
+            refused(&[1, 1, 2, 0, 0], 0b01000),
+            (Some(4), "no typed answer".into())
+        );
+        b.set_draft(rid, 4, "3.5".into());
+        assert_eq!(
+            refused(&[1, 1, 2, 0, 0], 0b11000),
+            (Some(4), "not a number".into())
+        );
+        b.set_draft(rid, 4, "12".into());
+        assert_eq!(
+            refused(&[1, 1, 7, 0, 0], 0b11000),
+            (Some(2), "pick 1 to 2".into())
+        );
+        assert_eq!(
+            refused(&[1, 1, 2, 1, 0], 0b11000),
+            (Some(3), "a pick and a typed answer".into())
+        );
+        assert_eq!(
+            refused(&[3, 1, 2, 0, 0], 0b11000),
+            (Some(0), "one option on this question".into())
+        );
+        b.set_draft(rid, 0, "staging".into());
+        b.answer_questions(rid, &[0, 2, 0b11, 0, 0], &none, 0b11001)
+            .unwrap();
+        let a = wait.await.unwrap().answers.unwrap();
+        assert_eq!(
+            Value::Object(a),
+            json!({"Env": "staging", "Go": false, "Parts": ["UI", "DB"], "Note": "wait for QA", "Count": 12})
+        );
+    }
+
+    #[test]
+    fn a_form_is_held_only_when_a_linked_device_can_show_it() {
+        let (b, _rx) = broker();
+        let mixed = copilot_ask(&mixed_form()).unwrap();
+        let choices = copilot_ask(&json!({"message": "x", "requestedSchema": {"properties": {
+            "a": {"type": "string", "enum": ["1", "2"]}, "b": {"type": "boolean"}}}}))
+        .unwrap();
+        let six: Vec<String> = (1..=6).map(|i| i.to_string()).collect();
+        let wide = copilot_ask(&json!({"message": "x", "requestedSchema": {"properties": {
+            "a": {"type": "string", "enum": six}}}}))
+        .unwrap();
+        let watch = b.link();
+        assert!(b.shows(&choices) && !b.shows(&mixed) && !b.shows(&wide));
+        let reader = b.link_as(Shows::of(true, Some([6, 6])));
+        assert!(b.shows(&mixed) && b.shows(&wide));
+        reader.set(Shows::of(true, None));
+        assert!(
+            !b.shows(&mixed) && !b.shows(&wide),
+            "absent ql is four by four"
+        );
+        let typed = copilot_ask(&json!({"message": "x", "requestedSchema": {"properties": {
+            "a": {"type": "string"}, "b": {"type": "boolean"}}}}))
+        .unwrap();
+        assert!(b.shows(&typed));
+        drop((watch, reader));
+        assert_eq!(b.devices(), 0);
     }
 
     #[test]

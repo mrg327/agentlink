@@ -35,6 +35,9 @@ VECTOR_NS = {
     "cmd_kb_end": "keys",
     "cmd_kb_del_char": "keys",
     "cmd_kb_reply": "keys",
+    "cmd_kb_sel": "keys",
+    "cmd_kb_sel_clear": "keys",
+    "cmd_kb_text": "keys",
     "welcome_pointer": "pointer",
     "cmd_pointer_move": "pointer",
     "cmd_pointer_double_click": "pointer",
@@ -74,6 +77,7 @@ MT = {
     "power": 27,
     "graph": 28,
     "kb_replies": 32,
+    "kb_text": 33,
     "dbg_ui_state_req": 64,
     "dbg_ui_state": 65,
     "dbg_screenshot_req": 66,
@@ -114,6 +118,7 @@ MT_NS = {
     "power": "power",
     "graph": "graph",
     "kb_replies": "keys",
+    "kb_text": "keys",
     "dbg_ui_state_req": "debug",
     "dbg_ui_state": "debug",
     "dbg_screenshot_req": "debug",
@@ -155,6 +160,7 @@ MT = dict(
     power=27,
     graph=28,
     kb_replies=32,
+    kb_text=33,
     dbg_ui_state_req=64,
     dbg_ui_state=65,
     dbg_screenshot_req=66,
@@ -296,6 +302,49 @@ VECTORS = {
                     6: True,
                     7: 4096,
                     8: [0, 1, 2, 5, 6],
+                },
+            },
+        ),
+    ),
+    "hello_ql": (
+        "Proto 0.32: a reader that shows up to 6 questions of 6 options each (caps.ql)",
+        {
+            "t": "hello",
+            "id": 1,
+            "b": {
+                "proto": [0, 32],
+                "dev": {"class": "sim", "board": "sim", "fw": "0.1.0", "uid": "0102030405060708"},
+                "caps": {
+                    "disp": {"shape": "rect", "w": 480, "h": 800, "color": False},
+                    "input": ["touch", "btn"],
+                    "nbtn": 2,
+                    "haptic": False,
+                    "spk": False,
+                    "mic": False,
+                    "batt": True,
+                    "max_msg": 4096,
+                    "feats": ["focus", "ack", "approve", "reply", "keys"],
+                    "ql": [6, 6],
+                },
+            },
+        },
+        env(
+            "hello",
+            1,
+            {
+                0: [0, 32],
+                1: {0: 3, 1: "sim", 2: "0.1.0", 3: bytes.fromhex("0102030405060708")},
+                2: {
+                    0: {0: 1, 1: 480, 2: 800, 3: False},
+                    1: [0, 1],
+                    2: 2,
+                    3: False,
+                    4: False,
+                    5: False,
+                    6: True,
+                    7: 4096,
+                    8: [0, 1, 2, 3, 8],
+                    11: [6, 6],
                 },
             },
         ),
@@ -1050,6 +1099,85 @@ VECTORS = {
         },
         env("cmd", 25, {0: 19, 1: 3, 2: 22, 4: 1300, 7: [0], 8: [9]}),
     ),
+    "attention_ask_kinds": (
+        "Proto 0.32: a Copilot form with a choice (default prod, typed Other allowed), a yes/no, a "
+        "text field with its default and an integer field; to a device whose caps.ql fits it",
+        {
+            "t": "attention",
+            "id": 43,
+            "b": {
+                "rid": 23,
+                "sid": 3,
+                "kind": "question",
+                "title": "4 questions",
+                "text": "Release",
+                "acts": ["focus"],
+                "qs": [
+                    {
+                        "h": "Env",
+                        "q": "Env",
+                        "o": [{"l": "dev"}, {"l": "prod"}],
+                        "df": 2,
+                        "ot": True,
+                    },
+                    {
+                        "h": "Go",
+                        "q": "Go",
+                        "o": [{"l": "Yes"}, {"l": "No"}],
+                        "qk": "bool",
+                        "df": 1,
+                    },
+                    {"h": "Note", "q": "Note", "o": [], "qk": "text", "dt": "ship it"},
+                    {"h": "Count", "q": "Count", "o": [], "qk": "number", "dt": "3"},
+                ],
+            },
+        },
+        env(
+            "attention",
+            43,
+            {
+                0: 23,
+                1: 3,
+                2: 1,
+                3: "4 questions",
+                4: "Release",
+                6: [2],
+                16: [
+                    {0: "Env", 1: "Env", 2: [{0: "dev"}, {0: "prod"}], 5: 2, 7: True},
+                    {0: "Go", 1: "Go", 2: [{0: "Yes"}, {0: "No"}], 4: 1, 5: 1},
+                    {0: "Note", 1: "Note", 2: [], 4: 2, 6: "ship it"},
+                    {0: "Count", 1: "Count", 2: [], 4: 3, 6: "3"},
+                ],
+            },
+        ),
+    ),
+    "cmd_answer_typed": (
+        "Proto 0.32: device answers request 23: prod, Yes, and its typed drafts for questions 2 "
+        "and 3 (tx bits 2 and 3), after a hold",
+        {
+            "t": "cmd",
+            "id": 27,
+            "b": {
+                "op": "answer",
+                "sid": 3,
+                "rid": 23,
+                "hold_ms": 1250,
+                "picks": [2, 1, 0, 0],
+                "tx": 12,
+            },
+        },
+        env("cmd", 27, {0: 19, 1: 3, 2: 23, 4: 1250, 7: [2, 1, 0, 0], 10: 12}),
+    ),
+    "result_denied_qi": (
+        "Proto 0.32: daemon refuses that answer because question 3's draft is not a number",
+        {
+            "t": "result",
+            "id": 7,
+            "re": 27,
+            "b": {"ok": False, "err": "denied", "msg": "not a number", "qi": 3},
+        },
+        env("result", 7, {0: False, 1: 1, 2: "not a number", 4: 3}, re_=27),
+    ),
     "cmd_pointer_move": (
         "Trackpad: the device moves the daemon machine's pointer 12 px right and 5 px up (proto 0.20)",
         {"t": "cmd", "id": 26, "b": {"op": "pointer", "ptr": {"dx": 12, "dy": -5}}},
@@ -1759,6 +1887,77 @@ VECTORS = {
         "the last word)",
         {"t": "cmd", "id": 20, "b": {"op": "kb_del", "sid": 3, "arg": 1}},
         env("cmd", 20, {0: 14, 1: 3, 3: 1}),
+    ),
+    "kb_start_answer": (
+        "Proto 0.32: keyboard 6 composes the typed answer to question 2 of request 23 (no keys "
+        "reach the terminal; kb_send is Done)",
+        {
+            "t": "kb_start",
+            "id": 17,
+            "b": {
+                "kid": 6,
+                "sid": 3,
+                "keys": "71002100a6002800300077004900a60028003000200099003601a0003000",
+                "rid": 23,
+                "qi": 2,
+            },
+        },
+        env(
+            "kb_start",
+            17,
+            {
+                0: 6,
+                1: 3,
+                2: bytes.fromhex("71002100a6002800300077004900a60028003000200099003601a0003000"),
+                3: 23,
+                4: 2,
+            },
+        ),
+    ),
+    "kb_cands_sel": (
+        'Proto 0.32: the user tapped the earlier word "there": its own candidates, the whole '
+        "length and the selection",
+        {
+            "t": "kb_cands",
+            "id": 35,
+            "b": {
+                "kid": 5,
+                "seq": 3,
+                "cands": ["there", "three", "their"],
+                "line": "hello there world",
+                "tl": 17,
+                "sel": [6, 5],
+            },
+        },
+        env(
+            "kb_cands",
+            35,
+            {0: 5, 1: 3, 2: ["there", "three", "their"], 5: "hello there world", 6: 17, 7: [6, 5]},
+        ),
+    ),
+    "cmd_kb_sel": (
+        "Proto 0.32: device selects the word at byte 8 of session 3's composition",
+        {"t": "cmd", "id": 22, "b": {"op": "kb_sel", "sid": 3, "arg": 8}},
+        env("cmd", 22, {0: 33, 1: 3, 3: 8}),
+    ),
+    "cmd_kb_sel_clear": (
+        "Proto 0.32: device clears the selection (no arg)",
+        {"t": "cmd", "id": 23, "b": {"op": "kb_sel", "sid": 3}},
+        env("cmd", 23, {0: 33, 1: 3}),
+    ),
+    "cmd_kb_text": (
+        "Proto 0.32: device asks for session 3's composition from byte 0",
+        {"t": "cmd", "id": 24, "b": {"op": "kb_text", "sid": 3, "arg": 0}},
+        env("cmd", 24, {0: 34, 1: 3, 3: 0}),
+    ),
+    "kb_text": (
+        "Proto 0.32: the first page of the composition, with the selection",
+        {
+            "t": "kb_text",
+            "id": 36,
+            "b": {"kid": 5, "off": 0, "text": "hello there world", "tl": 17, "sel": [6, 5]},
+        },
+        env("kb_text", 36, {0: 5, 1: 0, 2: "hello there world", 3: 17, 4: [6, 5]}),
     ),
     "kb_replies": (
         "Proto 0.28: daemon sends keyboard 5 its quick-reply tiles, after the kb_start that "

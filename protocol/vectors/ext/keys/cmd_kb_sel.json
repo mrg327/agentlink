@@ -1,0 +1,13 @@
+{
+  "desc": "Proto 0.32: device selects the word at byte 8 of session 3's composition",
+  "symbolic": {
+    "t": "cmd",
+    "id": 22,
+    "b": {
+      "op": "kb_sel",
+      "sid": 3,
+      "arg": 8
+    }
+  },
+  "cbor_hex": "a30008011603a300182101030308"
+}
