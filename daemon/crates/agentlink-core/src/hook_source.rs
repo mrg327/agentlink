@@ -55,6 +55,40 @@ fn copilot_gone(ctx: &HostCtx) -> bool {
     ctx.state.as_deref().is_some_and(copilot_state::gone)
 }
 
+/// Puts back the Copilot app sessions that are open (issue 14): they lost their place when the
+/// daemon restarted and come back on their own only at their next hook. Each is shown idle,
+/// with its app name and inbox, as its hooks would show it; a session already known is left alone.
+pub(crate) fn rediscover(registry: &Registry, root: &std::path::Path, alive: impl Fn(u32) -> bool) {
+    let max_idle = Duration::from_secs(MAX_IDLE_S);
+    let open =
+        copilot_state::open_app_sessions(root, std::time::SystemTime::now(), max_idle, alive);
+    // the least recent first, so the most recent gets the highest sid
+    for o in open.into_iter().rev() {
+        let key = format!("copilot:{}", o.id);
+        if registry.sid_of(&key).is_some() {
+            continue;
+        }
+        let mut p = SessionPatch::new(Agent::Copilot);
+        p.state = Some(SessState::Idle);
+        let fallback = o.cwd.as_deref().and_then(repo_of);
+        p.repo = o.ws.name.or_else(|| o.ws.repo.clone()).or(fallback);
+        p.branch = o.ws.repo;
+        let ctx = HostCtx {
+            cwd: o.cwd,
+            inbox: Some(key.clone()),
+            state: Some(o.dir),
+            ..HostCtx::default()
+        };
+        tracing::info!("hooks: found open Copilot app session {key} again");
+        registry.apply(SessionEvent::Update {
+            key,
+            via: Via::Local,
+            patch: p,
+            ctx,
+        });
+    }
+}
+
 pub struct HookSource {
     pub socket: PathBuf,
     pub remote_socket: PathBuf,
@@ -116,6 +150,9 @@ impl AgentSource for HookSource {
             modules: self.modules,
             ota: self.ota,
         });
+        if let Some(root) = copilot_state::root(&std::collections::BTreeMap::new()) {
+            rediscover(&env.registry, &root, copilot_state::pid_alive);
+        }
         remote::spawn_remote_socket(&self.remote_socket, env.clone());
         let reg = Arc::clone(&env.registry);
         tokio::spawn(async move {
@@ -1367,6 +1404,53 @@ mod tests {
             (Some(SessState::Input), Some(InputSub::Approval))
         );
         assert_eq!(patch.repo.as_deref(), Some("proj"));
+    }
+
+    #[test]
+    fn open_app_sessions_are_found_again_and_a_known_one_is_left_alone() {
+        let state = std::env::temp_dir()
+            .join(format!("agentlink-rd-{}", std::process::id()))
+            .join("session-state");
+        for id in ["app1", "app2"] {
+            let d = state.join(id);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(
+                d.join("workspace.yaml"),
+                format!(
+                    "cwd: /w/{id}\nname: Name {id}\nrepository: o/crosspoint-agentlink\n\
+                     last_client_name: github/autopilot\n"
+                ),
+            )
+            .unwrap();
+            std::fs::write(d.join("events.jsonl"), "{}\n").unwrap();
+            std::fs::write(d.join("inuse.7.lock"), "").unwrap();
+        }
+        let reg = Registry::new(Trace::null());
+        // app2 fired a hook first: it is working, and stays so
+        let hook = |id: &str| {
+            json!({"agent": "copilot", "event": "preToolUse",
+                   "payload": {"sessionId": id, "cwd": format!("/w/{id}"), "toolName": "bash"}})
+        };
+        reg.apply(to_session_event(&hook("app2"), &Via::Local).unwrap());
+        rediscover(&reg, &state, |pid| pid == 7);
+
+        let app1 = reg.sid_of("copilot:app1").expect("found again");
+        let app2 = reg.sid_of("copilot:app2").unwrap();
+        let snap = reg.snapshot();
+        let s = |sid: u64| snap.iter().find(|s| s.sid == sid).unwrap();
+        assert_eq!(s(app1).st, Some(SessState::Idle));
+        assert_eq!(s(app1).repo.as_deref(), Some("Name app1"));
+        assert_eq!(s(app1).br.as_deref(), Some("crosspoint-agentlink"));
+        assert_eq!(s(app2).st, Some(SessState::Work));
+        let ctx = reg.host_ctx(app1).unwrap();
+        assert_eq!(ctx.inbox.as_deref(), Some("copilot:app1"));
+        assert_eq!(ctx.state.as_deref(), Some(state.join("app1").as_path()));
+
+        // its next hook updates the same session
+        reg.apply(to_session_event(&hook("app1"), &Via::Local).unwrap());
+        assert_eq!(reg.sid_of("copilot:app1"), Some(app1));
+        assert_eq!(reg.snapshot().len(), 2);
+        std::fs::remove_dir_all(state.parent().unwrap()).unwrap();
     }
 
     #[test]

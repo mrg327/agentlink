@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// What the watch shows of a Copilot session, from `workspace.yaml`.
 #[derive(Debug, Default, PartialEq)]
@@ -42,6 +43,102 @@ pub(crate) fn read(dir: &Path) -> Option<Workspace> {
 /// Whether Copilot has dropped the session: its directory is gone while `session-state` is there.
 pub(crate) fn gone(dir: &Path) -> bool {
     dir.parent().is_some_and(Path::is_dir) && !dir.exists()
+}
+
+/// The client the Copilot app runs its sessions as (`workspace.yaml` `last_client_name`).
+const APP_CLIENT: &str = "github/autopilot";
+
+/// At most this many sessions are found again at start, the most recently active first.
+pub(crate) const MAX_OPEN: usize = 16;
+
+/// A Copilot app session that is open now, found again when the daemon starts (issue 14).
+#[derive(Debug, PartialEq)]
+pub(crate) struct Open {
+    pub id: String,
+    pub dir: PathBuf,
+    pub cwd: Option<String>,
+    pub ws: Workspace,
+}
+
+/// The app's open sessions under `root`, the most recently active first (at most [`MAX_OPEN`]):
+/// run by the app (a terminal `copilot` is left to its own hooks, which carry the tty its replies
+/// need), held by a process `alive` says runs (`inuse.<pid>.lock`), and active within `max_idle`
+/// (`events.jsonl`).
+pub(crate) fn open_app_sessions(
+    root: &Path,
+    now: SystemTime,
+    max_idle: Duration,
+    alive: impl Fn(u32) -> bool,
+) -> Vec<Open> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(SystemTime, Open)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let id = e.file_name().to_str()?.to_owned();
+            let dir = self::dir(root, &id)?;
+            let active = std::fs::metadata(dir.join("events.jsonl"))
+                .and_then(|m| m.modified())
+                .ok()
+                .filter(|t| now.duration_since(*t).map_or(true, |age| age <= max_idle))?;
+            let text = std::fs::read_to_string(dir.join("workspace.yaml")).ok()?;
+            let fields = top_level(&text);
+            let client = fields
+                .get("last_client_name")
+                .or_else(|| fields.get("client_name"));
+            if client.map(String::as_str) != Some(APP_CLIENT) || !held(&dir, &alive) {
+                return None;
+            }
+            let cwd = fields.get("cwd").filter(|c| !c.is_empty()).cloned();
+            Some((
+                active,
+                Open {
+                    id,
+                    dir,
+                    cwd,
+                    ws: parse(&text),
+                },
+            ))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+    found.truncate(MAX_OPEN);
+    found.into_iter().map(|(_, o)| o).collect()
+}
+
+/// Whether a running process holds the session: Copilot keeps `inuse.<pid>.lock` in its directory.
+fn held(dir: &Path, alive: &impl Fn(u32) -> bool) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.filter_map(Result::ok).any(|e| {
+            e.file_name()
+                .to_str()
+                .and_then(|n| {
+                    n.strip_prefix("inuse.")?
+                        .strip_suffix(".lock")?
+                        .parse()
+                        .ok()
+                })
+                .is_some_and(|pid: u32| pid != 0 && alive(pid))
+        })
+    })
+}
+
+/// Whether process `pid` runs.
+#[cfg(unix)]
+#[expect(unsafe_code, reason = "kill(2) with signal 0 checks a pid")]
+pub(crate) fn pid_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: signal 0 only checks that the process exists and may be signalled
+    let ok = unsafe { libc::kill(pid, 0) } == 0;
+    ok || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn pid_alive(_pid: u32) -> bool {
+    false
 }
 
 fn parse(text: &str) -> Workspace {
@@ -200,5 +297,51 @@ mod tests {
             "no session-state, no verdict"
         );
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn only_open_recent_app_sessions_are_found_again() {
+        let root = std::env::temp_dir().join(format!("agentlink-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let session = |id: &str, client: &str, pid: u32| {
+            let d = root.join(id);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(
+                d.join("workspace.yaml"),
+                format!("id: {id}\ncwd: /w/{id}\nname: Name {id}\nlast_client_name: {client}\n"),
+            )
+            .unwrap();
+            std::fs::write(d.join("events.jsonl"), "{}\n").unwrap();
+            std::fs::write(d.join(format!("inuse.{pid}.lock")), "").unwrap();
+        };
+        session("app", "github/autopilot", 7);
+        session("cli", "github/cli", 7);
+        session("closed", "github/autopilot", 8);
+        std::fs::create_dir_all(root.join("bare")).unwrap();
+        let alive = |pid: u32| pid == 7;
+        let now = SystemTime::now();
+        let hour = Duration::from_hours(1);
+
+        let found = open_app_sessions(&root, now, hour, alive);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].id, "app");
+        assert_eq!(found[0].cwd.as_deref(), Some("/w/app"));
+        assert_eq!(found[0].ws.name.as_deref(), Some("Name app"));
+        assert_eq!(found[0].dir, root.join("app"));
+
+        let later = now + 2 * hour;
+        assert!(
+            open_app_sessions(&root, later, hour, alive).is_empty(),
+            "a session resting past the limit is left out"
+        );
+        assert!(open_app_sessions(&root.join("missing"), now, hour, alive).is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn this_process_is_alive() {
+        assert!(pid_alive(std::process::id()));
+        assert!(!pid_alive(u32::MAX));
     }
 }
