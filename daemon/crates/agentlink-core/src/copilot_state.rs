@@ -48,8 +48,9 @@ pub(crate) fn gone(dir: &Path) -> bool {
 /// The client the Copilot app runs its sessions as (`workspace.yaml` `last_client_name`).
 const APP_CLIENT: &str = "github/autopilot";
 
-/// At most this many sessions are found again at start, the most recently active first.
-pub(crate) const MAX_OPEN: usize = 16;
+/// At most this many sessions are found again at start, the most recently active first: below a
+/// reader's 15-session table, so sessions that fire hooks next still fit.
+pub(crate) const MAX_OPEN: usize = 12;
 
 /// A Copilot app session that is open now, found again when the daemon starts (issue 14).
 #[derive(Debug, PartialEq)]
