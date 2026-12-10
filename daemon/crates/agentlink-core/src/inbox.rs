@@ -73,7 +73,7 @@ impl Inbox {
             return Err(FocusError::Unsupported);
         }
         let mut filed = false;
-        {
+        let held = {
             let mut g = self.boxes();
             let b = g.entry(key.to_owned()).or_default();
             let mut rest = keys;
@@ -100,9 +100,14 @@ impl Inbox {
                     rest = &rest[1..];
                 }
             }
-        }
+            b.waiting > 0
+        };
         if filed {
-            tracing::info!("inbox: line sent for {key}");
+            if held {
+                tracing::info!("inbox: line sent for {key}, a held hook takes it");
+            } else {
+                tracing::info!("inbox: line sent for {key}, no hold: queued until the next hook");
+            }
             let queued = self
                 .boxes()
                 .get(key)

@@ -648,6 +648,7 @@ async fn inbox_reply<W: AsyncWrite + Unpin>(
     let inbox = crate::inbox::global();
     if event == "agentstop" && inbox.clear_stop(key) {
         // the turn stopped as asked; what was typed waits for the next hook
+        hold_log(env, key, "skipped", json!({"why": "stop"}));
         return json!({"decision": "none"});
     }
     if event == "pretooluse" {
@@ -667,14 +668,24 @@ async fn inbox_reply<W: AsyncWrite + Unpin>(
         }
         return r;
     }
-    if text.is_none() && event == "agentstop" && v["tty"].is_null() && env.broker.devices() > 0 {
+    let held = event == "agentstop" && text.is_none();
+    if held && !v["tty"].is_null() {
+        hold_log(env, key, "skipped", json!({"why": "terminal"}));
+    } else if held && env.broker.devices() == 0 {
+        hold_log(env, key, "skipped", json!({"why": "no device"}));
+    } else if held {
         let window = crate::window::answer_window(&crate::window::Ask {
             event: crate::window::COPILOT_STOP,
             cwd: v["payload"]["cwd"].as_str(),
             devices: env.broker.devices(),
             ..Default::default()
         });
-        if !window.is_zero() {
+        if window.is_zero() {
+            hold_log(env, key, "skipped", json!({"why": "window 0"}));
+        } else {
+            let window_ms = window.as_millis() as u64;
+            hold_log(env, key, "armed", json!({"window_ms": window_ms}));
+            let started = tokio::time::Instant::now();
             let line = format!("{}\n", json!({"window_ms": window.as_millis() as u64}));
             if w.write_all(line.as_bytes()).await.is_err() || w.flush().await.is_err() {
                 return Value::Null;
@@ -688,11 +699,27 @@ async fn inbox_reply<W: AsyncWrite + Unpin>(
                     t = &mut wait => break t,
                     _ = tick.tick() => {
                         if w.write_all(b"\n").await.is_err() || w.flush().await.is_err() {
+                            hold_log(env, key, "hook gone", json!({"after_ms": started.elapsed().as_millis() as u64}));
                             return Value::Null;
                         }
                     }
                 }
             };
+            let after_ms = started.elapsed().as_millis() as u64;
+            let outcome = if text.is_some() {
+                "reply"
+            } else if after_ms >= window_ms {
+                "expired"
+            } else {
+                // a dismissed card (Ack) or a Stop
+                "released"
+            };
+            hold_log(
+                env,
+                key,
+                outcome,
+                json!({"after_ms": after_ms, "window_ms": window_ms}),
+            );
         }
     }
     if event == "agentstop" {
@@ -713,6 +740,22 @@ async fn inbox_reply<W: AsyncWrite + Unpin>(
         None,
     );
     json!({"decision": "none", "reply": text})
+}
+
+/// The turn-end hold's decision for `key` (armed, skipped and why, reply, expired, released), in
+/// the log and the trace.
+fn hold_log(env: &ConnEnv, key: &str, outcome: &str, mut detail: Value) {
+    tracing::info!("inbox: hold {outcome} for {key} {detail}");
+    detail["outcome"] = json!(outcome);
+    env.trace.record(
+        "hook",
+        Dir::Internal,
+        "inbox_hold",
+        None,
+        None,
+        detail,
+        None,
+    );
 }
 
 /// A Copilot sub-agent's (the `task` tool) parent session id. Its hooks carry their own
@@ -2069,6 +2112,8 @@ mod tests {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let rig = rig();
         let _linked = rig.broker.link();
+        let tdir = std::env::temp_dir().join(format!("agentlink-hold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tdir);
         let env = Arc::new(ConnEnv {
             jobs: Arc::new(crate::jobs::Jobs::new(
                 Arc::clone(&rig.registry),
@@ -2076,7 +2121,7 @@ mod tests {
             )),
             registry: Arc::clone(&rig.registry),
             broker: Arc::clone(&rig.broker),
-            trace: rig.trace.clone(),
+            trace: Trace::new(tdir.join("trace"), tdir.join("audit.jsonl")),
             status: Arc::new(|| json!({})),
             token_file: "/nonexistent/agentlink-test/remote.token".into(),
             home: "/nonexistent/agentlink-test".into(),
@@ -2166,5 +2211,32 @@ mod tests {
             vec![json!({"decision": "none"})],
             "no device: nobody can reply, no wait"
         );
+        // every hold decision is traced
+        let holds: Vec<Value> = std::fs::read_dir(tdir.join("trace"))
+            .unwrap()
+            .flat_map(|e| {
+                std::fs::read_to_string(e.unwrap().path())
+                    .unwrap()
+                    .lines()
+                    .map(String::from)
+                    .collect::<Vec<_>>()
+            })
+            .map(|l| serde_json::from_str::<Value>(&l).unwrap())
+            .filter(|l| l["kind"] == "inbox_hold")
+            .map(|l| l["msg"].clone())
+            .collect();
+        let outcomes: Vec<&str> = holds
+            .iter()
+            .map(|m| m["outcome"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            outcomes,
+            ["armed", "reply", "armed", "released", "skipped", "skipped"],
+            "{holds:?}"
+        );
+        assert!(holds[0]["window_ms"].as_u64().unwrap() > 0);
+        assert_eq!(holds[4]["why"], "stop");
+        assert_eq!(holds[5]["why"], "no device");
+        let _ = std::fs::remove_dir_all(&tdir);
     }
 }
