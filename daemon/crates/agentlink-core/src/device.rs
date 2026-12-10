@@ -173,6 +173,14 @@ impl Conn {
         } else if self.privacy == Privacy::Meta {
             s.lp = s.lp.map(|_| String::new());
         }
+        // the error that ended the turn: proto 0.31, agent content (`…` under meta: the turn failed)
+        if self.peer_minor < ERROR_MINOR {
+            s.er = None;
+        } else if self.privacy == Privacy::Meta {
+            s.er =
+                s.er.take()
+                    .map(|e| if e.is_empty() { e } else { "…".into() });
+        }
         if self.privacy == Privacy::Meta {
             s.sum = None;
             // which pull request a session works on says what it works on
@@ -257,6 +265,10 @@ impl Conn {
             // the questions: proto 0.18; an older device answers by `opts` or not at all
             if self.peer_minor < ANSWER_MINOR {
                 a.qs = None;
+            }
+            // the review body and the agent's note: proto 0.30 (REVIEW.md)
+            if self.peer_minor < REVIEW_MINOR {
+                (a.rv, a.rl, a.note, a.la, a.lr) = (None, None, None, None, None);
             }
         }
         if let Message::Clear(cl) = &mut msg {
@@ -400,6 +412,11 @@ const POWER_MINOR: u64 = 19;
 /// `power` spans (proto 0.29): each one stored is answered with a `result` (`re` = its id), so the
 /// device knows it can drop it; one sent again is answered and not stored twice.
 const SPAN_MINOR: u64 = 29;
+/// Review bodies and notes (REVIEW.md): `attention.rv` / `rl` / `note` / `la` / `lr`, `cmd review`
+/// and `detail.rv` need proto 0.30.
+const REVIEW_MINOR: u64 = 30;
+/// The error text that ended a turn (session `er`).
+const ERROR_MINOR: u64 = 31;
 
 /// `action_dictate` on an attention, and `dictate` naming its `rid`, need proto 0.8.
 const DICTATE_MINOR: u64 = 8;
@@ -1141,6 +1158,7 @@ async fn handle(
             None => Ok(()),
         },
         Message::Cmd(cmd) if cmd.op == CmdOp::Detail => detail_cmd(shared, c, env.id, &cmd).await,
+        Message::Cmd(cmd) if cmd.op == CmdOp::Review => review_cmd(shared, c, env.id, &cmd).await,
         Message::Cmd(cmd) if cmd.op == CmdOp::Graph => {
             let graph = cmd.sid.and_then(|sid| shared.registry.graph(sid));
             match graph {
@@ -1287,6 +1305,54 @@ async fn detail_cmd(shared: &CoreCtx, c: &mut Conn, id: u64, cmd: &Cmd) -> Resul
                     off: Some(at as u64),
                     total: Some(total),
                     lm,
+                    rv: None,
+                };
+                c.send(None, Message::Detail(d)).await?;
+            }
+            CmdResult::ok()
+        }
+        Err((err, msg)) => fail(err, msg),
+    };
+    c.send(Some(id), Message::Result(res)).await
+}
+
+/// `cmd review {rid, arg: off}` (proto 0.30, REVIEW.md): the review body of an open request from
+/// byte `off`, as `detail` chunks that carry `rv`, then one `result`. Refused where `cmd detail` is
+/// (privacy `meta`), and below proto 0.30.
+async fn review_cmd(shared: &CoreCtx, c: &mut Conn, id: u64, cmd: &Cmd) -> Result<()> {
+    let off = match cmd.arg {
+        None => Some(0),
+        Some(Arg::Uint(o)) => usize::try_from(o).ok(),
+        Some(_) => None,
+    };
+    let res = if c.peer_minor < REVIEW_MINOR {
+        Err((ResultErr::Unsupported, "review needs proto 0.30"))
+    } else if !preview_allowed(c.privacy) {
+        Err((ResultErr::Denied, "content is withheld"))
+    } else {
+        match (cmd.rid, off) {
+            (None, _) => Err((ResultErr::Denied, "rid required")),
+            (Some(rid), off) => shared
+                .broker
+                .review(rid)
+                .and_then(|(sid, kind, body)| match off {
+                    Some(o) if body.is_char_boundary(o) => Ok((rid, sid, kind, body, o)),
+                    _ => Err((ResultErr::Denied, "bad offset")),
+                }),
+        }
+    };
+    let res = match res {
+        Ok((rid, sid, kind, body, off)) => {
+            let total = body.len() as u64;
+            for (at, chunk) in chunks(&body, off, crate::broker::DETAIL_CHUNK) {
+                let d = Detail {
+                    rid: Some(rid),
+                    sid: Some(sid),
+                    text: chunk.to_owned(),
+                    off: Some(at as u64),
+                    total: Some(total),
+                    lm: None,
+                    rv: Some(u64::from(kind)),
                 };
                 c.send(None, Message::Detail(d)).await?;
             }
@@ -2742,6 +2808,8 @@ mod tests {
             notice: false,
             standing: None,
             questions: Vec::new(),
+            review: None,
+            note: None,
         };
         let (rid, wait) = shared.broker.open(req(vec![]));
         let mut d = spawn_link(&shared);
@@ -2871,6 +2939,8 @@ mod tests {
             notice: false,
             standing: None,
             questions: Vec::new(),
+            review: None,
+            note: None,
         }
     }
 
@@ -3219,6 +3289,150 @@ mod tests {
         assert_eq!(r.err, Some(ResultErr::Denied));
     }
 
+    /// An Edit approval whose new text is `lines` lines long, with the agent's note (REVIEW.md).
+    fn edit_req(lines: usize) -> crate::broker::Request {
+        let new: Vec<String> = (0..lines)
+            .map(|i| format!("let v{i} = {i}; // é"))
+            .collect();
+        let payload = json!({"tool_name": "Edit", "tool_input": {"file_path": "src/a.rs",
+            "old_string": "let v0 = 0;", "new_string": new.join("\n"),
+            "description": "Number the values"}});
+        crate::broker::request_of(
+            1,
+            "claude:s".into(),
+            "claude",
+            "PermissionRequest",
+            &payload,
+            std::time::Duration::from_mins(1),
+        )
+        .unwrap()
+    }
+
+    fn review_cmd_bytes(id: u64, rid: u64, off: u64) -> Vec<u8> {
+        cmd_bytes(
+            id,
+            cmd(CmdOp::Review, Some(rid), Some(Arg::Uint(off)), None),
+        )
+    }
+
+    #[tokio::test]
+    async fn the_review_reaches_only_0_30() {
+        let shared = shared();
+        let (rid, _w) = shared.broker.open(edit_req(3));
+        let mut old = linked(&shared, 29).await;
+        let mut new = linked(&shared, 30).await;
+        let Message::Attention(a) = old.next().await.msg else {
+            panic!()
+        };
+        assert_eq!(
+            (a.rv, a.rl, a.note.as_deref(), a.la, a.lr),
+            (None, None, None, None, None),
+            "a 0.29 device gets none of keys 17-21"
+        );
+        old.to_daemon.send(review_cmd_bytes(5, rid, 0)).unwrap();
+        let (none, r) = detail_chunks(&mut old).await;
+        assert!(none.is_empty());
+        assert_eq!(r.err, Some(ResultErr::Unsupported));
+        let Message::Attention(a) = new.next().await.msg else {
+            panic!()
+        };
+        let body =
+            "src/a.rs\n@\n-let v0 = 0;\n+let v0 = 0; // é\n+let v1 = 1; // é\n+let v2 = 2; // é\n";
+        assert_eq!(a.rv, Some(u64::from(ReviewKind::Diff)));
+        assert_eq!(a.rl, Some(body.len() as u64));
+        assert_eq!(a.note.as_deref(), Some("Number the values"));
+        assert_eq!((a.la, a.lr), (Some(3), Some(1)));
+        new.to_daemon.send(review_cmd_bytes(6, rid, 0)).unwrap();
+        let (chunks, r) = detail_chunks(&mut new).await;
+        assert!(r.ok);
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].text, body);
+        assert_eq!(
+            (chunks[0].rid, chunks[0].off, chunks[0].total, chunks[0].rv),
+            (Some(rid), Some(0), Some(body.len() as u64), Some(1))
+        );
+        // a request's own text is still a detail without rv
+        new.to_daemon
+            .send(cmd_bytes(
+                7,
+                cmd(CmdOp::Detail, Some(rid), Some(Arg::Uint(0)), None),
+            ))
+            .unwrap();
+        let (chunks, r) = detail_chunks(&mut new).await;
+        assert!(r.ok);
+        assert!(chunks.iter().all(|c| c.rv.is_none()));
+    }
+
+    #[tokio::test]
+    async fn a_long_review_comes_in_chunks_with_rv_from_any_boundary() {
+        let shared = shared();
+        let (rid, _w) = shared.broker.open(edit_req(120));
+        let (_, _, body) = shared.broker.review(rid).unwrap();
+        assert!(body.len() > 2 * crate::broker::DETAIL_CHUNK && body.len() <= 4096);
+        let mut d = linked(&shared, 30).await;
+        let _att = d.next().await;
+        d.to_daemon.send(review_cmd_bytes(5, rid, 0)).unwrap();
+        let (chunks, r) = detail_chunks(&mut d).await;
+        assert!(r.ok);
+        assert!(chunks.len() >= 3);
+        assert!(chunks
+            .iter()
+            .all(|c| c.rv == Some(1) && c.text.len() <= 1024));
+        assert_eq!(
+            chunks.iter().map(|c| c.text.as_str()).collect::<String>(),
+            body
+        );
+        // from a later offset; an offset inside a character is denied
+        let at = chunks[1].off.unwrap();
+        d.to_daemon.send(review_cmd_bytes(6, rid, at)).unwrap();
+        let (rest, r) = detail_chunks(&mut d).await;
+        assert!(r.ok);
+        assert_eq!(rest[0].off, Some(at));
+        let inside = body.find('é').unwrap() as u64 + 1;
+        d.to_daemon.send(review_cmd_bytes(7, rid, inside)).unwrap();
+        let (none, r) = detail_chunks(&mut d).await;
+        assert!(none.is_empty());
+        assert_eq!(r.err, Some(ResultErr::Denied));
+    }
+
+    #[tokio::test]
+    async fn a_review_is_stale_when_gone_and_denied_without_a_body_or_under_meta() {
+        let shared = shared();
+        let mut d = linked(&shared, 30).await;
+        // unknown rid
+        d.to_daemon.send(review_cmd_bytes(5, 4242, 0)).unwrap();
+        let (none, r) = detail_chunks(&mut d).await;
+        assert!(none.is_empty());
+        assert_eq!(r.err, Some(ResultErr::Stale));
+        // a shell command has no review body (only its note)
+        let (rid, _w) = shared.broker.open(long_req("npm test", 60));
+        let _att = d.next().await;
+        d.to_daemon.send(review_cmd_bytes(6, rid, 0)).unwrap();
+        let (none, r) = detail_chunks(&mut d).await;
+        assert!(none.is_empty());
+        assert_eq!(r.err, Some(ResultErr::Denied));
+        // privacy meta: refused, nothing sent
+        let (rid, _w2) = shared.broker.open(edit_req(2));
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (tx, mut out) = mpsc::unbounded_channel();
+        let mut c = test_conn(30);
+        c.link = Box::new(ChanLink { rx, tx });
+        c.privacy = Privacy::Meta;
+        review_cmd(
+            &shared,
+            &mut c,
+            3,
+            &cmd(CmdOp::Review, Some(rid), None, None),
+        )
+        .await
+        .unwrap();
+        let env = Envelope::from_bytes(&out.recv().await.unwrap()).unwrap();
+        let Message::Result(r) = env.msg else {
+            panic!("no review under meta, got {:?}", env.msg)
+        };
+        assert_eq!(r.err, Some(ResultErr::Denied));
+    }
+
     /// Ends the turn of session `claude:s` with `text` as its last message (LAST-MESSAGE.md).
     fn stop_with(shared: &CoreCtx, text: &str) {
         use crate::registry::{LastMsg, SessionEvent, SessionPatch};
@@ -3262,6 +3476,24 @@ mod tests {
         // the clear still clears
         (s.lm, s.ll, s.lp) = (Some(0), Some(0), Some(String::new()));
         assert_eq!(c.for_peer(s.clone()).lp.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_turns_error_reaches_only_0_31_and_only_its_existence_under_meta() {
+        let mut s = Session::delta(1);
+        s.er = Some("API Error: 529 Overloaded".into());
+        let mut c = test_conn(30);
+        assert_eq!(c.for_peer(s.clone()).er, None);
+        c.peer_minor = 31;
+        assert_eq!(c.for_peer(s.clone()), s);
+        c.privacy = Privacy::Meta;
+        assert_eq!(c.for_peer(s.clone()).er.as_deref(), Some("…"));
+        s.er = Some(String::new());
+        assert_eq!(
+            c.for_peer(s.clone()).er.as_deref(),
+            Some(""),
+            "the clear still clears"
+        );
     }
 
     #[tokio::test]

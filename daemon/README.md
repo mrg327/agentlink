@@ -113,6 +113,22 @@ docs/design/PRESENCE.md. The daemon asks whether the user is at the keyboard (sc
 
 Which finished sessions buzz on the watch (PROTOCOL §6j, issue 20261126-27b7). `~/.agentlink/notify` (or `AGENTLINK_NOTIFY`) holds `all`, the default: every turn of 30 s or more that ends done, every error, and the sessions armed with Notify; or `armed`: only armed sessions, jobs and the session open on the watch, as before. `agentlink notify [all|armed]` writes the file and prints the setting; `agentlink status` prints it too (`notify:`, and `--json`). The daemon reads it at every welcome and before every delta that enters done / error, and sends it as `device_cfg.done_buzz` to watches with proto 0.25 (`notify.rs`, gate `NOTIFY_MINOR`); the watch applies the 30 s minimum itself. End to end: `uv run --with cbor2 --with websockets python daemon/tools/notify_e2e.py "$PWD"`.
 
+## Review bodies
+
+What a device may read before it answers a request (PROTOCOL §4 and §5, proto 0.30,
+docs/design/REVIEW.md, issue 20261209-d672; `agentlink-core/src/review.rs`). For a Claude Code
+`Edit`, `MultiEdit` or `Write` the daemon builds a line diff of the text the tool call carries (the
+path, `@` for each hunk, then lines marked ` `, `-`, `+` and `~ n` for lines left out), for an
+`ExitPlanMode` with a string `plan` the plan's cleaned text, and titles that card "Review plan".
+The attention carries the kind (`rv`), the length (`rl`) and for a diff the line counts (`la`, `lr`);
+a device fetches the body with `cmd review` in `detail` chunks marked `rv`. Copilot CLI's `edit` and
+`create` calls that carry their text are reviewed the same way. Any request may carry the agent's
+own `description` of the call as its `note` (120 bytes; a web fetch's `prompt`). Nothing is read
+from disk; a body is at most 4096 bytes, cut at a line end with a last `~ n`. The note and the body
+are content: `cmd review` is refused under privacy `meta`, and devices below 0.30 get none of it
+(gate `REVIEW_MINOR`). End to end: `uv run --with cbor2 --with websockets python
+daemon/tools/review_e2e.py "$PWD"`.
+
 ## Quick replies on the keyboard
 
 Tiles of stock phrases on a device keyboard (PROTOCOL §6a, proto 0.28, issue 20261207-82c5;

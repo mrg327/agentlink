@@ -1,4 +1,4 @@
-; agentlink protocol 0.29, the base. Normative together with the extensions in ext/*.cddl
+; agentlink protocol 0.31, the base. Normative together with the extensions in ext/*.cddl
 ; (protocol/README.md): a codec is generated from this file plus the extensions its device claims.
 ; The version is [major, minor] in hello and welcome; its history is the comment above
 ; hello_major_l_minor in the StopWatch firmware's link_tx.c (its components/core/src).
@@ -67,7 +67,7 @@ empty = {}
 
 ; ───────────────────────── handshake ─────────────────────────
 hello = {
-  0 => [major: uint, minor: uint],   ; proto  [0, 29] today; the daemon gates on the peer's minor
+  0 => [major: uint, minor: uint],   ; proto  [0, 30] today; the daemon gates on the peer's minor
   1 => device_info,                  ; dev
   2 => caps,                         ; caps
   ? 3 => uint                       ; batt_pct
@@ -245,8 +245,11 @@ session = {
                             ;       message (never reused in a daemon run); 0 = none. Keys 36-38 only to devices with
                             ;       proto >= 0.18. The whole text: cmd_op_detail {sid, arg: off} with no rid
   ? 37 => uint,             ; ll    its length in bytes as the reader shows it (markdown cleaned, <= 4096)
-  ? 38 => tstr              ; lp    its start, one paragraph, <= 160 bytes; "" under privacy meta (agent content:
+  ? 38 => tstr,             ; lp    its start, one paragraph, <= 160 bytes; "" under privacy meta (agent content:
                             ;       the trace shows <private>)
+  ? 39 => tstr              ; er    the error that ended the turn (proto 0.31): its text, <= 120 bytes, sent with the
+                            ;       delta that enters error and kept (through the ack's idle) until the next prompt,
+                            ;       which clears it (""); "…" under privacy meta. Only to devices with proto >= 0.31
 }
 perm_mode = perm_mode_default / perm_mode_plan / perm_mode_accept_edits / perm_mode_auto /
   perm_mode_dont_ask / perm_mode_bypass
@@ -313,9 +316,18 @@ attention = {
   ? 14 => uint,          ; scope  where it is saved, a rule_scope value. A uint, not the enum, so that a value a
                          ;        device does not know drops the rule, not the whole request
   ? 15 => bool,          ; wide   the rule ends in a wildcard: it matches more than this exact request
-  ? 16 => [1*4 ask_q]    ; qs     an agent's multiple-choice questions (Claude Code AskUserQuestion; proto 0.18,
+  ? 16 => [1*4 ask_q],   ; qs     an agent's multiple-choice questions (Claude Code AskUserQuestion; proto 0.18,
                          ;        LAST-MESSAGE.md): the device answers them all at once with cmd_op_answer. Only
                          ;        to devices with proto >= 0.18; an older device gets title / text / opts as before
+  ? 17 => uint,          ; rv     what the device may read before it answers, a review_kind value (proto 0.30,
+                         ;        REVIEW.md). A uint, not the enum, so that a kind a device does not know costs
+                         ;        the review, not the request. Keys 17-21 only to devices with proto >= 0.30
+  ? 18 => uint,          ; rl     the review body's length in bytes (<= 4096); the device fetches it with
+                         ;        cmd_op_review. Always with rv
+  ? 19 => tstr,          ; note   the agent's own description of this call, <= 120 bytes. Agent content: sent
+                         ;        where `text` is
+  ? 20 => uint,          ; la     lines the edit under review adds; with rv = review_kind_diff
+  ? 21 => uint           ; lr     lines it removes; with rv = review_kind_diff
 }
 ; One question of `qs`: header (<= 16 bytes), the question (<= 160 bytes), its options, and whether several
 ; may be picked. The device may also offer a free answer ("Other") by dictation.
@@ -329,6 +341,11 @@ ask_opt = {
   0 => tstr,             ; l     label (<= 48 bytes), what the agent receives
   ? 1 => tstr            ; d     description (<= 120 bytes), readable on the device
 }
+; What a request's review body holds (attention `rv`, detail `rv`; proto 0.30, REVIEW.md).
+review_kind = review_kind_diff / review_kind_plan
+review_kind_diff = 1     ; a line diff: the path, then lines marked '@', ' ', '-', '+', '~' (REVIEW.md)
+review_kind_plan = 2     ; prose: a plan to approve
+
 rule_scope = rule_scope_session / rule_scope_project
 rule_scope_session = 0   ; this session only (Claude Code destination "session")
 rule_scope_project = 1   ; this project, the user's own .claude/settings.local.json ("localSettings")
@@ -380,7 +397,8 @@ cmd_arg = uint / tstr / scroll_arg
 cmd_op = cmd_op_focus / cmd_op_ack / cmd_op_snooze / cmd_op_approve / cmd_op_deny /
   cmd_op_reply / cmd_op_cancel / cmd_op_detail / cmd_op_notify_done / cmd_op_quiet / cmd_op_scroll /
   cmd_op_type / cmd_op_dictate / cmd_op_kb_pick / cmd_op_kb_del / cmd_op_kb_send / cmd_op_kb_end /
-  cmd_op_rerun / cmd_op_unqueue / cmd_op_answer / cmd_op_pointer / cmd_op_graph / cmd_op_kb_reply
+  cmd_op_rerun / cmd_op_unqueue / cmd_op_answer / cmd_op_pointer / cmd_op_graph / cmd_op_review /
+  cmd_op_kb_reply
 cmd_op_focus = 0    ; with a `rid` (proto 0.11): also hand that request back to the terminal at once
 cmd_op_ack = 1
 cmd_op_snooze = 2
@@ -409,6 +427,8 @@ cmd_op_pointer = 20 ; extension pointer, Trackpad (proto 0.20, EXPERIMENTS.md): 
                     ; pointer backend) or `denied` (the OS refused, e.g. macOS Accessibility not granted)
 cmd_op_graph = 21   ; extension graph, Agent graph (proto 0.22, GRAPH.md): send session `sid`'s graph as one `graph` message (a reply
                     ; to this cmd). `result` only on failure: `stale` for a session that is gone
+cmd_op_review = 22  ; send request `rid`'s review body from byte `arg` (0 = from the start) as detail chunks
+                    ; that carry `rv`; a result follows the last (proto 0.30, REVIEW.md). Only to a daemon >= 0.30
 cmd_op_kb_reply = 32 ; extension keys (proto 0.28): put quick-reply tile `arg` of the latest kb_replies into
                      ; the line (after a space when it is not empty); kb_send sends it. Only to a daemon >= 0.28
 
@@ -446,7 +466,9 @@ detail = {
   2 => tstr,     ; text   this chunk
   ? 3 => uint,   ; off    byte offset of this chunk in the full text
   ? 4 => uint,   ; total  the full text's length in bytes (<= 4096)
-  ? 5 => uint    ; lm     with no rid (proto 0.18): the id of the session's last message this chunk is from
+  ? 5 => uint,   ; lm     with no rid (proto 0.18): the id of the session's last message this chunk is from
+  ? 6 => uint    ; rv     this chunk is part of request `rid`'s review body (its review_kind; proto 0.30); absent
+                 ;        on a chunk of the request's text or of a last message
 }
 
 

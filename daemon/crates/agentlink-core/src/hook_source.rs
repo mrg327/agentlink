@@ -777,6 +777,7 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
             p.ask = Some(Default::default()); /* the question was answered (or moved past) */
             p.turn = Turn::Prompt;
             p.last = LastMsg::Clear; /* it described a turn that is over */
+            p.error = Some(String::new()); /* so did the last turn's error */
         }
         "posttooluse" | "posttoolusefailure" => {
             p.state = Some(SessState::Work);
@@ -828,7 +829,10 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
                 }
             }
         }
-        "erroroccurred" | "stopfailure" => p.state = Some(SessState::Error),
+        "erroroccurred" | "stopfailure" => {
+            p.state = Some(SessState::Error);
+            p.error = error_text(payload);
+        }
         // Copilot's fires before every tool call: it needs the user only when the watch holds it
         "permissionrequest" if agent_name == "copilot" && v["held"].as_bool() != Some(true) => {
             return None
@@ -902,6 +906,22 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
         patch: p,
         ctx,
     })
+}
+
+/// The text of the error that ended a turn: Claude Code's `StopFailure` carries the API error string
+/// as `last_assistant_message` (and its type in `error`), Copilot's `errorOccurred` `error.message`,
+/// pi's `StopFailure` `error`. Runs of whitespace fold to one space. `None` when there is none.
+fn error_text(payload: &Value) -> Option<String> {
+    [
+        &payload["last_assistant_message"],
+        &payload["error"]["message"],
+        &payload["error_details"],
+        &payload["error"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+    .find(|t| !t.is_empty())
 }
 
 /// Whether the tool that just ended succeeded.
@@ -1894,6 +1914,43 @@ mod tests {
             (last.st, last.fc, last.la, last.lr),
             (Some(SessState::Error), Some(1), Some(1), Some(1))
         );
+        assert_eq!(
+            last.er.as_deref(),
+            Some("rate_limit"),
+            "an error type alone is its text"
+        );
+        // the error's text rides on the delta that enters error and lasts until the next prompt
+        feed(&reg, &cl("UserPromptSubmit", json!({})));
+        let msg = "API Error: 529   Overloaded.\n Try again later.";
+        feed(
+            &reg,
+            &cl(
+                "StopFailure",
+                json!({"error":"server_error","last_assistant_message": msg}),
+            ),
+        );
+        let last = drain(&mut rx).pop().unwrap();
+        assert_eq!(
+            (last.st, last.er.as_deref()),
+            (
+                Some(SessState::Error),
+                Some("API Error: 529 Overloaded. Try again later.")
+            )
+        );
+        assert_eq!(reg.snapshot()[0].er.as_deref(), last.er.as_deref());
+        feed(&reg, &cl("UserPromptSubmit", json!({})));
+        assert_eq!(drain(&mut rx).pop().unwrap().er.as_deref(), Some(""));
+        assert_eq!(reg.snapshot()[0].er, None);
+        // Copilot's errorOccurred and pi's StopFailure name theirs elsewhere
+        assert_eq!(
+            error_text(&json!({"error": {"message": "boom", "name": "Error"}})).as_deref(),
+            Some("boom")
+        );
+        assert_eq!(
+            error_text(&json!({"error": "  no  key "})).as_deref(),
+            Some("no key")
+        );
+        assert_eq!(error_text(&json!({"error": ""})), None);
         // Copilot's payloads are not tallied
         let reg = Registry::new(Trace::null());
         let mut rx = reg.subscribe().1;

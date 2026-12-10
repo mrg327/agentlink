@@ -1,0 +1,14 @@
+{
+  "desc": "Delta: session 3's turn ended in an API error, with its text (proto 0.31)",
+  "symbolic": {
+    "t": "session_upd",
+    "id": 32,
+    "b": {
+      "sid": 3,
+      "st": "error",
+      "tst": 1793995300,
+      "er": "API Error: 529 Overloaded"
+    }
+  },
+  "cbor_hex": "a3000401182003a400030203081a6aee322418277819415049204572726f723a20353239204f7665726c6f61646564"
+}

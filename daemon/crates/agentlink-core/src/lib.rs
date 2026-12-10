@@ -59,6 +59,7 @@ mod prompt;
 mod queue;
 mod registry;
 mod remote;
+mod review;
 mod scroll;
 mod source;
 mod standing;

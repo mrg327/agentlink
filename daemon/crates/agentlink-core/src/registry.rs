@@ -60,6 +60,8 @@ pub struct SessionPatch {
     pub turn: Turn,
     /// The agent's last message (LAST-MESSAGE.md, lastmsg.rs).
     pub last: LastMsg,
+    /// The error that ended the turn (session `er`, proto 0.31): its text; "" clears it (a new prompt).
+    pub error: Option<String>,
 }
 
 /// What an event did to the session's last message.
@@ -115,6 +117,7 @@ impl SessionPatch {
             turn: Turn::None,
             step: Step::None,
             last: LastMsg::Keep,
+            error: None,
         }
     }
 }
@@ -258,6 +261,9 @@ pub fn now_unix() -> u64 {
         .map(|d| d.as_secs())
         .unwrap_or(0)
 }
+
+/// Bytes of a turn's error text a session keeps (session `er`).
+pub const ERROR_MAX: usize = 120;
 
 pub fn clip(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
@@ -627,6 +633,19 @@ impl Registry {
                 changed = true;
             }
             _ => {}
+        }
+        // the error that ended the turn: kept through the ack's idle until the next prompt
+        if let Some(e) = p.error {
+            let e = clip(&e, ERROR_MAX);
+            if e.is_empty() {
+                if s.er.take().is_some_and(|o| !o.is_empty()) {
+                    d.er = Some(String::new());
+                    changed = true;
+                }
+            } else if s.er.as_deref() != Some(e.as_str()) {
+                (s.er, d.er) = (Some(e.clone()), Some(e));
+                changed = true;
+            }
         }
         if matches!(d.st, Some(SessState::Done | SessState::Error)) {
             s.seen = Some(false);
