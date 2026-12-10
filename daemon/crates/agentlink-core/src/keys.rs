@@ -12,7 +12,9 @@
 //! type another": `Words` keeps what was typed and says how many backspaces an edit needs. An edit
 //! is one `send-text` (the backspaces and the text together). A space tap types nothing: the space
 //! goes in with the next word. Until then the line ends in it and a delete takes it back, so the
-//! device's box and the terminal show the same text at every step (issue 20261207-0ffb).
+//! device's box and the terminal show the same text at every step (issue 20261207-0ffb). After a
+//! one-character delete that leaves the line ending in a word, the next taps extend that word
+//! (issue 20261208-592a): the line shows no space, so none is typed.
 //!
 //! Taps: a tap stroke is a letter of the current tap-word. Each tap re-decodes the whole run of taps
 //! (`decode_taps_with`) and replaces the word it typed before, so the word being tapped is always
@@ -262,6 +264,70 @@ impl Comp {
     fn reset_glue(&mut self) {
         self.prefix.clear();
         self.glue = false;
+    }
+
+    /// After a one-character delete leaves the line ending in a word (a trim, or a pending space
+    /// taken back), the next taps extend that word instead of starting one after a space (issue
+    /// 20261208-592a). The word's trailing letters become the tap run again, as taps at their
+    /// keys' centres, so they are spelled as typed and the candidates are for the whole word; what
+    /// precedes them (`check_dram.` in `check_dram.p`) is the glued `prefix`. A word that ends in
+    /// no letter of this layout is glued to, as after a symbol tap. Returns the candidates for the
+    /// word as it stands, the word first.
+    async fn reopen(&mut self) -> Vec<String> {
+        self.end_tap_run();
+        self.reset_glue();
+        let Some(word) = self.words.0.last().cloned() else {
+            return Vec::new();
+        };
+        let Some(engine) = self.engine().await else {
+            return Vec::new();
+        };
+        let mut taps: Vec<Point> = {
+            let Ok(e) = engine.lock() else {
+                return Vec::new();
+            };
+            let keys = e.decoder.layout().keys();
+            word.chars()
+                .rev()
+                .map_while(|ch| {
+                    keys.iter()
+                        .find(|k| k.cp == ch as u32 && is_letter(k.cp))
+                        .map(|k| Point {
+                            x: k.x + k.w / 2,
+                            y: k.y + k.h / 2,
+                            t_ms: 0,
+                        })
+                })
+                .collect()
+        };
+        taps.reverse();
+        // the byte where the trailing letters start
+        let split = match taps.len().checked_sub(1) {
+            Some(n) => word.char_indices().rev().nth(n).map_or(0, |(i, _)| i),
+            None => word.len(),
+        };
+        let (prefix, rest) = word.split_at(split);
+        prefix.clone_into(&mut self.prefix);
+        if taps.is_empty() {
+            self.glue = true;
+            return Vec::new();
+        }
+        let rest = rest.to_owned();
+        self.taps.clone_from(&taps);
+        self.tap_open = true;
+        let prev = self
+            .words
+            .0
+            .len()
+            .checked_sub(2)
+            .map(|i| self.words.0[i].clone());
+        let lit = self.literal(true);
+        let mut cands = decode(engine, prev, Some(taps), Vec::new(), lit).await;
+        // the word on screen is candidate 0 whatever the decoder thinks of it
+        cands.retain(|c| *c != rest);
+        cands.insert(0, rest);
+        cands.truncate(CANDS);
+        cands
     }
 
     fn reply(
@@ -926,8 +992,9 @@ impl KeysLink {
 
     /// `kb_del` with `arg` 1 (proto 0.27): one character. In an open tap run the last tap is
     /// dropped and the run decoded again, so the word and the candidates follow the taps left;
-    /// otherwise the last word loses its last character literally and the next stroke starts a
-    /// new word. A word that empties goes with the space before it.
+    /// otherwise the last word loses its last character literally. Either way, and after a
+    /// pending space is taken back, the next taps extend the word (`Comp::reopen`); a swipe
+    /// still starts a new word. A word that empties goes with the space before it.
     async fn del_char(
         &mut self,
         term: &Arc<dyn Terminal>,
@@ -942,9 +1009,13 @@ impl KeysLink {
             return (CmdResult::ok(), Some(shown));
         }
         // the space just tapped: it was never typed, so only the line changes; the last word's
-        // candidates stay pickable, as they were before the space
+        // candidates stay pickable, as they were before the space, and the next taps extend it
         if comp.space {
             comp.space = false;
+            let cands = comp.reopen().await;
+            if comp.last_cands.is_empty() {
+                comp.last_cands = cands;
+            }
             let shown = comp.reply(seq, comp.last_cands.clone(), None, None);
             return (CmdResult::ok(), Some(shown));
         }
@@ -1008,19 +1079,18 @@ impl KeysLink {
         };
         match comp.apply(term, t, &edit).await {
             Ok(()) => {
-                match short {
-                    Some(w) => comp.words.set_last(w),
-                    None => {
-                        comp.words.0.pop();
-                    }
-                }
-                comp.end_tap_run();
-                comp.reset_glue();
-                comp.last_cands.clear();
-                (
-                    CmdResult::ok(),
-                    Some(comp.reply(seq, Vec::new(), None, None)),
-                )
+                let cands = if let Some(w) = short {
+                    comp.words.set_last(w);
+                    comp.reopen().await
+                } else {
+                    comp.words.0.pop();
+                    comp.end_tap_run();
+                    comp.reset_glue();
+                    Vec::new()
+                };
+                comp.last_cands.clone_from(&cands);
+                let typed = (!cands.is_empty()).then_some(0);
+                (CmdResult::ok(), Some(comp.reply(seq, cands, typed, None)))
             }
             Err((e, m)) => (fail(e, &m), None),
         }
@@ -1552,6 +1622,171 @@ mod tests {
         check(shown.unwrap().line, &fake, picked.trim_end());
     }
 
+    /// Issue 20261208-592a, hardware: `kbtest` ⌫⌫ `st` typed `kbte st`, and `agentlink` space ⌫
+    /// `json` typed `agentlink json`. After a trim or a space taken back the line ends in the word,
+    /// so the next taps extend it, the candidates are for the whole word, and a pick replaces the
+    /// whole word. The terminal holds the line at every step.
+    #[tokio::test]
+    async fn taps_after_a_delete_extend_the_word_left() {
+        let layout = reader();
+        let t = target(None);
+        let one = || Some(Arg::Uint(1));
+        for seed in 0..4 {
+            let (mut k, fake, term, _) = open_with(layout.clone()).await;
+            let mut screen = String::new();
+            let mut seq = 1;
+            let mut check = |line: Option<String>, fake: &Fake, want: &str| {
+                replay(&mut screen, &sent(fake));
+                let line = line.unwrap();
+                assert_eq!(line, want, "seed {seed}");
+                assert_eq!(screen, line.trim_end(), "the terminal holds the line");
+            };
+            let tap_word = async |k: &mut KeysLink, w: &str, seq: &mut u64| {
+                let mut r = None;
+                for kb in taps_within(&layout, w, seed + *seq, *seq) {
+                    r = Some(k.stroke(&term, &t, &kb).await);
+                }
+                *seq += 20;
+                r.unwrap()
+            };
+            let space = async |k: &mut KeysLink, seq: &mut u64| {
+                *seq += 1;
+                k.stroke(&term, &t, &space_tap(&layout, *seq)).await
+            };
+            let del = async |k: &mut KeysLink| {
+                let (res, shown) = k.cmd(&term, &t, CmdOp::KbDel, one(), None).await;
+                assert!(res.ok);
+                shown.unwrap()
+            };
+
+            // a word before, so a stray space would show
+            let r = tap_word(&mut k, "go", &mut seq).await;
+            check(r.line, &fake, "go");
+            space(&mut k, &mut seq).await;
+
+            // `kbtest` ⌫⌫ `st`, the run still open
+            tap_word(&mut k, "kbtest", &mut seq).await;
+            del(&mut k).await;
+            check(del(&mut k).await.line, &fake, "go kbte");
+            let r = tap_word(&mut k, "st", &mut seq).await;
+            check(r.line, &fake, "go kbtest");
+            assert_eq!(r.cands[0], "kbtest");
+
+            // `kbtest`, space (the word is done), ⌫ ⌫⌫ `st`
+            let r = space(&mut k, &mut seq).await;
+            check(r.line, &fake, "go kbtest ");
+            check(del(&mut k).await.line, &fake, "go kbtest");
+            check(del(&mut k).await.line, &fake, "go kbtes");
+            let shown = del(&mut k).await;
+            assert_eq!((shown.cands[0].as_str(), shown.typed), ("kbte", Some(0)));
+            check(shown.line, &fake, "go kbte");
+            let r = tap_word(&mut k, "st", &mut seq).await;
+            check(r.line, &fake, "go kbtest");
+            assert_eq!(r.cands[0], "kbtest", "candidates for the whole word");
+
+            // `agentlink` space ⌫ `json`
+            space(&mut k, &mut seq).await;
+            tap_word(&mut k, "agentlink", &mut seq).await;
+            let r = space(&mut k, &mut seq).await;
+            check(r.line, &fake, "go kbtest agentlink ");
+            check(del(&mut k).await.line, &fake, "go kbtest agentlink");
+            let r = tap_word(&mut k, "json", &mut seq).await;
+            check(r.line, &fake, "go kbtest agentlinkjson");
+            assert_eq!(r.cands[0], "agentlinkjson");
+
+            // a pick after a trim: `hello` ⌫ `o`, then candidate 1 replaces the whole word
+            space(&mut k, &mut seq).await;
+            tap_word(&mut k, "hello", &mut seq).await;
+            space(&mut k, &mut seq).await;
+            del(&mut k).await;
+            check(
+                del(&mut k).await.line,
+                &fake,
+                "go kbtest agentlinkjson hell",
+            );
+            let r = tap_word(&mut k, "o", &mut seq).await;
+            check(r.line, &fake, "go kbtest agentlinkjson hello");
+            assert_eq!(r.cands[0], "hello");
+            let other = r.cands[1].clone();
+            assert!(other.len() > 2, "a whole word, not a tail: {:?}", r.cands);
+            let (res, shown) = k.cmd(&term, &t, CmdOp::KbPick, one(), None).await;
+            assert!(res.ok);
+            check(
+                shown.unwrap().line,
+                &fake,
+                &format!("go kbtest agentlinkjson {other}"),
+            );
+            // and a pick right after a trim: candidate 0 is the word as it stands
+            del(&mut k).await;
+            let (res, shown) = k
+                .cmd(&term, &t, CmdOp::KbPick, Some(Arg::Uint(0)), None)
+                .await;
+            assert!(res.ok);
+            let mut short = other.clone();
+            short.pop();
+            check(
+                shown.unwrap().line,
+                &fake,
+                &format!("go kbtest agentlinkjson {short}"),
+            );
+
+            // a swipe after a trim starts a new word
+            del(&mut k).await;
+            short.pop();
+            let r = k.stroke(&term, &t, &swipe(&layout, "the", seq)).await;
+            check(
+                r.line,
+                &fake,
+                &format!("go kbtest agentlinkjson {short} {}", r.cands[0]),
+            );
+        }
+    }
+
+    /// A trim inside a glued word reopens only its letters: `check_dram.py` ⌫ `y` is the same
+    /// word again, and a trim to the symbol glues the next taps to it.
+    #[tokio::test]
+    async fn taps_after_a_trim_extend_a_glued_word() {
+        let (mut k, fake, term, layout) = open_with(with_symbols()).await;
+        let t = target(None);
+        let one = || Some(Arg::Uint(1));
+        for (i, part) in ["check", "_", "dram", ".", "py"].into_iter().enumerate() {
+            let seq = 10 * i as u64;
+            let strokes = match part {
+                "_" => vec![tap_at(180, 420, seq)],
+                "." => vec![tap_at(230, 420, seq)],
+                w => taps_off(&layout, w, 0.0, seq),
+            };
+            for kb in strokes {
+                k.stroke(&term, &t, &kb).await;
+            }
+        }
+        // the word is done: a space, then ⌫ takes it back and ⌫ trims
+        k.stroke(&term, &t, &tap_at(233, 359, 60)).await;
+        k.cmd(&term, &t, CmdOp::KbDel, one(), None).await;
+        let (_, shown) = k.cmd(&term, &t, CmdOp::KbDel, one(), None).await;
+        let shown = shown.unwrap();
+        assert_eq!(shown.line.as_deref(), Some("check_dram.p"));
+        assert_eq!(shown.cands[0], "p", "the letters after the symbol");
+        let r = k
+            .stroke(&term, &t, &taps_off(&layout, "y", 0.0, 70)[0])
+            .await;
+        assert_eq!(r.line.as_deref(), Some("check_dram.py"));
+        // down to the symbol: the next taps are glued to it
+        k.cmd(&term, &t, CmdOp::KbDel, one(), None).await;
+        k.stroke(&term, &t, &tap_at(233, 359, 80)).await;
+        k.cmd(&term, &t, CmdOp::KbDel, one(), None).await;
+        let (_, shown) = k.cmd(&term, &t, CmdOp::KbDel, one(), None).await;
+        assert_eq!(shown.unwrap().line.as_deref(), Some("check_dram."));
+        let mut r = None;
+        for kb in taps_off(&layout, "md", 0.0, 90) {
+            r = Some(k.stroke(&term, &t, &kb).await);
+        }
+        assert_eq!(r.unwrap().line.as_deref(), Some("check_dram.md"));
+        let mut screen = String::new();
+        replay(&mut screen, &sent(&fake));
+        assert_eq!(screen, "check_dram.md");
+    }
+
     /// After a space tap a symbol starts a new word (`cd ..`, `ls -la`), as the line showed.
     #[tokio::test]
     async fn a_symbol_after_a_space_starts_a_word() {
@@ -1723,7 +1958,9 @@ mod tests {
             assert!(res.ok);
             left.pop();
             let shown = shown.unwrap();
-            assert_eq!((shown.seq, shown.typed), (2, None));
+            // a trimmed word is its own candidate 0; an emptied one has none
+            let typed = (!left.is_empty()).then_some(0);
+            assert_eq!((shown.seq, shown.typed), (2, typed));
             let want = if left.is_empty() {
                 assert_eq!(sent(&fake), vec![back(2)], "the last letter and the space");
                 first.clone()
@@ -1733,7 +1970,7 @@ mod tests {
             };
             assert_eq!(shown.line, Some(want));
         }
-        // the next word starts after a space, not glued to the trimmed one
+        // a swipe after a trim starts a new word after a space, not glued to the trimmed one
         let (res, _) = k.cmd(&term, &t, CmdOp::KbDel, one, None).await;
         assert!(res.ok);
         assert_eq!(sent(&fake), vec![back(1)]);

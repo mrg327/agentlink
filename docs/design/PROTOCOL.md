@@ -95,7 +95,7 @@ device                                 daemon
 
 ```cddl
 hello = {
-  proto: [uint, uint],             ; [major, minor] = [0, 28]
+  proto: [uint, uint],             ; [major, minor] = [0, 29]
   dev: { class: tstr,              ; "watch" | "desk" | "pad" | "sim" | ...
          board: tstr,              ; "m5stopwatch"
          fw: tstr,                 ; semver
@@ -353,8 +353,8 @@ cmd { op: "kb_reply", sid, arg: tile index }          device → daemon (proto 0
 - Typing has the same refusals as `type` (an open request, a question or approval waiting, a selection list on screen): then `kb_cands` still carries the candidates but `err: "denied"` and no `typed`. Kitty only today, else `unsupported`. The hook state is checked on every edit; the screen is read when the keyboard opens and again only when the session's state has changed since the last read (each `kitty @ get-text` can take a second), and always right before `kb_send`'s Enter. An edit is one `send-text` (backspaces and text together).
 - **Editing (proto 0.27, issues 20261206-e51c, 20261206-7c82).** Between a daemon and a device that both speak 0.27:
   - *Queued strokes.* When strokes of one `kid` have already arrived behind the one being handled, the daemon takes them together: letter taps join the tap run at once, so they cost one decode and one edit, and other strokes are applied in order. It answers with one `kb_cands` for the latest `seq`; the skipped `seq`s get none, and their effect is in that answer. A stroke that fails stops the batch, and the answer carries its `err`. A device must not wait for a `kb_cands` per stroke. Below 0.27 every stroke is answered on its own.
-  - *Per-character delete.* `kb_del` with `arg: 1` erases one character. In an open tap run it drops the run's last tap and decodes the rest again, so the word and the candidates follow the taps left (`typed: 0`); the run's only tap after a symbol goes back to the glued word. Right after a space tap it takes back that space: the space was not typed yet (it goes in with the next word), so nothing reaches the terminal and only `line` changes; the last word's candidates come back. Otherwise the last word loses its last character as typed, and the next stroke starts a new word. A word that empties goes with the space before it, so no space lingers (issue 20261207-0ffb). `arg` 0 or absent erases the last word, and a space tapped after it, as before. A device sends `arg: 1` only to a daemon with proto ≥ 0.27: an older one ignores `arg` and erases the whole word.
-  - *The new state.* After a `kb_pick`, a `kb_del` or a `kb_send` that succeeded, the daemon sends a `kb_cands` before the `result`: `seq` is the latest stroke so far, `cands` the candidates now offered (after a pick, the same list and `typed` = the index picked; after a delete, empty unless a tap run was decoded again).
+  - *Per-character delete.* `kb_del` with `arg: 1` erases one character. In an open tap run it drops the run's last tap and decodes the rest again, so the word and the candidates follow the taps left (`typed: 0`); the run's only tap after a symbol goes back to the glued word. Right after a space tap it takes back that space: the space was not typed yet (it goes in with the next word), so nothing reaches the terminal and only `line` changes; the last word's candidates come back. Otherwise the last word loses its last character as typed (`cands`: the word as it stands, then the dictionary's, `typed: 0`). After either, the next letter taps extend that word, with no space, and its candidates are for the whole word: the word's trailing letters become the tap run again, its leading symbols and digits are glued before it (issue 20261208-592a). A swipe, a symbol or a tile after it does what it does after any word (a swipe starts a new word after a space, unless the word ends in a symbol). A word that empties goes with the space before it, so no space lingers, and the next stroke starts a new word (issue 20261207-0ffb). `arg` 0 or absent erases the last word, and a space tapped after it, as before. A device sends `arg: 1` only to a daemon with proto ≥ 0.27: an older one ignores `arg` and erases the whole word.
+  - *The new state.* After a `kb_pick`, a `kb_del` or a `kb_send` that succeeded, the daemon sends a `kb_cands` before the `result`: `seq` is the latest stroke so far, `cands` the candidates now offered (after a pick, the same list and `typed` = the index picked; after a delete, empty unless a word is left open for more taps).
   - *`line`.* Every `kb_cands` carries `line`, the composed text not yet sent (words joined by one space, and a trailing space after a space tap that no word has followed yet), its last 120 bytes cut on a character boundary; `""` when nothing is composed. A device shows it instead of rebuilding the words from candidates. A device below 0.27 never gets it.
 - **Quick replies (proto 0.28, issue 20261207-82c5).** Most replies to an agent are a few stock phrases, so the daemon offers them as tiles on the keyboard:
   - *The list.* After a `kb_start` that opens a keyboard (a new `kid`; not a layer swap), the daemon sends `kb_replies { kid, tiles }`: at most 8 tiles, each a glyph id `g` (1-12 bytes of `[a-z0-9_-]`, also the word drawn under the glyph) and the `text` it puts into the line (1-64 bytes). A device draws the glyph it has for `g` with the word under it, or the word alone. No message when the list is empty, and none to a device below 0.28. The list is the daemon's: `~/.agentlink/tiles.txt` for the session's agent, read each time a keyboard opens, else eight built-in tiles (yes, no, continue, stop, run the tests, commit, explain, undo that); see the daemon's README.
@@ -461,10 +461,13 @@ Until 2026-11-13 the daemon also held it through `start`/`work` until the turn e
   holds a question. A device below 0.18 gets no `qs`: one single-choice question keeps `opts` (`reply`, or
   `dictate` with the `rid`), anything else is Open on PC only.
 
-## 6f. Power report (proto 0.19, [POWER.md](POWER.md))
+## 6f. Power report (proto 0.19, spans 0.29, [POWER.md](POWER.md))
 
 ```text
-power { mv, mvf, vin, chg, usb, pct, on, dim, off, deep, lk, ble, itvl, seq, nd }   device → daemon (type 27)
+power { mv, mvf, vin, chg, usb, pct, on, dim, off, deep, lk, ble, itvl, seq, nd,
+        hi?, pnl?, lt?, ltp?, drf?, tch?, rd?, ag?, radio?, t?, boot?, rst?, bf?, mv0?, pct0? }
+                                                                     device → daemon (type 27)
+result { ok }   daemon → device, re = the power's id (proto 0.29)
 ```
 
 - The device sends it only to a daemon whose `welcome` says proto ≥ 0.19: right after the welcome, then every 5
@@ -480,7 +483,24 @@ power { mv, mvf, vin, chg, usb, pct, on, dim, off, deep, lk, ble, itvl, seq, nd 
 - `lk` is the ms welcomed by a daemon (any transport), `ble` the ms with a BLE central connected, and `itvl` the BLE
   connection interval in force now in µs (0 = no BLE connection).
 - The daemon appends each report to `~/.agentlink/power-reports.csv` and keeps the last one per device for
-  `agentlink status`; `agentlink power` reads the file. An older daemon ignores the message type.
+  `agentlink status`; `agentlink power` reads the file. An older daemon ignores the message type. Core logs it for
+  any device that claims `feature_power` (flag 10, in `caps.feats_more` from 0.26) and that no module took first.
+- **Spans (proto 0.29, issue 20261208-894f).** A device that keeps its reports durably (the e-ink reader) sends
+  keys 15-29, only to a daemon whose `welcome` says proto ≥ 0.29. All times are ms within the span: `hi` at full
+  CPU clock, `pnl` with the panel powered (e-ink PON to POF), `lt` with the frontlight on and `ltp` its mean
+  brightness while on (0-100), `drf` panel refreshes, `tch` touch presses, `rd` with a book open, `ag` on the
+  AgentLink screens, `radio` with the BLE radio up, advertising or connected (`ble` stays "a central connected").
+  `t` is the unix s at the span's end (0 = unknown: no welcome time since power-on or reset), `boot` the device's
+  persistent boot counter and `rst` that boot's reset reason (ESP-IDF `esp_reset_reason_t`), `bf` true for a
+  stored span sent late (backfill), `mv0` and `pct0` the battery at the span's start (`mv` and `pct` are at its
+  end). `seq` counts within the boot, and (`boot`, `seq`) names the span: the daemon stores a span once, so one
+  sent again after a lost link is harmless. `on + dim + off + deep` is still the span's length.
+- **The answer (0.29).** The daemon answers every `power` from a device at 0.29 or later with a `result` whose
+  `re` is its message id: `ok` once the span is stored, new or sent before, and `internal` when the log could not
+  be written. A device marks a span sent only on `ok`, and sends it again after a refusal or silence (the reader:
+  30 s after a refusal, 10 s without an answer). Backfill goes oldest first, one span in flight. A daemon below
+  0.29 answers nothing, and a device sends it no backfill. A span with `t` = 0 is placed from the spans of its
+  boot that have a time.
 
 ## 6g. Trackpad (proto 0.20, [EXPERIMENTS.md](https://github.com/mrg327/m5-stopwatch-agentlink/blob/main/docs/design/EXPERIMENTS.md))
 

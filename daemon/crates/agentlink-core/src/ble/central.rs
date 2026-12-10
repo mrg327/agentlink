@@ -63,8 +63,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// user has typed the passkey into its prompt. An attempt already under way when the window opens
 /// gets it from then on ([`Deadline`]).
 const PAIR_CONNECT_TIMEOUT: Duration = Duration::from_secs(90);
-/// Tries in a row that reached a known device but ended without a hello (its link came up during a
-/// try that then failed or timed out, or it dropped before its hello) before the device is held off
+/// Tries in a row that reached a known device but ended without a hello (its link came up and the
+/// try failed at the subscribe ([`Miss`]) or timed out, or it dropped before its hello; a connect
+/// that never reached the device is no miss) before the device is held off
 /// for `AUTH_COOLDOWN`, as an auth refusal is: that is how a bond lost on both sides fails
 /// ([`Strikes`]).
 const STRIKES: u32 = 3;
@@ -498,12 +499,14 @@ impl Transport for BleTransport {
                             self.cooldown.remove(&key);
                             return Ok(Box::new(link));
                         }
-                        Some(Err(e)) if is_auth_error(&format!("{e:#}")) && pairing => {
+                        Some(Err(Failed { err: e, .. }))
+                            if is_auth_error(&format!("{e:#}")) && pairing =>
+                        {
                             tracing::debug!("ble connect to {peer} failed: {e:#}");
                             self.pairing.flag(&peer, "ble", Why::Auth);
                             self.pairing.ended(&peer);
                         }
-                        Some(Err(e)) if is_auth_error(&format!("{e:#}")) => {
+                        Some(Err(Failed { err: e, .. })) if is_auth_error(&format!("{e:#}")) => {
                             // No reconnect loop: each try may show a passkey on the device.
                             tracing::info!(
                                 "ble: {peer} refused the link for missing pairing ({e:#}); not trying again for {}s or until `agentlink pair`",
@@ -512,18 +515,22 @@ impl Transport for BleTransport {
                             self.pairing.refused(&peer, "ble", AUTH_COOLDOWN);
                             cooldown = AUTH_COOLDOWN;
                         }
-                        Some(Err(e)) if e.downcast_ref::<NotOurs>().is_some() => {
+                        Some(Err(Failed { err: e, .. }))
+                            if e.downcast_ref::<NotOurs>().is_some() =>
+                        {
                             tracing::info!(
                                 "ble: {peer} has no agentlink service ({e:#}); trying again in {}s",
                                 NOT_OURS_COOLDOWN.as_secs()
                             );
                             cooldown = NOT_OURS_COOLDOWN;
                         }
-                        Some(Err(e)) => {
-                            tracing::warn!("ble connect to {peer} failed: {e:#}");
-                            // The link came up and the try failed anyway: a lost bond fails so.
+                        Some(Err(Failed { stage, err: e })) => {
+                            let msg = format!("{e:#}");
+                            tracing::warn!("ble connect to {peer} failed: {msg}");
+                            // Only a link that came up and then failed looks like a lost bond; a
+                            // connect that never reached the device backs off as usual.
                             if !pairing
-                                && lock(&self.ups).since(&key, started)
+                                && miss(stage, &msg) == Miss::Strike
                                 && self.strike(&key, &peer, Why::Dropped)
                             {
                                 cooldown = AUTH_COOLDOWN;
@@ -588,6 +595,50 @@ impl std::fmt::Display for NotOurs {
 
 impl std::error::Error for NotOurs {}
 
+/// How far [`open`] got before it failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Stage {
+    /// The OS link: `connect` (skipped when the OS already holds the link).
+    Connect,
+    /// The link is up: GATT discovery.
+    Discover,
+    /// Discovery done: the notification stream and the `tx` subscribe, where a bonded device
+    /// asks for encryption.
+    Subscribe,
+}
+
+/// A failed [`open`]: its error and the [`Stage`] it failed in.
+#[derive(Debug)]
+struct Failed {
+    stage: Stage,
+    err: anyhow::Error,
+}
+
+/// What a failed try says about the device's bond.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Miss {
+    /// The device refused the link for missing pairing: held off at once.
+    Auth,
+    /// The link came up and failed before a hello, as a bond lost on both sides fails ([`Strikes`]).
+    Strike,
+    /// The try never reached the device (`le-connection-abort-by-local`, a page or connection
+    /// timeout, "Not connected" from `connect`): the normal retry delay, no strike.
+    Retry,
+}
+
+/// Classifies a failed try by the [`Stage`] it reached and its error text. A connect or discovery
+/// that fails says nothing about the bond: `BlueZ` reports the link up (`DeviceConnected`) even for
+/// an LE connection it then aborts itself.
+fn miss(stage: Stage, msg: &str) -> Miss {
+    if is_auth_error(msg) {
+        Miss::Auth
+    } else if stage >= Stage::Subscribe {
+        Miss::Strike
+    } else {
+        Miss::Retry
+    }
+}
+
 /// Frees a device for re-linking once its `Link` (or a failed attempt) is gone.
 struct ActiveGuard {
     active: Active,
@@ -626,12 +677,14 @@ async fn open(
     addr: String,
     s: Setup,
     guard: ActiveGuard,
-) -> anyhow::Result<BleLink> {
+) -> Result<BleLink, Failed> {
     let (rx_uuid, tx_uuid) = (s.cfg.rx, s.cfg.tx);
+    let mut stage = Stage::Connect;
     let setup = async {
         if !p.is_connected().await.unwrap_or(false) {
             p.connect().await.context("connect")?;
         }
+        stage = Stage::Discover;
         p.discover_services().await.context("discover services")?;
         let chars = p.characteristics();
         let rx = chars
@@ -644,6 +697,7 @@ async fn open(
             .find(|c| c.uuid == tx_uuid)
             .cloned()
             .ok_or(NotOurs("tx"))?;
+        stage = Stage::Subscribe;
         let notifications = p.notifications().await.context("notifications")?;
         p.subscribe(&tx).await.context("subscribe tx")?;
         anyhow::Ok((rx, notifications))
@@ -655,7 +709,7 @@ async fn open(
             if !seen::pairing(&name, &addr) {
                 let _ = p.disconnect().await;
             }
-            return Err(e);
+            return Err(Failed { stage, err: e });
         }
     };
 
@@ -1108,6 +1162,69 @@ mod tests {
         s.clear("watch");
         assert!(!s.holds("watch", later));
         assert!(!s.add("watch", later));
+    }
+
+    #[test]
+    fn a_connect_that_never_reached_the_device_is_no_strike() {
+        // BlueZ, the reader reset while linked: the PC's own connect attempts abort
+        for msg in [
+            "connect: le-connection-abort-by-local",
+            "connect: Software caused connection abort (le-connection-abort-by-local)",
+            "connect: Page Timeout",
+            "connect: Connection Timeout",
+            "connect: Not connected",
+        ] {
+            assert_eq!(miss(Stage::Connect, msg), Miss::Retry, "{msg}");
+        }
+        assert_eq!(
+            miss(Stage::Discover, "discover services: Not connected"),
+            Miss::Retry,
+            "dropped before GATT was reached"
+        );
+    }
+
+    #[test]
+    fn an_auth_failure_counts_against_the_bond() {
+        for stage in [Stage::Connect, Stage::Discover, Stage::Subscribe] {
+            assert_eq!(
+                miss(stage, "subscribe tx: Insufficient Authentication"),
+                Miss::Auth
+            );
+            assert_eq!(
+                miss(
+                    stage,
+                    "connect: Operation failed with ATT error: insufficient encryption"
+                ),
+                Miss::Auth
+            );
+        }
+    }
+
+    #[test]
+    fn no_hello_on_a_link_that_came_up_is_a_strike() {
+        // connected and discovered, then the device hung up instead of saying hello
+        assert_eq!(
+            miss(Stage::Subscribe, "subscribe tx: Not connected"),
+            Miss::Strike
+        );
+        assert_eq!(
+            miss(Stage::Subscribe, "notifications: timed out"),
+            Miss::Strike
+        );
+        assert!(Stage::Connect < Stage::Discover && Stage::Discover < Stage::Subscribe);
+    }
+
+    #[test]
+    fn three_aborts_never_hold_a_reader_off() {
+        // the hardware run: three aborted connects in a row after a reset
+        let t = Instant::now();
+        let mut s = Strikes::default();
+        for _ in 0..3 {
+            if miss(Stage::Connect, "connect: le-connection-abort-by-local") == Miss::Strike {
+                s.add("reader", t);
+            }
+        }
+        assert!(!s.holds("reader", t));
     }
 
     #[test]

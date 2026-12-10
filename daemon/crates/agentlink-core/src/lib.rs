@@ -52,6 +52,7 @@ mod module;
 mod notify;
 mod paths;
 mod pointer;
+mod power;
 mod presence;
 mod prompt;
 mod queue;
@@ -151,6 +152,7 @@ impl Core {
             focus::default_driver(),
             focus::default_scroll_driver(),
         );
+        ctx.power = trust_home.as_deref().map(power::PowerLog::new);
         ctx.trust_home = trust_home;
         Core {
             ctx: Arc::new(ctx),
@@ -230,6 +232,19 @@ impl Core {
         unpaired.extend(unknown);
         out.insert("unpaired".into(), json!(unpaired));
         out.extend(ctx.modules().status());
+        // the last power report of each device core logged, beside a module's own (power.rs)
+        let reports = ctx
+            .power
+            .as_ref()
+            .map(power::PowerLog::status)
+            .unwrap_or_default();
+        match out.get_mut("power") {
+            _ if reports.is_empty() => {}
+            Some(Value::Array(theirs)) => theirs.extend(reports),
+            _ => {
+                out.insert("power".into(), Value::Array(reports));
+            }
+        }
         out.insert("sessions".into(), json!(ctx.registry.snapshot()));
         out.insert("remotes".into(), json!(ctx.registry.remotes()));
         out.insert("attaches".into(), json!(ctx.registry.attaches()));

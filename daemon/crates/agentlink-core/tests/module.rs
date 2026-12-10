@@ -300,18 +300,7 @@ fn power() -> Power {
     Power {
         mv: 3900,
         mvf: 3900,
-        vin: 0,
-        chg: false,
-        usb: false,
         pct: 60,
-        on: 0,
-        dim: 0,
-        off: 0,
-        deep: 0,
-        lk: 0,
-        ble: 0,
-        itvl: 0,
-        seq: 0,
-        nd: 0,
+        ..Power::default()
     }
 }

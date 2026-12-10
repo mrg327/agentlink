@@ -53,6 +53,8 @@ pub struct CoreCtx {
     pub usb: crate::arbiter::UsbUids,
     /// Firmware updates: the devices that take one, and the update running (ota.rs).
     pub ota: Arc<crate::ota::Ota>,
+    /// The power report log (power.rs); `None` writes nothing (tests).
+    pub power: Option<crate::power::PowerLog>,
     /// The device modules, registered before the first link is served.
     modules: RwLock<Modules>,
 }
@@ -93,6 +95,7 @@ impl CoreCtx {
             pairing: Arc::default(),
             trust_home: None,
             usb: crate::arbiter::UsbUids::default(),
+            power: None,
             modules: RwLock::default(),
         }
     }

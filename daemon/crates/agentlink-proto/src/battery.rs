@@ -5,7 +5,7 @@
 /// The report log's file name under the agentlink home. `power.csv` there belongs to another tool.
 pub const POWER_CSV: &str = "power-reports.csv";
 
-/// The report log's columns, in order (POWER.md "The report log").
+/// The report log's first columns, in order (POWER.md "The report log"): every report has them.
 pub const POWER_CSV_COLUMNS: &[&str] = &[
     "time_unix", // when the daemon received the report (unix s)
     "time",      // the same, local time, RFC 3339
@@ -30,6 +30,39 @@ pub const POWER_CSV_COLUMNS: &[&str] = &[
     "nd",        // deep sleeps that ended in this span
     "ocv_pct",   // state of charge from `mv` by the open-circuit curve below (one decimal)
 ];
+
+/// The columns after [`POWER_CSV_COLUMNS`] from proto 0.29 (the span keys), in order.
+///
+/// A field is empty when the report has no such key. A file written before has the first columns only,
+/// and is read as it is ([`crate::powerlog`]).
+pub const POWER_CSV_SPAN_COLUMNS: &[&str] = &[
+    "hi_ms",    // CPU at full clock
+    "pnl_ms",   // display panel powered
+    "lt_ms",    // frontlight on
+    "ltp",      // mean frontlight brightness while on (%)
+    "drf",      // display refreshes
+    "tch",      // touch presses
+    "rd_ms",    // a book open
+    "ag_ms",    // on the agent screens
+    "radio_ms", // BLE radio up (advertising or connected)
+    "t",        // unix s at the span's end as the device sent it; 0 = unknown
+    "boot",     // the device's boot counter
+    "rst",      // that boot's reset reason (esp_reset_reason_t)
+    "bf",       // sent late from storage (0/1)
+    "mv0",      // battery mV at the span's start
+    "pct0",     // battery percent at the span's start
+    "t_est",    // when t is 0: the span's end estimated by the daemon from its boot's other spans
+];
+
+/// The log's header line: [`POWER_CSV_COLUMNS`] then [`POWER_CSV_SPAN_COLUMNS`].
+pub fn csv_header() -> String {
+    let all: Vec<&str> = POWER_CSV_COLUMNS
+        .iter()
+        .chain(POWER_CSV_SPAN_COLUMNS)
+        .copied()
+        .collect();
+    all.join(",")
+}
 
 /// Resting (open-circuit) voltage of a single LiPo cell against its state of charge, at about 25 °C:
 /// a generic table for LiCoO2 / graphite pouch cells, not measured on this watch's 450 mAh cell. Between
@@ -102,10 +135,18 @@ mod tests {
 
     #[test]
     fn columns_are_unique() {
-        let mut c = POWER_CSV_COLUMNS.to_vec();
+        let mut c: Vec<&str> = POWER_CSV_COLUMNS
+            .iter()
+            .chain(POWER_CSV_SPAN_COLUMNS)
+            .copied()
+            .collect();
         c.sort_unstable();
         c.dedup();
-        assert_eq!(c.len(), POWER_CSV_COLUMNS.len());
+        assert_eq!(
+            c.len(),
+            POWER_CSV_COLUMNS.len() + POWER_CSV_SPAN_COLUMNS.len()
+        );
+        assert!(csv_header().starts_with("time_unix,"));
         assert_ne!(POWER_CSV, "power.csv");
     }
 }
