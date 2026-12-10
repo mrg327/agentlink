@@ -41,3 +41,4 @@ Sessions also leave the grid only on sessionEnd, so archived or abandoned app se
     - os: macOS 26.5 (Darwin 25.5.0)
     - git: fc2c9d8 matthew-ghere-vwusa-copilot-session-names-on-reader
     - toolchains: cc 21.0.0, cmake 4.4.5, ninja 1.13.2, node 26.13.0, python 3.15.2, sdl2 2.32.74
+- 2026-12-10T23:56:53Z · human@macos · macos-arm64 · 806df38: Startup rediscovery (18ac37d, capped at 12 in 806df38) verified live: after a daemon restart, 12 open app sessions were found again and listed before any hook fired; the reader relinked over BLE and received them. Stale expiry (12 h rest or archived state) was already in d8907a6.
