@@ -1715,7 +1715,13 @@ async fn handle_cmd(shared: &CoreCtx, cmd: &Cmd) -> CmdResult {
             let done = cmd.sid.and_then(|sid| match cmd.op {
                 // a finished job's card is removed, not just marked seen
                 CmdOp::Ack if shared.jobs.dismiss(sid) => Some(()),
-                CmdOp::Ack => reg.ack(sid),
+                CmdOp::Ack => {
+                    // a desktop session's turn held for a reply ends with its card
+                    if let Some(key) = reg.host_ctx(sid).and_then(|c| c.inbox) {
+                        crate::inbox::global().release(&key);
+                    }
+                    reg.ack(sid)
+                }
                 CmdOp::Snooze => reg.snooze(sid, arg.unwrap_or(30)),
                 _ => reg.notify_done(sid, arg != Some(0)),
             });

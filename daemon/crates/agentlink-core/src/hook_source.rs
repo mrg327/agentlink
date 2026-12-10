@@ -358,6 +358,10 @@ where
                 if lower == "sessionend" {
                     crate::inbox::global().remove(key);
                 }
+                if lower == "userpromptsubmitted" {
+                    // a new turn: a Stop for the last one is spent
+                    crate::inbox::global().clear_stop(key);
+                }
                 if copilot && v["inbox"] == true && via == Via::Local {
                     let reply = inbox_reply(&env, &v, key, &lower, &mut w).await;
                     let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
@@ -631,7 +635,9 @@ async fn wait_for<W: AsyncWrite + Unpin>(
 /// The reply line for a Copilot hook that reads a session's inbox (`"inbox": true`; inbox.rs):
 /// `{"decision":"none"}`, plus `"reply"` with what the watch sent. A finished turn (`agentStop`) of a
 /// session with no terminal waits for one for the answer window while a device is linked, telling
-/// the hook the window and keeping it alive as `wait_for` does.
+/// the hook the window and keeping it alive as `wait_for` does; a dismissed card or a Stop ends that
+/// wait. After a Stop from the device, `preToolUse` and `postToolUse` get `"stop": true` until the
+/// turn ends.
 async fn inbox_reply<W: AsyncWrite + Unpin>(
     env: &ConnEnv,
     v: &Value,
@@ -640,7 +646,27 @@ async fn inbox_reply<W: AsyncWrite + Unpin>(
     w: &mut W,
 ) -> Value {
     let inbox = crate::inbox::global();
+    if event == "agentstop" && inbox.clear_stop(key) {
+        // the turn stopped as asked; what was typed waits for the next hook
+        return json!({"decision": "none"});
+    }
+    if event == "pretooluse" {
+        // typed lines go in after the tool (`postToolUse`); this hook only carries a Stop
+        return if inbox.stopping(key) {
+            json!({"decision": "none", "stop": true})
+        } else {
+            json!({"decision": "none"})
+        };
+    }
+    let stop = inbox.stopping(key);
     let mut text = inbox.take(key);
+    if stop {
+        let mut r = json!({"decision": "none", "stop": true});
+        if let Some(t) = text {
+            r["reply"] = json!(t);
+        }
+        return r;
+    }
     if text.is_none() && event == "agentstop" && v["tty"].is_null() && env.broker.devices() > 0 {
         let window = crate::window::answer_window(&crate::window::Ask {
             event: crate::window::COPILOT_STOP,
@@ -668,6 +694,10 @@ async fn inbox_reply<W: AsyncWrite + Unpin>(
                 }
             };
         }
+    }
+    if event == "agentstop" {
+        // a Stop that ended the wait is spent with the turn
+        inbox.clear_stop(key);
     }
     let Some(text) = text else {
         return json!({"decision": "none"});
@@ -2106,6 +2136,30 @@ mod tests {
         assert_eq!(got.len(), 2, "{got:?}");
         assert!(got[0]["window_ms"].as_u64().unwrap() > 0);
         assert_eq!(got[1], json!({"decision": "none", "reply": "now the docs"}));
+        // a dismissed card lets the held turn end without a reply
+        let held = tokio::spawn(hook(line("agentStop")));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(crate::inbox::global().release("copilot:desk-inbox"));
+        let got = tokio::time::timeout(Duration::from_secs(5), held)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.last(), Some(&json!({"decision": "none"})));
+        // Stop: every tool hook of the turn carries it, and the turn's end spends it
+        crate::focus::SystemTerminal
+            .send_keys(&ctx, "\\x1b")
+            .unwrap();
+        let stopped = json!({"decision": "none", "stop": true});
+        assert_eq!(hook(line("preToolUse")).await, vec![stopped.clone()]);
+        assert_eq!(hook(line("postToolUse")).await, vec![stopped]);
+        assert_eq!(
+            hook(line("agentStop")).await,
+            vec![json!({"decision": "none"})]
+        );
+        assert_eq!(
+            hook(line("preToolUse")).await,
+            vec![json!({"decision": "none"})]
+        );
         drop(_linked);
         assert_eq!(
             hook(line("agentStop")).await,

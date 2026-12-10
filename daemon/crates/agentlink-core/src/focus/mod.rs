@@ -74,6 +74,11 @@ pub fn valid_listen_on(s: &str) -> bool {
         .is_some_and(|p| digits(p, 5))
 }
 
+/// A Copilot session id as the desktop app names it, e.g. a UUID.
+pub fn valid_copilot_session(s: &str) -> bool {
+    all(s, |c| c.is_ascii_alphanumeric() || c == '-') && s.len() <= 64
+}
+
 /// tmux pane id, e.g. `%12`.
 pub fn valid_tmux_pane(s: &str) -> bool {
     s.strip_prefix('%').is_some_and(|d| digits(d, 10))
@@ -204,6 +209,10 @@ impl FocusDriver for SystemFocus {
 }
 
 fn focus_blocking(ctx: &HostCtx, os: &str) -> Result<(), FocusError> {
+    if let Some(key) = inbox_of(ctx) {
+        return copilot_app_link(key, os)
+            .map_or(Err(FocusError::Unsupported), |u| generic::open_url(&u));
+    }
     let pane = tmux::pane(ctx);
     let client_ttys = match pane {
         Some(p) => tmux::select(ctx, p)?,
@@ -240,6 +249,14 @@ pub trait Terminal: Send + Sync {
 }
 
 pub struct SystemTerminal;
+
+/// The GitHub Copilot app's link to a desktop session (macOS; the app opens it on that session).
+fn copilot_app_link(key: &str, os: &str) -> Option<String> {
+    let id = key
+        .strip_prefix("copilot:")
+        .filter(|id| valid_copilot_session(id))?;
+    (os == "macos").then(|| format!("ghapp://sessions/{id}"))
+}
 
 /// The hook inbox of a session with no terminal at all.
 fn inbox_of(ctx: &HostCtx) -> Option<&str> {
@@ -295,6 +312,17 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_desktop_session_opens_through_the_apps_link() {
+        assert_eq!(
+            copilot_app_link("copilot:9dc93913-40fb-4b18-a789-6bbfe5c3cf0d", "macos").as_deref(),
+            Some("ghapp://sessions/9dc93913-40fb-4b18-a789-6bbfe5c3cf0d")
+        );
+        assert_eq!(copilot_app_link("copilot:9dc9", "linux"), None);
+        assert_eq!(copilot_app_link("copilot:a/../b", "macos"), None);
+        assert_eq!(copilot_app_link("claude:abc", "macos"), None);
     }
 
     #[test]

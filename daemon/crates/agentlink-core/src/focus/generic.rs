@@ -11,6 +11,16 @@ pub fn activate_app(name: &'static str) -> Result<(), FocusError> {
     }
 }
 
+/// Opens a link with its app (macOS `open`), e.g. the Copilot app's link to a session.
+pub fn open_url(url: &str) -> Result<(), FocusError> {
+    let out = run("open", &args([url]))?;
+    if out.ok {
+        Ok(())
+    } else {
+        Err(FocusError::NoWindow)
+    }
+}
+
 /// X11: the window id from `$WINDOWID` if present, else the window owned by one of the
 /// captured pids (or kitty's pid). Wayland has no portable equivalent.
 pub fn linux(ctx: &HostCtx) -> Result<(), FocusError> {

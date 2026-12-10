@@ -107,10 +107,12 @@ fn blocks_for_watch(agent: &str, event: &str, payload: &Value) -> bool {
 }
 
 /// How long a Copilot hook waits for its session's inbox (what the watch typed for a session with no
-/// terminal, the desktop app). `postToolUse` only reads it; `agentStop` starts short and the daemon
+/// terminal, the desktop app). `preToolUse` and `postToolUse` only read it (`preToolUse` for a Stop;
+/// an `ask_user` one waits for its answer instead); `agentStop` starts short and the daemon
 /// extends it with `window_ms` while it waits for a reply (LAST-MESSAGE.md §3.5). 0: not read.
-fn inbox_wait(agent: &str, event: &str, remote: bool) -> u64 {
+fn inbox_wait(agent: &str, event: &str, remote: bool, payload: &Value) -> u64 {
     match (agent, event, remote) {
+        ("copilot", "preToolUse", false) if !blocks_for_watch(agent, event, payload) => 1_000,
         ("copilot", "postToolUse", false) => 1_000,
         ("copilot", "agentStop", false) => 2_000,
         _ => 0,
@@ -121,6 +123,11 @@ fn inbox_wait(agent: &str, event: &str, remote: bool) -> u64 {
 /// else that links, so it names none.
 const DENIED: &str = "Denied by the user on their AgentLink device";
 
+/// What the agent is told after the user pressed Stop on their device.
+const STOPPED: &str =
+    "The user pressed Stop on their AgentLink device. Do not run any more tools: \
+                       end your turn now with a one-line status and wait for the user.";
+
 /// Copilot's output for the daemon's reply. `permissionRequest`: `{"behavior": "allow"}` or a deny
 /// with a message. `preToolUse` (`ask_user`): the watch's answers as a deny whose reason carries
 /// them, Copilot's hook has no field for a tool result (LAST-MESSAGE.md §3.4). `postToolUse` and
@@ -128,6 +135,16 @@ const DENIED: &str = "Denied by the user on their AgentLink device";
 /// `None` (print nothing:
 /// Copilot's own rules and prompt decide) for anything else; a standing rule is never passed on.
 fn copilot_output(event: &str, reply: &Value) -> Option<Value> {
+    if reply["stop"] == true {
+        // Stop on the device: the desktop app has no Esc to press, so the hooks stop the turn
+        return match event {
+            "preToolUse" => {
+                Some(json!({"permissionDecision": "deny", "permissionDecisionReason": STOPPED}))
+            }
+            "postToolUse" => Some(json!({"additionalContext": STOPPED})),
+            _ => None,
+        };
+    }
     if let Some(text) = reply["reply"]
         .as_str()
         .map(str::trim)
@@ -531,6 +548,21 @@ fn copilot_last_message(path: &std::path::Path) -> Option<String> {
     None
 }
 
+/// [`copilot_last_message`], retried for a moment: Copilot can start `agentStop` before the turn's
+/// final events reach `events.jsonl`, and the reader then opens an empty message (agentlink#13).
+fn copilot_last_message_settled(path: &std::path::Path) -> Option<String> {
+    const TRIES: u32 = 10;
+    for i in 0..TRIES {
+        if let Some(t) = copilot_last_message(path) {
+            return Some(t);
+        }
+        if i + 1 < TRIES {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    None
+}
+
 /// The line for the daemon, plus the hook's event name and payload (for formatting a reply)
 /// and how long it waits for one (0: no wait).
 fn build_line(agent: &str, event: &str, stdin: &str, remote: bool) -> (String, String, Value, u64) {
@@ -568,7 +600,7 @@ fn build_line(agent: &str, event: &str, stdin: &str, remote: bool) -> (String, S
         // read here, not in the daemon: on a remote session only the hook can see the transcript
         if let Some(text) = payload["transcriptPath"]
             .as_str()
-            .and_then(|p| copilot_last_message(std::path::Path::new(p)))
+            .and_then(|p| copilot_last_message_settled(std::path::Path::new(p)))
         {
             payload["last_assistant_message"] = json!(text);
         }
@@ -578,7 +610,7 @@ fn build_line(agent: &str, event: &str, stdin: &str, remote: bool) -> (String, S
     } else {
         (0, false)
     };
-    let inbox = inbox_wait(agent, event, remote);
+    let inbox = inbox_wait(agent, event, remote, &payload);
     let mut line = json!({"agent": agent, "event": event, "ts": ts, "cwd": cwd, "ppid": ppid, "tty": tty, "pids": pids, "env": env, "payload": payload});
     if remote {
         // the daemon cannot read a remote filesystem, so the hook reports the branch
@@ -1403,7 +1435,23 @@ mod tests {
         assert_eq!(line("postToolUse", false), (true, 1_000));
         assert_eq!(line("agentStop", false), (true, 2_000));
         assert_eq!(line("agentStop", true), (false, 0), "remote: not read");
-        assert_eq!(line("preToolUse", false), (false, 0));
+        assert_eq!(line("preToolUse", false), (true, 1_000), "read for a Stop");
+        let (l, _, _, _) = build_line("copilot", "preToolUse", r#"{"toolName":"ask_user"}"#, false);
+        assert!(
+            serde_json::from_str::<Value>(&l).unwrap()["inbox"].is_null(),
+            "ask_user waits for its answer"
+        );
+        // Stop: the next tool is denied, a finished one tells the agent to end the turn
+        let stop = json!({"decision": "none", "stop": true, "reply": "x"});
+        assert_eq!(
+            copilot_output("preToolUse", &stop).unwrap()["permissionDecision"],
+            "deny"
+        );
+        assert_eq!(
+            copilot_output("postToolUse", &stop).unwrap()["additionalContext"],
+            STOPPED
+        );
+        assert!(copilot_output("agentStop", &stop).is_none());
     }
 
     #[test]
@@ -1680,6 +1728,23 @@ mod tests {
         let v: Value =
             serde_json::from_str(&build_line("claude", "agentStop", &stop, false).0).unwrap();
         assert!(v["payload"].get("last_assistant_message").is_none());
+        // the final message reaches the transcript after agentStop starts: it is still read
+        let late = d.join("late.jsonl");
+        std::fs::write(&late, ev("user.message", json!({"content": "go"})) + "\n").unwrap();
+        let writer = {
+            let late = late.clone();
+            let msg = ev("assistant.message", json!({"content": "Late."}));
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                let mut f = std::fs::OpenOptions::new().append(true).open(late).unwrap();
+                std::io::Write::write_all(&mut f, format!("{msg}\n").as_bytes()).unwrap();
+            })
+        };
+        assert_eq!(
+            copilot_last_message_settled(&late).as_deref(),
+            Some("Late.")
+        );
+        writer.join().unwrap();
         let _ = std::fs::remove_dir_all(&d);
     }
 

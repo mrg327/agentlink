@@ -146,6 +146,16 @@ impl Core {
 
     fn with_trace(trace: trace::Trace, trust_home: Option<std::path::PathBuf>) -> Self {
         let registry = Arc::new(registry::Registry::new(trace.clone()));
+        // a desktop session's queued reply shows on its card like a terminal's (`qd`); one daemon,
+        // one core: the first one built observes the global inbox
+        let reg = Arc::downgrade(&registry);
+        inbox::global().observe(Box::new(move |key, queued| {
+            if let Some(r) = reg.upgrade() {
+                if let Some(sid) = r.sid_of(key) {
+                    r.set_qd(sid, &queue::preview(queued));
+                }
+            }
+        }));
         let broker = Arc::new(broker::Broker::new(Arc::clone(&registry)));
         let mut ctx = CoreCtx::new(
             registry,
