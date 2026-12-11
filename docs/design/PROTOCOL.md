@@ -506,7 +506,8 @@ Until 2026-11-13 the daemon also held it through `start`/`work` until the turn e
   or label) or `dt` (text and number, ≤ 48 bytes). Choices also allow a typed "Other" (`ot`). A form with any
   other field type, more than 8 options on a question, or two fields with one question text, is left to the app.
   - *Typed drafts.* `kb_start { kid, sid, keys, rid, qi }` opens an answer keyboard for question `qi` of request
-    `rid`, starting from the question's draft, else `dt`, else empty. It types nothing into the terminal.
+    `rid`, starting from the question's draft, else `dt`, else empty, and sends the device that text as one
+    `kb_cands` (`seq` 0, `line` and `tl`, no `cands`). It types nothing into the terminal.
     `kb_send` is Done (no hold): the text becomes the draft and the keyboard closes; `kb_end` keeps the draft
     too, except with `arg` 1 (the earlier draft is left as it was). A `kb_start` for a request that is not open,
     or that belongs to another session, gets a `kb_cands` with `err: stale`; one for a question with no typed

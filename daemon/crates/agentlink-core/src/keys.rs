@@ -1437,13 +1437,14 @@ impl KeysLink {
     }
 
     /// Makes the keyboard just opened as `kid` an answer keyboard (proto 0.32): it composes the
-    /// draft for question `qi` of request `rid`, starting from `text`, and types nothing.
-    pub fn answer(&mut self, kid: u64, rid: u64, qi: u64, text: &str) {
-        if let Some(c) = self.comp.as_mut().filter(|c| c.kid == kid) {
-            c.answer = Some((rid, qi));
-            c.words = Words(text.split_whitespace().map(str::to_owned).collect(), false);
-            c.settle();
-        }
+    /// draft for question `qi` of request `rid`, starting from `text`, and types nothing. Returns
+    /// the `kb_cands` (seq 0) that shows the device the text it starts from.
+    pub fn answer(&mut self, kid: u64, rid: u64, qi: u64, text: &str) -> Option<KbCands> {
+        let c = self.comp.as_mut().filter(|c| c.kid == kid)?;
+        c.answer = Some((rid, qi));
+        c.words = Words(text.split_whitespace().map(str::to_owned).collect(), false);
+        c.settle();
+        Some(c.reply(0, Vec::new(), None, None))
     }
 
     /// The answer keyboard closes; with `keep`, its text becomes the question's draft.
@@ -1796,7 +1797,13 @@ mod tests {
     async fn an_answer_keyboard_types_nothing_and_leaves_a_draft() {
         let (mut k, fake, term, layout) = open().await;
         let t = target(None);
-        k.answer(1, 42, 3, "ship it");
+        let shown = k.answer(1, 42, 3, "ship it").unwrap();
+        assert_eq!(
+            (shown.kid, shown.seq, shown.line.as_deref(), shown.tl),
+            (1, 0, Some("ship it"), Some(7)),
+            "the device is shown the text it starts from"
+        );
+        assert!(shown.cands.is_empty() && k.answer(9, 42, 3, "x").is_none());
         k.stroke(&term, &t, &swipe(&layout, "hello", 1)).await;
         assert!(sent(&fake).is_empty(), "nothing reaches the terminal");
         let (res, _) = k.cmd(&term, &t, CmdOp::KbSend, None, None).await;
@@ -1807,7 +1814,7 @@ mod tests {
         assert!(k.take_draft().is_none() && k.sid_of(1).is_none());
         // closed with kb_end arg 1: the draft is left as it was
         let (mut k, _fake, term, _) = open().await;
-        k.answer(1, 42, 3, "x");
+        let _ = k.answer(1, 42, 3, "x");
         k.cmd(&term, &t, CmdOp::KbEnd, Some(Arg::Uint(1)), None)
             .await;
         assert!(k.take_draft().is_none());

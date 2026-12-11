@@ -1158,15 +1158,25 @@ async fn handle(
                 Vec::new()
             };
             let started = vs.keys.start(&shared.term, &t, &kb, tiles).await;
-            if let (Some((rid, qi, text)), crate::keys::Started::Opened(_)) = (&answer, &started) {
-                vs.keys.answer(kb.kid, *rid, *qi, text);
-            }
-            match started {
-                // no list, or a device below 0.28: no message it cannot decode
-                crate::keys::Started::Opened(r) if !r.tiles.is_empty() => {
-                    c.send(None, Message::KbReplies(r)).await
+            let seeded = match (&answer, &started) {
+                (Some((rid, qi, text)), crate::keys::Started::Opened(_)) => {
+                    vs.keys.answer(kb.kid, *rid, *qi, text)
                 }
-                _ => Ok(()),
+                _ => None,
+            };
+            if let crate::keys::Started::Opened(r) = started {
+                // no list, or a device below 0.28: no message it cannot decode
+                if !r.tiles.is_empty() {
+                    c.send(None, Message::KbReplies(r)).await?;
+                }
+            }
+            // an answer keyboard shows the draft (or default) it starts from (spec 0.32 §2.3)
+            match seeded {
+                Some(mut k) => {
+                    keys_for_peer(c.peer_minor, &mut k);
+                    c.send(None, Message::KbCands(k)).await
+                }
+                None => Ok(()),
             }
         }
         Message::KbStroke(kb) => {
@@ -4266,6 +4276,72 @@ mod tests {
         assert_eq!(
             serde_json::to_value(wait.await.unwrap()).unwrap()["answers"],
             json!({"Env": "dev", "Note": "after lunch"})
+        );
+    }
+
+    /// Proto 0.32 §2.3: an answer keyboard opens on the question's stored draft, and the device is
+    /// sent it (`kb_cands` seq 0 with `line` and `tl`), whether or not it reuses its kid.
+    #[tokio::test]
+    async fn an_answer_keyboard_is_shown_the_draft_it_starts_from() {
+        let term = Arc::new(FakeTerm::default());
+        let shared = shared_typing(Arc::clone(&term));
+        let sid = add_session(&shared);
+        let (rid, _wait) = shared.broker.open(copilot_form(sid));
+        shared.broker.set_draft(rid, 1, "after lunch".into());
+        let keys = agentlink_keys::Layout::stopwatch_qwerty().to_packed();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (otx, mut out) = mpsc::unbounded_channel();
+        let mut c = Conn {
+            link: Box::new(ChanLink { rx, tx: otx }),
+            ..test_conn(QUESTIONS_MINOR)
+        };
+        let (vtx, _vrx) = mpsc::unbounded_channel();
+        let mut vs = VoiceState {
+            recs: HashMap::new(),
+            done: vtx,
+            keys: crate::keys::KeysLink::default(),
+        };
+        let (mut sc, mut inflight) = (ScrollState::default(), None);
+        for kid in [5, 5, 6] {
+            let start = Envelope::new(
+                1,
+                Message::KbStart(KbStart {
+                    kid,
+                    sid,
+                    keys: keys.clone(),
+                    rid: Some(rid),
+                    qi: Some(1),
+                }),
+            );
+            handle(&shared, &mut c, start, &mut sc, &mut inflight, &mut vs)
+                .await
+                .unwrap();
+            let mut shown = vec![];
+            while let Ok(b) = out.try_recv() {
+                if let Message::KbCands(k) = Envelope::from_bytes(&b).unwrap().msg {
+                    shown.push(k);
+                }
+            }
+            let [k] = shown.as_slice() else {
+                panic!("one kb_cands for kid {kid}, got {shown:?}")
+            };
+            assert_eq!(
+                (k.kid, k.seq, k.err, k.line.as_deref(), k.tl),
+                (kid, 0, None, Some("after lunch"), Some(11))
+            );
+            // the device closes it keeping the draft, then opens it again
+            let end = Envelope::new(
+                2,
+                Message::Cmd(type_cmd_of(CmdOp::KbEnd, sid, Some(0), None)),
+            );
+            handle(&shared, &mut c, end, &mut sc, &mut inflight, &mut vs)
+                .await
+                .unwrap();
+            while out.try_recv().is_ok() {}
+        }
+        assert!(
+            term.sent.lock().unwrap().is_empty(),
+            "an answer types nothing"
         );
     }
 
