@@ -434,6 +434,8 @@ st: go 0 | done 1 | busy 2 | bad 3 | fail 4 | stopped 5
 - The daemon then sends `fw_chunk`s in order from `next`, at most 4 unanswered. The device writes each chunk
   whose `off` equals its `next` and acks `go` with the new `next`; a chunk at any other offset is not written,
   and its ack carries the expected `next`, from which the daemon resends.
+- While the link stays up, the daemon waits up to 5 min for an answer (a BLE link can stall for minutes in a
+  bulk transfer without dropping) and then goes on from the device's next `go`; past that it stops the transfer.
 - After the last byte the device verifies the image (an app for this chip, the SHA-256, and a signature by
   the key the running firmware was signed with) and acks `done`, then restarts about a second later into
   the new image; or acks `bad` (refused) / `fail` (flash error) and keeps running the old one.

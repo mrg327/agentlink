@@ -4,8 +4,10 @@
 //! Only on request (`{"ctl":"ota"}` from `agentlink ota`), never on its own. The request streams
 //! progress lines back on the same connection; closing it stops the transfer. `fw_begin`, then
 //! 2 KB `fw_chunk`s with at most 4 unanswered ([`window`]), each answered by `fw_ack`; a link that
-//! drops comes back within 20 s and the device resumes from what it holds; no answer for 10 s ends
-//! the transfer (a device rebuilding a patched image repeats its last `go` as a keepalive). After
+//! drops comes back within 20 s and the device resumes from what it holds. A link that stays up but
+//! goes quiet (a BLE link can stall for minutes in a bulk transfer, then go on) is waited for up to
+//! 5 min, and the transfer goes on from the device's next `go`; only then does no answer end it (a
+//! device rebuilding a patched image repeats its last `go` as a keepalive). After
 //! `done` the device restarts, and the `fw` in its next hello says whether the new image runs or it
 //! rolled back.
 //!
@@ -40,8 +42,11 @@ use window::{ChunkAt, Window};
 pub const FW_MINOR: u64 = 15;
 /// Firmware that takes a patch (`fw_begin.patch`, proto 0.21).
 pub const DELTA_MINOR: u64 = 21;
-/// No answer from the device for this long ends the transfer.
-const ACK_TIMEOUT: Duration = Duration::from_secs(10);
+/// No answer from the device for this long: the user is told the link has stalled.
+const ACK_QUIET: Duration = Duration::from_secs(10);
+/// No answer for this long while the link stays up ends the transfer. A BLE link can stall for over
+/// two minutes in a bulk transfer without dropping; the device then goes on from what it holds.
+const STALL_WAIT: Duration = Duration::from_mins(5);
 /// How long a dropped link may take to come back before the transfer is given up (the device keeps
 /// an open transfer for 30 s).
 const RECONNECT_WAIT: Duration = Duration::from_secs(20);
@@ -494,7 +499,8 @@ impl Transfer<'_> {
         let mut win = Window::new(size);
         let mut started = false;
         let mut down = false;
-        let mut deadline = Instant::now() + ACK_TIMEOUT;
+        let mut quiet = false;
+        let mut deadline = Instant::now() + ACK_QUIET;
         let mut last_say = (Instant::now(), 0u64);
         self.begin();
         loop {
@@ -509,9 +515,23 @@ impl Transfer<'_> {
                 Ok(Some(ev)) => ev,
                 Ok(None) => return Err("internal: event channel closed".into()),
                 Err(_) if down => return Err("link to the device dropped".into()),
+                Err(_) if !quiet => {
+                    // keep the transfer: the device answers with the offset it holds
+                    quiet = true;
+                    deadline += STALL_WAIT - ACK_QUIET;
+                    tracing::info!("ota: no answer for {} s, waiting", ACK_QUIET.as_secs());
+                    let _ = self
+                        .out
+                        .send(json!({"ota": "stalled", "secs": STALL_WAIT.as_secs()}));
+                    continue;
+                }
                 Err(_) => {
                     self.stop();
-                    return Err("no answer from the device for 10 s".into());
+                    return Err(format!(
+                        "no answer from the device for {} s",
+                        STALL_WAIT.as_secs()
+                    )
+                    .into());
                 }
             };
             match ev {
@@ -535,12 +555,17 @@ impl Transfer<'_> {
                     link_id = l;
                     down = false;
                     started = false;
-                    deadline = Instant::now() + ACK_TIMEOUT;
+                    quiet = false;
+                    deadline = Instant::now() + ACK_QUIET;
                     self.begin();
                 }
                 Event::Ack { key, ack } if key == self.key => {
                     // any answer, a repeated `go` included, is a keepalive
-                    deadline = Instant::now() + ACK_TIMEOUT;
+                    if quiet {
+                        tracing::info!("ota: the device answers again at {}", ack.next);
+                    }
+                    quiet = false;
+                    deadline = Instant::now() + ACK_QUIET;
                     let why = |what: &str| match &ack.msg {
                         Some(m) => format!("{what}: {m}"),
                         None => what.to_owned(),

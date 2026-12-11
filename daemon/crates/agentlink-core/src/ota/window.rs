@@ -125,7 +125,7 @@ mod tests {
     #[test]
     fn window_takes_repeated_acks_after_the_last_chunk_as_keepalives() {
         // the device rebuilding a delta image repeats `go` with the final next (firmware ota.c, issue 203f);
-        // with nothing unanswered that sends nothing and is not an error (each ack resets ACK_TIMEOUT)
+        // with nothing unanswered that sends nothing and is not an error (each ack resets the wait for an answer)
         let mut w = Window::new(2 * C + 5);
         w.begin(0).unwrap();
         w.on_go(C).unwrap();

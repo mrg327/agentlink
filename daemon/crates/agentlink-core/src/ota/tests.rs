@@ -327,3 +327,103 @@ async fn a_patch_that_rebuilds_the_wrong_image_falls_back_once() {
         .contains("Checksum mismatch"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Updates a fake device whose link goes quiet for `freeze` halfway through without dropping, as a
+/// BLE link can in a bulk transfer; it then goes on from what it holds. The clock is paused, so the
+/// wait takes no real time. Returns the `fw_begin`s it got and the progress lines.
+async fn update_through_a_stall(name: &str, freeze: Duration) -> (Vec<FwBegin>, Vec<Value>) {
+    let dir = fwcache::scratch(name);
+    let new = old_and_new().1;
+    std::fs::write(dir.join("new.bin"), &new).unwrap();
+    let ota = Arc::new(Ota::new(Arc::new(TestHost(dir.clone()))));
+    ota.hello(device(1, FW_MINOR, "old", false));
+    let (tx, mut dev) = unbounded_channel();
+    ota.attach(1, tx);
+    let watch = {
+        let ota = Arc::clone(&ota);
+        tokio::spawn(async move {
+            let (mut begins, mut buf, mut frozen) = (Vec::<FwBegin>::new(), Vec::new(), false);
+            let ack = |st, next| {
+                ota.on_ack(
+                    "w",
+                    FwAck {
+                        st,
+                        next,
+                        msg: None,
+                    },
+                )
+            };
+            while let Some(t) = dev.recv().await {
+                let ToLink::Send(m) = t else { continue };
+                match *m {
+                    Message::FwBegin(b) => {
+                        let stop = b.size == 0;
+                        begins.push(b);
+                        if !stop {
+                            buf.clear();
+                            ack(FwStatus::Go, 0);
+                        }
+                    }
+                    Message::FwChunk(c) => {
+                        if !frozen && c.off >= new.len() as u64 / 2 {
+                            // the link stalls: nothing moves either way until it goes on
+                            frozen = true;
+                            tokio::time::sleep(freeze).await;
+                        }
+                        if c.off == buf.len() as u64 {
+                            buf.extend_from_slice(&c.data);
+                        }
+                        if buf.len() < new.len() {
+                            ack(FwStatus::Go, buf.len() as u64);
+                            continue;
+                        }
+                        assert_eq!(buf, new);
+                        ack(FwStatus::Done, buf.len() as u64);
+                        ota.link_down(1);
+                        ota.hello(device(2, FW_MINOR, &app_version(&new).unwrap(), false));
+                        let (tx2, _keep) = unbounded_channel();
+                        ota.attach(2, tx2);
+                        return begins;
+                    }
+                    _ => {}
+                }
+            }
+            begins
+        })
+    };
+    let (otx, mut orx) = unbounded_channel();
+    let req = Request {
+        path: dir.join("new.bin").to_string_lossy().into_owned(),
+        unsigned: true,
+        device: None,
+    };
+    ota.run(req, otx).await;
+    let mut lines = Vec::new();
+    while let Ok(l) = orx.try_recv() {
+        lines.push(l);
+    }
+    ota.link_down(1);
+    (watch.await.unwrap(), lines)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_link_that_stalls_for_150_s_goes_on_from_the_devices_offset() {
+    let (begins, lines) = update_through_a_stall("stall150", Duration::from_secs(150)).await;
+    let last = lines.last().unwrap();
+    assert_eq!(last["ota"], "ok", "{lines:?}");
+    assert!(
+        lines.iter().any(|l| l["ota"] == "stalled"),
+        "the user is told"
+    );
+    assert_eq!(begins.len(), 1, "never started again from 0");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_link_quiet_for_over_5_min_ends_the_transfer() {
+    let (begins, lines) = update_through_a_stall("stall6m", Duration::from_secs(360)).await;
+    let last = lines.last().unwrap();
+    assert_eq!(last["ota"], "error", "{lines:?}");
+    assert_eq!(last["msg"], "no answer from the device for 300 s");
+    assert_eq!(begins.len(), 2, "one fw_begin, then the stop");
+    assert_eq!(begins[1].size, 0);
+}
