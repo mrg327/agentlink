@@ -351,13 +351,19 @@ where
         if event.eq_ignore_ascii_case("subagentstop") {
             continue; // a sub-agent ended: only the graph cares, the parent's cards stay
         }
-        // Copilot's ask_user waits on its preToolUse: held for the watch only with no terminal to
-        // type the answer into (LAST-MESSAGE.md §3.4); otherwise released at once and typed as before
+        // Copilot's ask_user waits on its preToolUse: held for the watch with no terminal to type
+        // the answer into (LAST-MESSAGE.md §3.4), or when the terminal cannot type a field of the
+        // form (a multi-select); otherwise released at once and typed as before
         let ask_user = copilot
             && lower == "pretooluse"
             && v["payload"]["toolName"].as_str() == Some("ask_user");
         let mut wait = v["await"]["wait_ms"].as_u64();
-        if ask_user && wait.is_some() && !(v["tty"].is_null() && broker.devices() > 0) {
+        let untyped_form =
+            ask_user && !v["tty"].is_null() && !prompt::typed_form(&v["payload"]["toolArgs"]);
+        if ask_user
+            && wait.is_some()
+            && !((v["tty"].is_null() || untyped_form) && broker.devices() > 0)
+        {
             let reply = format!(
                 "{}\n",
                 serde_json::to_string(&Outcome::NONE).unwrap_or_default()
@@ -437,6 +443,12 @@ where
         }
         let reply = format!("{}\n", serde_json::to_string(&outcome).unwrap_or_default());
         let _ = w.write_all(reply.as_bytes()).await;
+        if untyped_form && outcome.decision == "none" {
+            // no device answer: the terminal draws the form, the card says to answer there
+            if let Some(key) = &key {
+                prompt::on_event(&prompts, &v, key);
+            }
+        }
     }
     drop(attach_guard);
     drop(pair_guard); // ends the pairing window this connection opened
@@ -2334,6 +2346,93 @@ mod tests {
         assert!(holds[0]["window_ms"].as_u64().unwrap() > 0);
         assert_eq!(holds[4]["why"], "stop");
         assert_eq!(holds[5]["why"], "no device");
+        let _ = std::fs::remove_dir_all(&tdir);
+    }
+
+    /// A terminal session's `ask_user` is typed at the terminal, unless a field cannot be typed (a
+    /// multi-select): then a device that shows the form answers it through the hook.
+    #[tokio::test]
+    async fn a_terminal_form_with_a_multi_select_is_held_for_a_device_that_shows_it() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let rig = rig();
+        let _reader = rig
+            .broker
+            .link_as(crate::broker::Shows::of(true, Some([6, 6])));
+        let tdir = std::env::temp_dir().join(format!("agentlink-tty-ask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tdir);
+        let env = Arc::new(ConnEnv {
+            jobs: Arc::new(crate::jobs::Jobs::new(
+                Arc::clone(&rig.registry),
+                crate::jobs::Config::default(),
+            )),
+            registry: Arc::clone(&rig.registry),
+            broker: Arc::clone(&rig.broker),
+            trace: Trace::new(tdir.join("trace"), tdir.join("audit.jsonl")),
+            status: Arc::new(|| json!({})),
+            token_file: "/nonexistent/agentlink-test/remote.token".into(),
+            home: "/nonexistent/agentlink-test".into(),
+            modules: crate::ctx::Modules::default(),
+            ota: Arc::new(crate::ota::Ota::new(Arc::new(crate::ota::TestHost(
+                "/nonexistent/agentlink-test".into(),
+            )))),
+        });
+        let ask = |props: Value| {
+            json!({"agent": "copilot", "event": "preToolUse", "tty": "/dev/ttys042",
+                "payload": {"sessionId": "tty-ask", "cwd": "/nonexistent/p", "toolName": "ask_user",
+                    "toolArgs": {"message": "Setup", "requestedSchema": {"properties": props}}},
+                "await": {"wait_ms": 30_000, "window": true}})
+        };
+        let hook = |v: Value| {
+            let env = env.clone();
+            async move {
+                let (cli, daemon) = tokio::io::duplex(4096);
+                let conn = tokio::spawn(handle_conn(daemon, env, Peer::Local));
+                let (r, mut w) = tokio::io::split(cli);
+                w.write_all(format!("{v}\n").as_bytes()).await.unwrap();
+                w.shutdown().await.unwrap();
+                let mut got = Vec::new();
+                let mut lines = tokio::io::BufReader::new(r).lines();
+                while let Ok(Some(l)) = lines.next_line().await {
+                    if !l.trim().is_empty() {
+                        got.push(serde_json::from_str::<Value>(&l).unwrap());
+                    }
+                }
+                conn.await.unwrap();
+                got
+            }
+        };
+        // every field can be typed: released at once, the terminal draws the form
+        let typed = ask(json!({"color": {"type": "string", "enum": ["Red", "Blue"]}}));
+        assert_eq!(hook(typed).await, vec![json!({"decision": "none"})]);
+        assert!(rig.broker.pending().is_empty());
+        let multi = ask(json!({"tops": {"type": "array", "title": "Toppings",
+            "items": {"enum": ["Cheese", "Olives"]}}}));
+        let held = tokio::spawn(hook(multi));
+        let broker = rig.broker.clone();
+        let rid = tokio::time::timeout(Duration::from_secs(5), async move {
+            loop {
+                if let Some(a) = broker.pending().pop() {
+                    return a.rid;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        rig.broker
+            .answer_questions(rid, &[0b11], &[None], 0)
+            .unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(5), held)
+            .await
+            .unwrap()
+            .unwrap();
+        let last = got.last().unwrap();
+        assert_eq!(last["decision"], "allow", "{got:?}");
+        assert_eq!(
+            last["answers"]["Setup"],
+            json!(["Cheese", "Olives"]),
+            "{last}"
+        );
         let _ = std::fs::remove_dir_all(&tdir);
     }
 }
