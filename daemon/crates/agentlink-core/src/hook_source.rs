@@ -50,14 +50,18 @@ const PRUNE_EVERY: Duration = Duration::from_secs(60);
 const MAX_IDLE_S: u64 = 12 * 3600;
 
 /// Whether Copilot dropped (archived or deleted) the session behind `ctx`: the session-state
-/// directory its record was read from is gone.
+/// directory its record was read from is gone, or the process that held it died (so a session
+/// killed mid-turn is not shown working for ever).
 fn copilot_gone(ctx: &HostCtx) -> bool {
-    ctx.state.as_deref().is_some_and(copilot_state::gone)
+    ctx.state.as_deref().is_some_and(|d| {
+        copilot_state::gone(d) || copilot_state::abandoned(d, copilot_state::pid_alive)
+    })
 }
 
 /// Puts back the Copilot app sessions that are open (issue 14): they lost their place when the
-/// daemon restarted and come back on their own only at their next hook. Each is shown idle,
-/// with its app name and inbox, as its hooks would show it; a session already known is left alone.
+/// daemon restarted and come back on their own only at their next hook. Each is shown as the end
+/// of its `events.jsonl` leaves it (working mid-turn, else idle), with its app name and inbox, as
+/// its hooks would show it; a session already known is left alone.
 pub(crate) fn rediscover(registry: &Registry, root: &std::path::Path, alive: impl Fn(u32) -> bool) {
     let max_idle = Duration::from_secs(MAX_IDLE_S);
     let open =
@@ -69,7 +73,21 @@ pub(crate) fn rediscover(registry: &Registry, root: &std::path::Path, alive: imp
             continue;
         }
         let mut p = SessionPatch::new(Agent::Copilot);
-        p.state = Some(SessState::Idle);
+        let a = copilot_state::activity(&o.dir);
+        p.state = Some(match a.doing {
+            copilot_state::Doing::Resting => SessState::Idle,
+            copilot_state::Doing::Working => SessState::Work,
+            copilot_state::Doing::Approval | copilot_state::Doing::Question => SessState::Input,
+        });
+        p.sub = match a.doing {
+            copilot_state::Doing::Approval => Some(InputSub::Approval),
+            copilot_state::Doing::Question => Some(InputSub::Question),
+            _ => None,
+        };
+        if let Some(tool) = a.tool {
+            p.summary = Some(step_summary(&tool, &json!({ "toolArgs": a.args })));
+            p.tool = Some(tool);
+        }
         let fallback = o.cwd.as_deref().and_then(repo_of);
         p.repo = o.ws.name.or_else(|| o.ws.repo.clone()).or(fallback);
         p.branch = o.ws.repo;
@@ -1423,7 +1441,9 @@ mod tests {
         let state = std::env::temp_dir()
             .join(format!("agentlink-rd-{}", std::process::id()))
             .join("session-state");
-        for id in ["app1", "app2"] {
+        // a lock held by this (running) test process
+        let me = std::process::id();
+        for id in ["app1", "app2", "app3"] {
             let d = state.join(id);
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(
@@ -1435,8 +1455,16 @@ mod tests {
             )
             .unwrap();
             std::fs::write(d.join("events.jsonl"), "{}\n").unwrap();
-            std::fs::write(d.join("inuse.7.lock"), "").unwrap();
+            std::fs::write(d.join(format!("inuse.{me}.lock")), "").unwrap();
         }
+        // app3 was mid-turn in a long tool call when the daemon restarted
+        std::fs::write(
+            state.join("app3/events.jsonl"),
+            "{\"type\":\"assistant.turn_start\",\"data\":{}}\n\
+             {\"type\":\"tool.execution_start\",\"data\":{\"toolName\":\"bash\",\
+             \"arguments\":{\"command\":\"make sil\"}}}\n",
+        )
+        .unwrap();
         let reg = Registry::new(Trace::null());
         // app2 fired a hook first: it is working, and stays so
         let hook = |id: &str| {
@@ -1444,7 +1472,7 @@ mod tests {
                    "payload": {"sessionId": id, "cwd": format!("/w/{id}"), "toolName": "bash"}})
         };
         reg.apply(to_session_event(&hook("app2"), &Via::Local).unwrap());
-        rediscover(&reg, &state, |pid| pid == 7);
+        rediscover(&reg, &state, |pid| pid == me);
 
         let app1 = reg.sid_of("copilot:app1").expect("found again");
         let app2 = reg.sid_of("copilot:app2").unwrap();
@@ -1454,6 +1482,10 @@ mod tests {
         assert_eq!(s(app1).repo.as_deref(), Some("Name app1"));
         assert_eq!(s(app1).br.as_deref(), Some("crosspoint-agentlink"));
         assert_eq!(s(app2).st, Some(SessState::Work));
+        let app3 = reg.sid_of("copilot:app3").unwrap();
+        assert_eq!(s(app3).st, Some(SessState::Work), "still working");
+        assert_eq!(s(app3).tool.as_deref(), Some("bash"));
+        assert_eq!(s(app3).sum.as_deref(), Some("bash · make sil"));
         let ctx = reg.host_ctx(app1).unwrap();
         assert_eq!(ctx.inbox.as_deref(), Some("copilot:app1"));
         assert_eq!(ctx.state.as_deref(), Some(state.join("app1").as_path()));
@@ -1461,6 +1493,13 @@ mod tests {
         // its next hook updates the same session
         reg.apply(to_session_event(&hook("app1"), &Via::Local).unwrap());
         assert_eq!(reg.sid_of("copilot:app1"), Some(app1));
+        assert_eq!(reg.snapshot().len(), 3);
+
+        // the app died mid-turn: the session does not stay working for ever
+        std::fs::remove_file(state.join(format!("app3/inuse.{me}.lock"))).unwrap();
+        std::fs::write(state.join("app3/inuse.999999999.lock"), "").unwrap();
+        reg.prune(crate::registry::now_unix(), MAX_IDLE_S, copilot_gone);
+        assert_eq!(reg.sid_of("copilot:app3"), None);
         assert_eq!(reg.snapshot().len(), 2);
         std::fs::remove_dir_all(state.parent().unwrap()).unwrap();
     }
