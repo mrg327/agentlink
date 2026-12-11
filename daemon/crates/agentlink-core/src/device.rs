@@ -4269,6 +4269,118 @@ mod tests {
         );
     }
 
+    /// The bench's form (a text, an integer and an enum question): each typed answer drafted on an
+    /// answer keyboard closed with Done, then one `cmd answer` with the enum's pick and `tx`.
+    #[tokio::test]
+    async fn a_form_answered_with_two_keyboard_drafts_and_a_pick_releases_the_hook() {
+        let term = Arc::new(FakeTerm::default());
+        let shared = shared_typing(Arc::clone(&term));
+        let sid = add_session(&shared);
+        let args = json!({"message": "Release", "requestedSchema": {"properties": {
+            "note": {"type": "string", "title": "Note"},
+            "count": {"type": "integer", "title": "Count"},
+            "env": {"type": "string", "title": "Env", "enum": ["dev", "prod"]}}}});
+        let req = crate::broker::request_of(
+            sid,
+            "claude:s".into(),
+            "copilot",
+            "preToolUse",
+            &json!({"toolName": "ask_user", "toolArgs": args}),
+            std::time::Duration::from_secs(30),
+        )
+        .unwrap();
+        let (rid, wait) = shared.broker.open(req);
+        let att = shared.broker.pending().pop().unwrap();
+        let qs = att.qs.unwrap();
+        let kinds: Vec<_> = qs.iter().map(|q| q.qk).collect();
+        assert_eq!(kinds, [Some(QKind::Text), Some(QKind::Number), None]);
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (otx, mut out) = mpsc::unbounded_channel();
+        let mut c = Conn {
+            link: Box::new(ChanLink { rx, tx: otx }),
+            ..test_conn(QUESTIONS_MINOR)
+        };
+        let (vtx, _vrx) = mpsc::unbounded_channel();
+        let mut vs = VoiceState {
+            recs: HashMap::new(),
+            done: vtx,
+            keys: crate::keys::KeysLink::default(),
+        };
+        let (mut sc, mut inflight) = (ScrollState::default(), None);
+        let keys = agentlink_keys::Layout::stopwatch_qwerty().to_packed();
+        for (qi, kid, text) in [(0u64, 5u64, "ship it"), (1, 6, "42")] {
+            // the keyboard starts from the draft so far: seed it as a default would be
+            shared.broker.set_draft(rid, qi, text.into());
+            let start = Message::KbStart(KbStart {
+                kid,
+                sid,
+                keys: keys.clone(),
+                rid: Some(rid),
+                qi: Some(qi),
+            });
+            handle(
+                &shared,
+                &mut c,
+                Envelope::new(1, start),
+                &mut sc,
+                &mut inflight,
+                &mut vs,
+            )
+            .await
+            .unwrap();
+            shared.broker.set_draft(rid, qi, String::new());
+            let done = type_cmd_of(CmdOp::KbSend, sid, None, None);
+            handle(
+                &shared,
+                &mut c,
+                Envelope::new(2, Message::Cmd(done)),
+                &mut sc,
+                &mut inflight,
+                &mut vs,
+            )
+            .await
+            .unwrap();
+            let mut ok = false;
+            while let Ok(b) = out.try_recv() {
+                if let Message::Result(r) = Envelope::from_bytes(&b).unwrap().msg {
+                    ok = r.ok;
+                }
+            }
+            assert!(ok, "Done on q{qi}");
+            assert_eq!(shared.broker.draft_of(rid, qi, sid).unwrap(), text);
+        }
+        let answer = Cmd {
+            sid: Some(sid),
+            tx: Some(0b011),
+            ..answer_of(Some(rid), &[0, 0, 0b10], None, 1300)
+        };
+        let answer = Cmd {
+            aids: None,
+            ..answer
+        };
+        handle(
+            &shared,
+            &mut c,
+            Envelope::new(3, Message::Cmd(answer)),
+            &mut sc,
+            &mut inflight,
+            &mut vs,
+        )
+        .await
+        .unwrap();
+        let r = loop {
+            if let Message::Result(r) = Envelope::from_bytes(&out.try_recv().unwrap()).unwrap().msg
+            {
+                break r;
+            }
+        };
+        assert!(r.ok, "{r:?}");
+        assert_eq!(
+            serde_json::to_value(wait.await.unwrap()).unwrap()["answers"],
+            json!({"Note": "ship it", "Count": 42, "Env": "prod"})
+        );
+    }
+
     /// Issue 20261207-82c5: a keyboard that opens gets its tiles (0.28 only), a tile goes into the
     /// line with the new state before the result, and Enter waits for `kb_send`.
     #[tokio::test]

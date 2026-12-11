@@ -824,13 +824,16 @@ impl Broker {
         outcome: Outcome,
     ) -> Result<Outcome, (ResultErr, &'static str)> {
         let p = g.pending.remove(&rid).unwrap();
+        let last = !g.pending.values().any(|q| q.att.sid == p.att.sid);
         drop(g);
+        let (sid, held) = (p.att.sid, p.deadline.is_some());
         // The hook may already be gone; the clear still goes out, but the device is told.
         let delivered = p.tx.send(outcome.clone()).is_ok();
         self.registry.publish(Update::Clear(Clear {
             rid,
             why: ClearWhy::AnsweredDev,
         }));
+        self.ended(sid, held && last, ClearWhy::AnsweredDev);
         if delivered {
             Ok(outcome)
         } else {
@@ -854,11 +857,29 @@ impl Broker {
     }
 
     pub fn cancel(&self, rid: u64, why: ClearWhy) -> bool {
-        let removed = self.inner.lock().unwrap().pending.remove(&rid);
-        if removed.is_some() {
-            self.registry.publish(Update::Clear(Clear { rid, why }));
+        let (removed, last) = {
+            let mut g = self.inner.lock().unwrap();
+            let removed = g.pending.remove(&rid);
+            let last = removed
+                .as_ref()
+                .is_some_and(|p| !g.pending.values().any(|q| q.att.sid == p.att.sid));
+            (removed, last)
+        };
+        let Some(p) = removed else {
+            return false;
+        };
+        self.registry.publish(Update::Clear(Clear { rid, why }));
+        self.ended(p.att.sid, p.deadline.is_some() && last, why);
+        true
+    }
+
+    /// After a request's clear: when it was session `sid`'s `last` open request (and not a notice,
+    /// whose prompt the terminal holds), the session leaves `input` (Registry::leave_input),
+    /// unless it was handed back to the PC (Open on PC), where the terminal shows it now.
+    fn ended(&self, sid: u64, last: bool, why: ClearWhy) {
+        if last && why != ClearWhy::HandedBack {
+            self.registry.leave_input(sid);
         }
-        removed.is_some()
     }
 
     /// The terminal moved on (a later event from the same session, optionally for the same
@@ -2111,6 +2132,104 @@ mod tests {
             panic!()
         };
         assert_eq!((c.rid, c.why), (rid, ClearWhy::AnsweredDev));
+    }
+
+    /// Issue 20261211-c3f2: a session's last open request ending takes it out of `input` at once
+    /// (the bench kept "needs you" 14 minutes, until the next hook event), with the delta right
+    /// after the clear; another request still open, a notice, Open on PC, or a session that moved
+    /// on already, keep their state.
+    #[tokio::test]
+    async fn the_last_request_ending_takes_its_session_out_of_input() {
+        use crate::registry::{HostCtx, SessionEvent, SessionPatch, Via};
+        use agentlink_proto::{Agent, InputSub, SessState};
+        let (b, mut rx) = broker();
+        let set = |key: &str, st: SessState| {
+            let mut p = SessionPatch::new(Agent::Claude);
+            p.state = Some(st);
+            p.sub = (st == SessState::Input).then_some(InputSub::Approval);
+            b.registry.apply(SessionEvent::Update {
+                key: key.into(),
+                via: Via::Local,
+                patch: p,
+                ctx: HostCtx::default(),
+            });
+        };
+        let req = |sid| Request { sid, ..perm(false) };
+        set("claude:s", SessState::Input); // sid 1
+        set("claude:t", SessState::Input); // sid 2
+        let st = |sid| {
+            b.registry
+                .snapshot()
+                .into_iter()
+                .find(|s| s.sid == sid)
+                .unwrap()
+                .st
+        };
+        let (one, _w1) = b.open(req(1));
+        let (two, _w2) = b.open(req(1));
+        let (other, _w3) = b.open(req(2));
+        while rx.try_recv().is_ok() {}
+
+        // answered on the reader, another request of the session still open: still input
+        b.answer(one, Decision::Approve).unwrap();
+        assert!(matches!(next_update(&mut rx), Update::Clear(c) if c.rid == one));
+        assert!(rx.try_recv().is_err(), "the session waits on {two}");
+        // its last one expires: the clear, then work at once
+        assert!(b.cancel(two, ClearWhy::Expired));
+        assert!(matches!(next_update(&mut rx), Update::Clear(c) if c.rid == two));
+        let Update::Upsert(d) = next_update(&mut rx) else {
+            panic!("a session delta")
+        };
+        assert_eq!((d.sid, d.st), (1, Some(SessState::Work)));
+        assert!(d.tst.is_some());
+        assert_eq!(
+            st(2),
+            Some(SessState::Input),
+            "another session's request is open"
+        );
+
+        // Open on PC: the terminal shows the prompt now, the session still needs the user there
+        assert!(b.hand_back(other, Some(2)));
+        let _ = next_update(&mut rx);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(st(2), Some(SessState::Input));
+
+        // answered on the PC, or on the reader: work again, whichever device or op
+        for why in [None, Some(ClearWhy::AnsweredPc), Some(ClearWhy::Cancelled)] {
+            set("claude:t", SessState::Input);
+            let (rid, _w) = b.open(req(2));
+            while rx.try_recv().is_ok() {}
+            match why {
+                None => drop(b.answer(rid, Decision::Deny).unwrap()),
+                Some(why) => assert!(b.cancel(rid, why)),
+            }
+            let _ = next_update(&mut rx);
+            assert!(
+                matches!(next_update(&mut rx), Update::Upsert(d) if d.st == Some(SessState::Work)),
+                "{why:?}"
+            );
+        }
+
+        // a session that moved on before its request ended keeps its state
+        let (rid, _w) = b.open(req(2));
+        set("claude:t", SessState::Done);
+        while rx.try_recv().is_ok() {}
+        assert!(b.cancel(rid, ClearWhy::AnsweredPc));
+        let _ = next_update(&mut rx);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(st(2), Some(SessState::Done));
+
+        // a notice: the terminal asks, the card only shows it
+        set("claude:t", SessState::Input);
+        let (rid, _w) = b.open(Request {
+            notice: true,
+            ..req(2)
+        });
+        while rx.try_recv().is_ok() {}
+        assert!(b.cancel(rid, ClearWhy::AnsweredPc));
+        let _ = next_update(&mut rx);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(st(2), Some(SessState::Input));
     }
 
     #[tokio::test]

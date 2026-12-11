@@ -701,6 +701,22 @@ impl Registry {
         })
     }
 
+    /// The session's last open request ended (answered on a device or the PC, withdrawn or
+    /// expired) and nothing else waits: a session still at `input` goes back to `work` at once,
+    /// not at its next hook event. One that already moved on keeps its state.
+    pub fn leave_input(&self, sid: u64) -> Option<()> {
+        self.edit(sid, |s, d, now| {
+            if s.st != Some(SessState::Input) {
+                return false;
+            }
+            s.st = Some(SessState::Work);
+            s.tst = Some(now);
+            s.sub = None; // a delta cannot clear a key; devices read `sub` only while st = input
+            (d.st, d.tst) = (s.st, s.tst);
+            true
+        })
+    }
+
     /// Device `snooze`: until now + `minutes` (0 clears it).
     pub fn snooze(&self, sid: u64, minutes: u64) -> Option<()> {
         self.edit(sid, |s, d, now| {
