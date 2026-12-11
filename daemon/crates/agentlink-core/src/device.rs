@@ -47,6 +47,8 @@ struct Conn {
     rids: HashSet<u64>,
     /// Counts this device as linked for the answer window (window.rs) once it has handshaken.
     linked: Option<crate::broker::Linked>,
+    /// What this device shows of a request's questions (proto 0.32 `caps.ql`).
+    shows: crate::broker::Shows,
     /// The device modules, for the hooks before a hello (no module owns the link yet).
     modules: Modules,
     /// Who serves the link once its hello came, and what its hooks are told.
@@ -248,6 +250,7 @@ impl Conn {
     async fn send(&mut self, re: Option<u64>, mut msg: Message) -> Result<()> {
         if let Message::Attention(a) = &mut msg {
             self.rids.insert(a.rid);
+            let dictated = a.acts.contains(&Action::Dictate);
             if !self.dictate {
                 a.acts.retain(|x| *x != Action::Dictate);
             }
@@ -261,6 +264,23 @@ impl Conn {
             // the standing rule: proto 0.13 (STANDING-RULES.md); an older device offers Approve / Deny
             if self.peer_minor < RULES_MINOR {
                 (a.rule, a.scope, a.wide) = (None, None, None);
+            }
+            // the questions this device can show (proto 0.32 `caps.ql`); a form it cannot is not
+            // sent to it at all (KEYS 0.32 §2.6)
+            if let Some(qs) = &a.qs {
+                match self.shows.fits(qs, dictated) {
+                    crate::broker::Fit::No => {
+                        self.rids.remove(&a.rid);
+                        return Ok(());
+                    }
+                    crate::broker::Fit::Plain => a.qs = None,
+                    crate::broker::Fit::Yes => {}
+                }
+            }
+            if self.peer_minor < QUESTIONS_MINOR {
+                for q in a.qs.iter_mut().flatten() {
+                    (q.qk, q.df, q.dt, q.ot) = (None, None, None, None);
+                }
             }
             // the questions: proto 0.18; an older device answers by `opts` or not at all
             if self.peer_minor < ANSWER_MINOR {
@@ -417,6 +437,12 @@ const SPAN_MINOR: u64 = 29;
 const REVIEW_MINOR: u64 = 30;
 /// The error text that ended a turn (session `er`).
 const ERROR_MINOR: u64 = 31;
+/// Any word of the composition is edited (`kb_sel`, `kb_cands.tl` / `sel`) and the whole of it
+/// read (`kb_text`): proto 0.32.
+const KEYS_SEL_MINOR: u64 = 32;
+/// Question kinds, defaults and "Other" (`ask_q` keys 4-7), `caps.ql`, answer keyboards
+/// (`kb_start.rid` / `qi`), typed answers (`cmd answer.tx`) and `result.qi`: proto 0.32.
+const QUESTIONS_MINOR: u64 = 32;
 
 /// `action_dictate` on an attention, and `dictate` naming its `rid`, need proto 0.8.
 const DICTATE_MINOR: u64 = 8;
@@ -519,6 +545,7 @@ pub async fn run_link(
         hidden: HashSet::new(),
         rids: HashSet::new(),
         linked: None,
+        shows: crate::broker::Shows::OLD,
         modules: shared.modules(),
         served: Served {
             info: info.clone(),
@@ -707,7 +734,12 @@ async fn handshake(
     c.next_id = 1;
     c.peer_minor = hello.1.proto.1;
     c.hello = Some(hello.1.clone()); // the gates below read its flags
-    c.linked.get_or_insert_with(|| shared.broker.link());
+    let shows = crate::broker::Shows::of(c.peer_minor >= QUESTIONS_MINOR, hello.1.caps.ql);
+    match &c.linked {
+        Some(l) => l.set(shows),
+        None => c.linked = Some(shared.broker.link_as(shows)),
+    }
+    c.shows = shows;
     c.deltas.clear(); // the snapshot below carries them
     c.hidden.clear();
     c.rids.clear(); // the welcome drops the device's cards; the pending ones are re-sent below
@@ -1029,6 +1061,23 @@ fn keys_for_peer(peer_minor: u64, k: &mut KbCands) {
     if peer_minor < KEYS_EDIT_MINOR {
         k.line = None;
     }
+    if peer_minor < KEYS_SEL_MINOR {
+        (k.tl, k.sel) = (None, None);
+    }
+}
+
+/// The `kb_cands` that refuses a `kb_start`: no keyboard opens.
+fn kb_refused(kid: u64, err: ResultErr) -> KbCands {
+    KbCands {
+        kid,
+        seq: 0,
+        cands: Vec::new(),
+        typed: None,
+        err: Some(err),
+        line: None,
+        tl: None,
+        sel: None,
+    }
 }
 
 /// At most this many queued strokes are decoded together (a tap word rarely has more letters).
@@ -1086,6 +1135,19 @@ async fn handle(
             Ok(())
         }
         Message::KbStart(kb) => {
+            // an answer keyboard (proto 0.32): the text it starts from, or why there is none
+            let answer = match kb.rid.filter(|_| c.peer_minor >= QUESTIONS_MINOR) {
+                Some(rid) => {
+                    let qi = kb.qi.unwrap_or(0);
+                    match shared.broker.draft_of(rid, qi, kb.sid) {
+                        Ok(text) => Some((rid, qi, text)),
+                        Err((e, _)) => {
+                            return c.send(None, Message::KbCands(kb_refused(kb.kid, e))).await
+                        }
+                    }
+                }
+                None => None,
+            };
             // an unusable layout or session: later strokes are answered `stale`
             let Ok(t) = keys_target(shared, Some(kb.sid)) else {
                 return Ok(());
@@ -1095,7 +1157,11 @@ async fn handle(
             } else {
                 Vec::new()
             };
-            match vs.keys.start(&shared.term, &t, &kb, tiles).await {
+            let started = vs.keys.start(&shared.term, &t, &kb, tiles).await;
+            if let (Some((rid, qi, text)), crate::keys::Started::Opened(_)) = (&answer, &started) {
+                vs.keys.answer(kb.kid, *rid, *qi, text);
+            }
+            match started {
                 // no list, or a device below 0.28: no message it cannot decode
                 crate::keys::Started::Opened(r) if !r.tiles.is_empty() => {
                     c.send(None, Message::KbReplies(r)).await
@@ -1115,6 +1181,8 @@ async fn handle(
                     typed: None,
                     err: Some(e),
                     line: None,
+                    tl: None,
+                    sel: None,
                 },
             };
             keys_for_peer(c.peer_minor, &mut reply);
@@ -1134,12 +1202,44 @@ async fn handle(
                 }
                 Err(e) => (fail(e, "no terminal for this session"), None),
             };
+            // an answer keyboard's Done or close: its text is kept with the request (proto 0.32)
+            if let Some(d) = vs.keys.take_draft() {
+                shared.broker.set_draft(d.rid, d.qi, d.text);
+            }
             // the new state first, so the device has it when the result comes
             if let Some(shown) = shown.filter(|_| c.peer_minor >= KEYS_EDIT_MINOR) {
                 // the composition after the command: a device below 0.27 does not expect it
                 c.send(None, Message::KbCands(shown)).await?;
             }
             c.send(Some(env.id), Message::Result(res)).await
+        }
+        Message::Cmd(cmd) if matches!(cmd.op, CmdOp::KbSel | CmdOp::KbText) => {
+            if !c.has(KEYS_SEL_MINOR, Feature::Keys) {
+                let res = fail(
+                    ResultErr::Unsupported,
+                    "kb_sel and kb_text need proto 0.32 and feature_keys",
+                );
+                return c.send(Some(env.id), Message::Result(res)).await;
+            }
+            let sid = cmd.sid.unwrap_or(0);
+            let off = match cmd.arg {
+                Some(Arg::Uint(n)) => Some(n),
+                _ => None,
+            };
+            if cmd.op == CmdOp::KbSel {
+                let (res, shown) = vs.keys.select(sid, off);
+                if let Some(shown) = shown {
+                    c.send(None, Message::KbCands(shown)).await?;
+                }
+                c.send(Some(env.id), Message::Result(res)).await
+            } else {
+                // the page is the user's text: the trace keeps only that there was one (trace.rs)
+                let (res, page) = vs.keys.page(sid, off.unwrap_or(0));
+                if let Some(page) = page {
+                    c.send(None, Message::KbText(page)).await?;
+                }
+                c.send(Some(env.id), Message::Result(res)).await
+            }
         }
         Message::Cmd(cmd)
             if matches!(cmd.op, CmdOp::Scroll | CmdOp::Pointer) && !c.has(0, group_of(cmd.op)) =>
@@ -1401,7 +1501,9 @@ fn answer_cmd(shared: &CoreCtx, minor: u64, cmd: &Cmd) -> CmdResult {
                 None => return fail(ResultErr::Stale, "no transcript for that recording"),
             }
         }
-        match shared.broker.answer_questions(rid, &picks, &texts) {
+        // typed drafts: proto 0.32 (KEYS 0.32 §2.4)
+        let tx = cmd.tx.filter(|_| minor >= QUESTIONS_MINOR).unwrap_or(0);
+        match shared.broker.answer_questions(rid, &picks, &texts, tx) {
             Ok(_) => {
                 for &aid in aids.iter().filter(|a| **a != 0) {
                     transcripts.take(aid, sid);
@@ -1409,7 +1511,11 @@ fn answer_cmd(shared: &CoreCtx, minor: u64, cmd: &Cmd) -> CmdResult {
                 tracing::info!("rid {rid} answered from device: {} questions", picks.len());
                 CmdResult::ok()
             }
-            Err((err, msg)) => fail(err, msg),
+            Err(r) => CmdResult {
+                // the question it is about: proto 0.32
+                qi: r.qi.filter(|_| minor >= QUESTIONS_MINOR).map(|i| i as u64),
+                ..fail(r.err, &r.why)
+            },
         }
     })();
     // indices and recording ids only: never a label or a transcript
@@ -1446,6 +1552,7 @@ fn fail(err: ResultErr, msg: &str) -> CmdResult {
         err: Some(err),
         msg: Some(msg.into()),
         pos: None,
+        qi: None,
     }
 }
 
@@ -1715,7 +1822,13 @@ async fn handle_cmd(shared: &CoreCtx, cmd: &Cmd) -> CmdResult {
             let done = cmd.sid.and_then(|sid| match cmd.op {
                 // a finished job's card is removed, not just marked seen
                 CmdOp::Ack if shared.jobs.dismiss(sid) => Some(()),
-                CmdOp::Ack => reg.ack(sid),
+                CmdOp::Ack => {
+                    // a desktop session's turn held for a reply ends with its card
+                    if let Some(key) = reg.host_ctx(sid).and_then(|c| c.inbox) {
+                        crate::inbox::global().release(&key);
+                    }
+                    reg.ack(sid)
+                }
                 CmdOp::Snooze => reg.snooze(sid, arg.unwrap_or(30)),
                 _ => reg.notify_done(sid, arg != Some(0)),
             });
@@ -2157,6 +2270,7 @@ mod tests {
             picks: None,
             aids: None,
             ptr: None,
+            tx: None,
         }
     }
 
@@ -2215,6 +2329,7 @@ mod tests {
             picks: None,
             aids: None,
             ptr: None,
+            tx: None,
         }
     }
 
@@ -2307,6 +2422,7 @@ mod tests {
                 hidden: HashSet::new(),
                 rids: HashSet::new(),
                 linked: None,
+                shows: crate::broker::Shows::OLD,
                 modules: Modules::default(),
                 served: Served::default(),
                 hello: None,
@@ -2552,6 +2668,7 @@ mod tests {
                 hidden: HashSet::new(),
                 rids: HashSet::new(),
                 linked: None,
+                shows: crate::broker::Shows::OLD,
                 modules: Modules::default(),
                 served: Served::default(),
                 hello: None,
@@ -2574,6 +2691,7 @@ mod tests {
             hidden: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
+            shows: crate::broker::Shows::OLD,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -2777,6 +2895,7 @@ mod tests {
             picks: None,
             aids: None,
             ptr: None,
+            tx: None,
         }
     }
 
@@ -3255,6 +3374,7 @@ mod tests {
             hidden: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
+            shows: crate::broker::Shows::OLD,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -3990,6 +4110,7 @@ mod tests {
             hidden: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
+            shows: crate::broker::Shows::OLD,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -4029,6 +4150,7 @@ mod tests {
             hidden: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
+            shows: crate::broker::Shows::OLD,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -4045,6 +4167,8 @@ mod tests {
             typed: Some(0),
             err: None,
             line: Some("go".into()),
+            tl: None,
+            sel: None,
         };
         let mut old = k.clone();
         keys_for_peer(KEYS_EDIT_MINOR - 1, &mut old);
@@ -4052,6 +4176,97 @@ mod tests {
         let mut new = k.clone();
         keys_for_peer(KEYS_EDIT_MINOR, &mut new);
         assert_eq!(new, k);
+    }
+
+    #[test]
+    fn kb_cands_tl_and_sel_reach_only_0_32() {
+        let k = KbCands {
+            kid: 1,
+            seq: 2,
+            cands: vec!["go".into()],
+            typed: None,
+            err: None,
+            line: Some("so go".into()),
+            tl: Some(5),
+            sel: Some(ByteSpan(3, 2)),
+        };
+        let mut old = k.clone();
+        keys_for_peer(KEYS_SEL_MINOR - 1, &mut old);
+        assert_eq!(
+            (old.tl, old.sel, old.line.as_deref()),
+            (None, None, Some("so go"))
+        );
+        let mut new = k.clone();
+        keys_for_peer(KEYS_SEL_MINOR, &mut new);
+        assert_eq!(new, k);
+    }
+
+    fn copilot_form(sid: u64) -> crate::broker::Request {
+        let args = json!({"message": "Release", "requestedSchema": {"properties": {
+            "env": {"type": "string", "title": "Env", "enum": ["dev", "prod"]},
+            "note": {"type": "string", "title": "Note"}}}});
+        crate::broker::request_of(
+            sid,
+            "copilot:s".into(),
+            "copilot",
+            "preToolUse",
+            &json!({"toolName": "ask_user", "toolArgs": args}),
+            std::time::Duration::from_secs(30),
+        )
+        .unwrap()
+    }
+
+    /// Proto 0.32: a form with a typed question reaches only a device that can show it; `tx`
+    /// and `result.qi` are read and written only at 0.32; `kb_sel` and `kb_text` need 0.32 and keys.
+    #[tokio::test]
+    async fn typed_questions_reach_only_0_32_and_refusals_name_the_question() {
+        let shared = shared();
+        let sid = add_session(&shared);
+        let mut old = linked(&shared, 31).await;
+        let mut new = spawn_link(&shared);
+        let mut hello = Envelope::from_bytes(&hello_with_minor("1.0.0", 32)).unwrap();
+        if let Message::Hello(h) = &mut hello.msg {
+            h.caps.ql = Some([6, 6]);
+        }
+        new.to_daemon.send(hello.to_bytes().unwrap()).unwrap();
+        new.next().await; // welcome
+        new.next().await; // snapshot
+        let (rid, wait) = shared.broker.open(copilot_form(sid));
+        let Message::Attention(a) = new.next().await.msg else {
+            panic!()
+        };
+        let qs = a.qs.unwrap();
+        assert_eq!((qs[0].ot, qs[1].qk), (Some(true), Some(QKind::Text)));
+        // the old device was told nothing: its next message answers its own command
+        for op in [CmdOp::KbSel, CmdOp::KbText] {
+            old.to_daemon
+                .send(cmd_bytes(1, cmd(op, None, Some(Arg::Uint(0)), None)))
+                .unwrap();
+            assert_eq!(result_of(&mut old).await.err, Some(ResultErr::Unsupported));
+        }
+        let answer = |tx| Cmd {
+            sid: Some(sid),
+            tx: Some(tx),
+            ..answer_of(Some(rid), &[1, 0], None, 1250)
+        };
+        // below 0.32, tx is not read: the text question is unanswered, and no qi is sent
+        old.to_daemon.send(cmd_bytes(2, answer(0b10))).unwrap();
+        let r = result_of(&mut old).await;
+        assert_eq!((r.err, r.qi), (Some(ResultErr::Denied), None));
+        new.to_daemon.send(cmd_bytes(2, answer(0b10))).unwrap();
+        let r = result_of(&mut new).await;
+        assert_eq!(
+            (r.err, r.qi),
+            (Some(ResultErr::Denied), Some(1)),
+            "no draft yet"
+        );
+        shared.broker.set_draft(rid, 1, "after lunch".into());
+        new.to_daemon.send(cmd_bytes(3, answer(0b10))).unwrap();
+        assert!(result_of(&mut new).await.ok);
+        assert_eq!(
+            serde_json::to_value(wait.await.unwrap()).unwrap()["answers"],
+            json!({"Env": "dev", "Note": "after lunch"})
+        );
     }
 
     /// Issue 20261207-82c5: a keyboard that opens gets its tiles (0.28 only), a tile goes into the
@@ -4069,6 +4284,8 @@ mod tests {
                     kid,
                     sid,
                     keys: keys.clone(),
+                    rid: None,
+                    qi: None,
                 }),
             )
         };
@@ -4438,6 +4655,7 @@ mod tests {
             hidden: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
+            shows: crate::broker::Shows::OLD,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -4469,6 +4687,7 @@ mod tests {
             hidden: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
+            shows: crate::broker::Shows::OLD,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -4511,6 +4730,7 @@ mod tests {
             hidden: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
+            shows: crate::broker::Shows::OLD,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,

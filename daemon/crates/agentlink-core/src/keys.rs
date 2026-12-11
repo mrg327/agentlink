@@ -41,8 +41,8 @@ use std::time::Instant;
 
 use agentlink_keys::{unpack_points, Context, Decoder, Layout, Lexicon, Literal, Point};
 use agentlink_proto::{
-    Arg, CmdOp, CmdResult, InputSub, KbCands, KbReplies, KbStart, KbStroke, KbTile, ResultErr,
-    SessState, Session,
+    Arg, ByteSpan, CmdOp, CmdResult, InputSub, KbCands, KbReplies, KbStart, KbStroke, KbText,
+    KbTile, ResultErr, SessState, Session,
 };
 use tokio::task::JoinHandle;
 
@@ -59,6 +59,8 @@ const MAX_SCREEN_CHARS: usize = 8000;
 const MAX_RECENT: usize = 40;
 /// `kb_cands.line`: the end of the composed text (proto 0.27).
 pub const MAX_LINE_BYTES: usize = 120;
+/// `kb_text.text` (proto 0.32).
+pub const MAX_PAGE_BYTES: usize = 1024;
 const CP_SPACE: u32 = 0x20;
 const CP_BACKSPACE: u32 = 0x08;
 
@@ -163,19 +165,90 @@ impl Words {
         Some((edit, Some(short)))
     }
 
-    /// The composed text's last [`MAX_LINE_BYTES`] bytes, cut on a character boundary; with
-    /// `space`, it ends in the space tapped after the last word (not typed yet).
-    fn line(&self, space: bool) -> String {
+    /// Word `i` becomes `new` (`None`: it goes, with its space): erase from word `i` to the end and
+    /// type the words from there again. Returns the edit and the words after it.
+    fn rewrite(&self, i: usize, new: Option<&str>) -> (Edit, Vec<String>) {
+        let erase = (i..self.0.len())
+            .map(|j| self.typed(j).chars().count())
+            .sum();
+        let mut words = self.0.clone();
+        match new {
+            Some(w) => w.clone_into(&mut words[i]),
+            None => {
+                words.remove(i);
+            }
+        }
+        let after = Words(words, self.1);
+        let text = (i..after.0.len()).map(|j| after.typed(j)).collect();
+        (Edit { erase, text }, after.0)
+    }
+
+    /// The composed text as `line` shows it.
+    fn text(&self, space: bool) -> String {
         let mut s = self.0.join(" ");
         if space && !s.is_empty() {
             s.push(' ');
         }
+        s
+    }
+
+    /// The composed text from byte `off` (moved back to its character's start) for at most `max`
+    /// bytes (cut on a character boundary): the start, the page and the text's whole length.
+    fn page(&self, space: bool, off: usize, max: usize) -> (usize, String, usize) {
+        let s = self.text(space);
+        let mut a = off.min(s.len());
+        while !s.is_char_boundary(a) {
+            a -= 1;
+        }
+        let mut b = a.saturating_add(max).min(s.len());
+        while !s.is_char_boundary(b) {
+            b -= 1;
+        }
+        (a, s[a..b].to_owned(), s.len())
+    }
+
+    /// Word `i`'s byte offset and length in [`Words::text`].
+    fn span(&self, i: usize) -> ByteSpan {
+        let off: usize = self.0[..i].iter().map(|w| w.len() + 1).sum();
+        ByteSpan(off as u64, self.0[i].len() as u64)
+    }
+
+    /// The word at byte `off` of [`Words::text`]; on a space, the word after it.
+    fn word_at(&self, off: usize) -> Option<usize> {
+        let mut end = 0;
+        for (i, w) in self.0.iter().enumerate() {
+            end += w.len();
+            if off < end {
+                return Some(i);
+            }
+            if off == end {
+                return (i + 1 < self.0.len()).then_some(i + 1);
+            }
+            end += 1;
+        }
+        None
+    }
+
+    /// The composed text's last [`MAX_LINE_BYTES`] bytes, cut on a character boundary; with
+    /// `space`, it ends in the space tapped after the last word (not typed yet).
+    fn line(&self, space: bool) -> String {
+        let s = self.text(space);
         let mut i = s.len().saturating_sub(MAX_LINE_BYTES);
         while !s.is_char_boundary(i) {
             i += 1;
         }
         s[i..].to_owned()
     }
+}
+
+/// The candidates a word was typed from: an earlier word can be changed to another one
+/// (`kb_sel`, proto 0.32). Kept only while the word is `word`.
+#[derive(Clone, Default, Debug, PartialEq)]
+struct Choice {
+    word: String,
+    /// The glued text before the decoded part; a candidate replaces only what follows it.
+    prefix: String,
+    cands: Vec<String>,
 }
 
 /// The decoder and what it was told about the conversation.
@@ -199,6 +272,8 @@ struct Comp {
     build: Build,
     words: Words,
     last_cands: Vec<String>,
+    /// One per word of `words`: what each could be instead.
+    choices: Vec<Choice>,
     taps: Vec<Point>,
     /// The last word typed came from `taps` and the next tap extends it.
     tap_open: bool,
@@ -219,6 +294,22 @@ struct Comp {
     last_seq: u64,
     /// The quick-reply tiles sent when the keyboard opened; `kb_reply` names one by index.
     tiles: Vec<KbTile>,
+    /// The selected word (`kb_sel`, proto 0.32): picks, swipes, taps and deletes change it.
+    sel: Option<usize>,
+    /// The letter taps that spelled the selected word since it was selected.
+    sel_taps: Vec<Point>,
+    /// An answer keyboard (proto 0.32): it composes a draft for question `.1` of request `.0`
+    /// and types nothing into the terminal.
+    answer: Option<(u64, u64)>,
+}
+
+/// What an answer keyboard left when it closed (proto 0.32): the draft for question `qi` of
+/// request `rid`; empty text clears it. Private: never logged.
+#[derive(Debug, PartialEq)]
+pub struct Draft {
+    pub rid: u64,
+    pub qi: u64,
+    pub text: String,
 }
 
 /// What a stroke is, once its letter taps are told apart from the rest.
@@ -244,6 +335,79 @@ impl Comp {
             Build::Ready(e) => Some(e.clone()),
             Build::Pending(_) => None,
         }
+    }
+
+    /// Brings `choices` in line with `words` after an edit: a word that changed forgets its
+    /// candidates, and the last word takes the ones it was just typed or reopened with.
+    fn settle(&mut self) {
+        if self.sel.is_some_and(|i| i >= self.words.0.len()) {
+            self.clear_sel();
+        }
+        self.choices
+            .resize_with(self.words.0.len(), Choice::default);
+        for (c, w) in self.choices.iter_mut().zip(&self.words.0) {
+            if c.word != *w {
+                *c = Choice {
+                    word: w.clone(),
+                    ..Choice::default()
+                };
+            }
+        }
+        if let (Some(c), false) = (self.choices.last_mut(), self.last_cands.is_empty()) {
+            c.prefix.clone_from(&self.prefix);
+            c.cands.clone_from(&self.last_cands);
+        }
+    }
+
+    /// Word `i` becomes `new` (`None`: it goes): erased from there to the end and typed again
+    /// (proto 0.32). When the last word changes, its candidates and prefix come back from its
+    /// choice, so a pick still replaces it.
+    async fn change(
+        &mut self,
+        term: &Arc<dyn Terminal>,
+        t: &Target,
+        i: usize,
+        new: Option<String>,
+    ) -> Result<(), (ResultErr, String)> {
+        let last = self.words.0.len().checked_sub(1);
+        if last.is_none_or(|l| i > l) {
+            return Err((ResultErr::Stale, "no such word".to_owned()));
+        }
+        let (edit, after) = self.words.rewrite(i, new.as_deref());
+        self.apply(term, t, &edit).await?;
+        self.words.0 = after;
+        match new {
+            Some(w) => self.choices[i].word = w,
+            None => {
+                self.choices.remove(i);
+            }
+        }
+        if Some(i) == last {
+            self.end_tap_run();
+            self.glue = false;
+            let c = self.choices.last().cloned().unwrap_or_default();
+            self.prefix = c.prefix;
+            self.last_cands = c.cands;
+        }
+        Ok(())
+    }
+
+    fn clear_sel(&mut self) {
+        self.sel = None;
+        self.sel_taps.clear();
+    }
+
+    /// The selected word now reads `word`, typed from `cands`.
+    fn chose(&mut self, i: usize, word: String, prefix: String, cands: Vec<String>) {
+        if Some(i) == self.words.0.len().checked_sub(1) {
+            self.prefix.clone_from(&prefix);
+            self.last_cands.clone_from(&cands);
+        }
+        self.choices[i] = Choice {
+            word,
+            prefix,
+            cands,
+        };
     }
 
     fn end_tap_run(&mut self) {
@@ -337,6 +501,19 @@ impl Comp {
         typed: Option<u64>,
         err: Option<ResultErr>,
     ) -> KbCands {
+        let (mut cands, mut typed) = (cands, typed);
+        let sel = self.sel.filter(|&i| i < self.words.0.len());
+        if let Some(i) = sel {
+            // with a selection the device shows the selected word's own candidates
+            let c = self.choices.get(i).cloned().unwrap_or_default();
+            let word = &self.words.0[i];
+            typed = c
+                .cands
+                .iter()
+                .position(|x| format!("{}{x}", c.prefix) == *word)
+                .map(|p| p as u64);
+            cands = c.cands;
+        }
         KbCands {
             kid: self.kid,
             seq,
@@ -344,6 +521,8 @@ impl Comp {
             typed,
             err,
             line: Some(self.words.line(self.space)),
+            tl: Some(self.words.text(self.space).len() as u64),
+            sel: sel.map(|i| self.words.span(i)),
         }
     }
 
@@ -355,6 +534,9 @@ impl Comp {
         t: &Target,
         edit: &Edit,
     ) -> Result<(), (ResultErr, String)> {
+        if self.answer.is_some() {
+            return Ok(());
+        }
         if let Some(why) = t.refusal {
             tracing::info!("keyboard typing refused: {why}");
             return Err((ResultErr::Denied, why.to_owned()));
@@ -401,6 +583,8 @@ pub struct KeysLink {
     comp: Option<Comp>,
     /// Words sent with Enter, newest last: vocabulary for the next composition.
     recent: Vec<String>,
+    /// The draft an answer keyboard left when it closed, for the caller to store.
+    draft: Option<Draft>,
     /// A keyboard closed with back left words on this session's prompt, in this state: the next
     /// one opened there starts after a space.
     kept: Option<(u64, Fingerprint)>,
@@ -499,6 +683,8 @@ fn bare_reply(kid: u64, seq: u64, err: ResultErr) -> KbCands {
         typed: None,
         err: Some(err),
         line: None,
+        tl: None,
+        sel: None,
     }
 }
 
@@ -596,6 +782,7 @@ impl KeysLink {
             build,
             words: Words(Vec::new(), after_kept),
             last_cands: Vec::new(),
+            choices: Vec::new(),
             taps: Vec::new(),
             tap_open: false,
             prefix: String::new(),
@@ -605,6 +792,9 @@ impl KeysLink {
             clear_at: None,
             last_seq: 0,
             tiles: tiles.clone(),
+            sel: None,
+            sel_taps: Vec::new(),
+            answer: None,
         });
         Started::Opened(KbReplies { kid: kb.kid, tiles })
     }
@@ -664,6 +854,7 @@ impl KeysLink {
         }
         if let Some(c) = self.comp.as_mut().filter(|c| c.kid == kid) {
             c.last_seq = seq;
+            c.settle();
         }
         reply.unwrap_or_else(|| bare_reply(kid, seq, ResultErr::Stale))
     }
@@ -691,6 +882,10 @@ impl KeysLink {
                     || tap_key(engine, pts[0]).is_some_and(|c| !is_letter(c)) =>
             {
                 match tap_key(engine, pts[0]) {
+                    Some(CP_SPACE) if comp.sel.is_some() => {
+                        comp.clear_sel();
+                        return comp.reply(seq, comp.last_cands.clone(), None, None);
+                    }
                     Some(CP_SPACE) => {
                         comp.end_tap_run();
                         comp.glue = false;
@@ -706,6 +901,7 @@ impl KeysLink {
                     }
                     Some(c) => match char::from_u32(c) {
                         Some(sym) if sym.is_ascii_graphic() && !sym.is_alphabetic() => {
+                            comp.clear_sel();
                             return Self::symbol(comp, term, t, seq, sym).await;
                         }
                         _ => return comp.reply(seq, comp.last_cands.clone(), None, None),
@@ -715,6 +911,9 @@ impl KeysLink {
             }
             Input::Stroke(pts) => (None, pts),
         };
+        if let Some(i) = comp.sel {
+            return Self::respell(comp, term, t, engine, seq, i, new_taps, pts).await;
+        }
 
         let tap = new_taps.is_some();
         let replace = tap && comp.tap_open && !comp.words.0.is_empty();
@@ -782,6 +981,40 @@ impl KeysLink {
         comp.reply(seq, cands, Some(0), None)
     }
 
+    /// Letter taps or a swipe on selected word `i` (proto 0.32): it becomes the decoded best. Taps
+    /// extend the run begun on it since it was selected; the first one replaces the old word.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one step's state, as `step` has it"
+    )]
+    async fn respell(
+        comp: &mut Comp,
+        term: &Arc<dyn Terminal>,
+        t: &Target,
+        engine: &Arc<Mutex<Engine>>,
+        seq: u64,
+        i: usize,
+        new_taps: Option<Vec<Point>>,
+        pts: Vec<Point>,
+    ) -> KbCands {
+        let prev = i.checked_sub(1).map(|j| comp.words.0[j].clone());
+        let run = new_taps.map(|new| {
+            let mut run = comp.sel_taps.clone();
+            run.extend(new);
+            run
+        });
+        let cands = decode(engine.clone(), prev, run.clone(), pts, Literal::Auto).await;
+        let Some(word) = cands.first().cloned() else {
+            return comp.reply(seq, Vec::new(), None, None);
+        };
+        if let Err((e, _)) = comp.change(term, t, i, Some(word.clone())).await {
+            return comp.reply(seq, Vec::new(), None, Some(e));
+        }
+        comp.chose(i, word, String::new(), cands);
+        comp.sel_taps = run.unwrap_or_default();
+        comp.reply(seq, Vec::new(), None, None)
+    }
+
     /// A symbol tap: typed literally and glued to the word before it, or after a space tap the
     /// start of a new word (`ls -la`).
     async fn symbol(
@@ -827,6 +1060,21 @@ impl KeysLink {
         arg: Option<Arg>,
         hold_ms: Option<u64>,
     ) -> (CmdResult, Option<KbCands>) {
+        let out = self.cmd_op(term, t, op, arg, hold_ms).await;
+        if let Some(c) = self.comp.as_mut() {
+            c.settle();
+        }
+        out
+    }
+
+    async fn cmd_op(
+        &mut self,
+        term: &Arc<dyn Terminal>,
+        t: &Target,
+        op: CmdOp,
+        arg: Option<Arg>,
+        hold_ms: Option<u64>,
+    ) -> (CmdResult, Option<KbCands>) {
         let Some(comp) = self.comp.as_mut().filter(|c| c.sid == t.session.sid) else {
             let res = if op == CmdOp::KbEnd {
                 CmdResult::ok()
@@ -843,6 +1091,22 @@ impl KeysLink {
                         None,
                     );
                 };
+                if let Some(w) = comp.sel {
+                    let c = comp.choices.get(w).cloned().unwrap_or_default();
+                    let Some(word) = usize::try_from(i).ok().and_then(|i| c.cands.get(i)) else {
+                        return (fail(ResultErr::Denied, "no such candidate"), None);
+                    };
+                    let word = format!("{}{word}", c.prefix);
+                    return match comp.change(term, t, w, Some(word.clone())).await {
+                        Ok(()) => {
+                            comp.chose(w, word, c.prefix, c.cands);
+                            comp.sel_taps.clear();
+                            let shown = comp.reply(comp.last_seq, Vec::new(), None, None);
+                            (CmdResult::ok(), Some(shown))
+                        }
+                        Err((e, m)) => (fail(e, &m), None),
+                    };
+                }
                 let Some(word) = usize::try_from(i)
                     .ok()
                     .and_then(|i| comp.last_cands.get(i))
@@ -867,6 +1131,7 @@ impl KeysLink {
                 }
             }
             CmdOp::KbReply => {
+                comp.clear_sel();
                 let index = match arg {
                     Some(Arg::Uint(i)) => usize::try_from(i).ok(),
                     _ => None,
@@ -892,6 +1157,15 @@ impl KeysLink {
                     Err((e, m)) => (fail(e, &m), None),
                 }
             }
+            CmdOp::KbDel if comp.sel.is_some() => {
+                let res = self.del(term, t).await;
+                let shown = self
+                    .comp
+                    .as_ref()
+                    .filter(|_| res.ok)
+                    .map(|c| c.reply(c.last_seq, Vec::new(), None, None));
+                (res, shown)
+            }
             CmdOp::KbDel if matches!(arg, Some(Arg::Uint(1))) => self.del_char(term, t).await,
             CmdOp::KbDel => {
                 let res = self.del(term, t).await;
@@ -902,7 +1176,17 @@ impl KeysLink {
                     .map(|c| c.reply(c.last_seq, Vec::new(), None, None));
                 (res, shown)
             }
+            CmdOp::KbSend if comp.answer.is_some() => {
+                comp.clear_sel();
+                self.close_answer(true);
+                (CmdResult::ok(), None)
+            }
+            CmdOp::KbEnd if comp.answer.is_some() => {
+                self.close_answer(!matches!(arg, Some(Arg::Uint(1))));
+                (CmdResult::ok(), None)
+            }
             CmdOp::KbSend => {
+                comp.clear_sel();
                 if hold_ms.unwrap_or(0) < MIN_SEND_HOLD_MS {
                     return (fail(ResultErr::Denied, "hold-to-confirm too short"), None);
                 }
@@ -927,7 +1211,16 @@ impl KeysLink {
                 comp.words.1 = false;
                 comp.space = false;
                 self.kept = None;
-                tracing::info!("keyboard send: {} words", words.len());
+                let to = if t.ctx.inbox.is_some() && t.ctx.tty.is_none() {
+                    "inbox"
+                } else {
+                    "terminal"
+                };
+                tracing::info!(
+                    "keyboard send: {} words to sid {} ({to})",
+                    words.len(),
+                    t.session.sid
+                );
                 comp.end_tap_run();
                 comp.reset_glue();
                 comp.last_cands.clear();
@@ -938,6 +1231,7 @@ impl KeysLink {
                 (CmdResult::ok(), Some(shown))
             }
             CmdOp::KbEnd => {
+                comp.clear_sel();
                 let erase = matches!(arg, Some(Arg::Uint(1)));
                 let edit = comp.words.all();
                 let kid = comp.kid;
@@ -964,6 +1258,16 @@ impl KeysLink {
         let Some(comp) = self.comp.as_mut().filter(|c| c.sid == t.session.sid) else {
             return fail(ResultErr::Stale, "no keyboard open");
         };
+        if let Some(i) = comp.sel {
+            return match comp.change(term, t, i, None).await {
+                Ok(()) => {
+                    comp.clear_sel();
+                    comp.space &= !comp.words.0.is_empty();
+                    CmdResult::ok()
+                }
+                Err((e, m)) => fail(e, &m),
+            };
+        }
         if comp.words.0.is_empty() {
             return CmdResult::ok();
         }
@@ -1087,6 +1391,80 @@ impl KeysLink {
         }
     }
 
+    /// `kb_sel` (proto 0.32): select the word at byte `off` of the composition, or clear the
+    /// selection (`None`, or past the end). Touches no terminal.
+    pub fn select(&mut self, sid: u64, off: Option<u64>) -> (CmdResult, Option<KbCands>) {
+        let Some(comp) = self.comp.as_mut().filter(|c| c.sid == sid) else {
+            return (fail(ResultErr::Stale, "no keyboard open"), None);
+        };
+        let at = off
+            .and_then(|o| usize::try_from(o).ok())
+            .and_then(|o| comp.words.word_at(o));
+        if at != comp.sel {
+            comp.sel_taps.clear();
+        }
+        comp.sel = at;
+        let cands = if at.is_some() {
+            Vec::new()
+        } else {
+            comp.last_cands.clone()
+        };
+        let shown = comp.reply(comp.last_seq, cands, None, None);
+        (CmdResult::ok(), Some(shown))
+    }
+
+    /// `kb_text` (proto 0.32): the composition from byte `off`. Past the end: an empty page at
+    /// the end, and `stale`.
+    pub fn page(&self, sid: u64, off: u64) -> (CmdResult, Option<KbText>) {
+        let Some(comp) = self.comp.as_ref().filter(|c| c.sid == sid) else {
+            return (fail(ResultErr::Stale, "no keyboard open"), None);
+        };
+        let want = usize::try_from(off).unwrap_or(usize::MAX);
+        let (at, text, tl) = comp.words.page(comp.space, want, MAX_PAGE_BYTES);
+        let page = KbText {
+            kid: comp.kid,
+            off: at as u64,
+            text,
+            tl: tl as u64,
+            sel: comp.sel.map(|i| comp.words.span(i)),
+        };
+        let res = if want > tl {
+            fail(ResultErr::Stale, "past the end")
+        } else {
+            CmdResult::ok()
+        };
+        (res, Some(page))
+    }
+
+    /// Makes the keyboard just opened as `kid` an answer keyboard (proto 0.32): it composes the
+    /// draft for question `qi` of request `rid`, starting from `text`, and types nothing.
+    pub fn answer(&mut self, kid: u64, rid: u64, qi: u64, text: &str) {
+        if let Some(c) = self.comp.as_mut().filter(|c| c.kid == kid) {
+            c.answer = Some((rid, qi));
+            c.words = Words(text.split_whitespace().map(str::to_owned).collect(), false);
+            c.settle();
+        }
+    }
+
+    /// The answer keyboard closes; with `keep`, its text becomes the question's draft.
+    fn close_answer(&mut self, keep: bool) {
+        if let Some(c) = self.comp.take() {
+            if let (Some((rid, qi)), true) = (c.answer, keep) {
+                let text = c.words.0.join(" ");
+                tracing::info!(
+                    "answer keyboard closed: draft for rid {rid} q{qi} ({} bytes)",
+                    text.len()
+                );
+                self.draft = Some(Draft { rid, qi, text });
+            }
+        }
+    }
+
+    /// The draft an answer keyboard left, once.
+    pub fn take_draft(&mut self) -> Option<Draft> {
+        self.draft.take()
+    }
+
     /// Sent words are vocabulary for what the user types next.
     async fn remember(&mut self, words: &[String]) {
         self.recent.extend(words.iter().cloned());
@@ -1108,6 +1486,7 @@ fn fail(err: ResultErr, msg: &str) -> CmdResult {
         err: Some(err),
         msg: Some(msg.to_owned()),
         pos: None,
+        qi: None,
     }
 }
 
@@ -1166,6 +1545,8 @@ mod tests {
             kid: 1,
             sid: 7,
             keys: layout.to_packed(),
+            rid: None,
+            qi: None,
         };
         assert!(matches!(
             k.start(&term, &target(None), &start, crate::tiles::defaults())
@@ -1252,6 +1633,49 @@ mod tests {
     }
 
     #[test]
+    fn a_rewrite_retypes_from_the_word_it_changes() {
+        let w = Words(vec!["go".into(), "on".into(), "now".into()], false);
+        let (e, after) = w.rewrite(1, Some("in"));
+        assert_eq!((e.erase, e.text.as_str()), (7, " in now"));
+        assert_eq!(after, ["go", "in", "now"]);
+        let (e, after) = w.rewrite(0, None);
+        assert_eq!(
+            (e.erase, e.text.as_str()),
+            (9, "on now"),
+            "the new first word has no space"
+        );
+        assert_eq!(after, ["on", "now"]);
+        let (e, after) = w.rewrite(2, None);
+        assert_eq!((e.erase, e.text.as_str(), after.len()), (4, "", 2));
+        let kept = Words(vec!["go".into()], true);
+        assert_eq!(
+            kept.rewrite(0, None).0,
+            Edit {
+                erase: 3,
+                text: String::new()
+            }
+        );
+    }
+
+    #[test]
+    fn a_page_is_cut_on_character_boundaries() {
+        let w = Words(vec!["héllo".into(), "world".into()], false);
+        assert_eq!(w.page(true, 0, 400), (0, "héllo world ".into(), 13));
+        assert_eq!(w.page(false, 0, 2).1, "h", "é is not split");
+        assert_eq!(
+            w.page(false, 2, 3),
+            (1, "él".into(), 12),
+            "back to é's start"
+        );
+        assert_eq!(w.page(false, 99, 3), (12, String::new(), 12));
+        assert_eq!(w.span(1), ByteSpan(7, 5));
+        assert_eq!(w.word_at(0), Some(0));
+        assert_eq!(w.word_at(6), Some(1), "the space selects the word after it");
+        assert_eq!(w.word_at(11), Some(1));
+        assert_eq!(w.word_at(12), None);
+    }
+
+    #[test]
     fn a_trim_takes_one_character_and_an_empty_word_with_its_space() {
         let mut w = Words(vec!["go".into(), "on".into()], false);
         let (e, short) = w.trim().unwrap();
@@ -1271,6 +1695,122 @@ mod tests {
         // a 2-byte character straddles the cut: it is left out, not split
         let w = Words(vec![format!("é{}", "y".repeat(MAX_LINE_BYTES - 1))], false);
         assert_eq!(w.line(false), "y".repeat(MAX_LINE_BYTES - 1));
+    }
+
+    #[tokio::test]
+    async fn an_earlier_word_keeps_its_candidates_and_changes_by_retyping() {
+        let (mut k, fake, term, layout) = open().await;
+        let t = target(None);
+        for (i, w) in ["hello", "there", "world"].iter().enumerate() {
+            let r = k.stroke(&term, &t, &swipe(&layout, w, i as u64 + 1)).await;
+            assert_eq!(r.err, None);
+        }
+        sent(&fake);
+        let c = k.comp.as_mut().unwrap();
+        assert_eq!(c.choices.len(), 3);
+        assert!(c.choices.iter().all(|ch| !ch.cands.is_empty()));
+        let first = c.words.0[0].clone();
+        let other = c.choices[0]
+            .cands
+            .iter()
+            .find(|w| **w != first)
+            .cloned()
+            .unwrap();
+        let (third, cands) = (c.words.0[2].clone(), c.last_cands.clone());
+        c.change(&term, &t, 0, Some(other.clone())).await.unwrap();
+        let line = format!("{} {} {third}", c.words.0[0], c.words.0[1]);
+        assert_eq!(c.words.0[0], other);
+        assert_eq!(c.choices[0].word, other, "it can be changed again");
+        assert_eq!(c.last_cands, cands, "the last word is untouched");
+        let typed = sent(&fake).concat();
+        assert!(typed.ends_with(&line), "{typed}");
+        // deleting the last word brings back the one before it with its candidates
+        c.change(&term, &t, 2, None).await.unwrap();
+        assert_eq!(c.words.0.len(), 2);
+        assert_eq!(c.last_cands, c.choices[1].cands);
+        assert!(c.change(&term, &t, 2, None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_selected_middle_word_is_replaced_or_deleted_by_retyping() {
+        let (mut k, fake, term, layout) = open().await;
+        let t = target(None);
+        for (i, w) in ["hello", "there", "world"].iter().enumerate() {
+            k.stroke(&term, &t, &swipe(&layout, w, i as u64 + 1)).await;
+        }
+        sent(&fake);
+        let words = k.comp.as_ref().unwrap().words.0.clone();
+        let mid = words[0].len() + 1;
+        let (res, shown) = k.select(7, Some(mid as u64 + 1));
+        assert!(res.ok);
+        let shown = shown.unwrap();
+        assert_eq!(shown.sel, Some(ByteSpan(mid as u64, words[1].len() as u64)));
+        assert!(shown.cands.contains(&words[1]), "the word's own candidates");
+        assert_eq!(
+            k.select(8, None).0.err,
+            Some(ResultErr::Stale),
+            "another session"
+        );
+        let i = shown.cands.iter().position(|w| *w != words[1]).unwrap();
+        let other = shown.cands[i].clone();
+        let (res, _) = k
+            .cmd(&term, &t, CmdOp::KbPick, Some(Arg::Uint(i as u64)), None)
+            .await;
+        assert!(res.ok);
+        let erase = back(1 + words[1].chars().count() + 1 + words[2].chars().count());
+        assert_eq!(sent(&fake), vec![format!("{erase} {other} {}", words[2])]);
+        // still selected: a delete takes it and its space
+        let (res, shown) = k.cmd(&term, &t, CmdOp::KbDel, None, None).await;
+        assert!(res.ok);
+        let line = format!("{} {}", words[0], words[2]);
+        assert_eq!(shown.unwrap().line.as_deref(), Some(line.as_str()));
+        assert_eq!(k.comp.as_ref().unwrap().sel, None);
+        // a selection past the end clears it
+        let (_, shown) = k.select(7, Some(999));
+        assert_eq!(shown.unwrap().sel, None);
+    }
+
+    #[tokio::test]
+    async fn the_text_is_served_in_pages_and_past_the_end_is_stale() {
+        let (mut k, _fake, term, layout) = open().await;
+        let t = target(None);
+        k.stroke(&term, &t, &swipe(&layout, "hello", 1)).await;
+        let w = k.comp.as_ref().unwrap().words.0[0].clone();
+        let (res, page) = k.page(7, 0);
+        let page = page.unwrap();
+        assert!(res.ok);
+        assert_eq!(
+            (page.off, page.text.as_str(), page.tl),
+            (0, w.as_str(), w.len() as u64)
+        );
+        let (res, page) = k.page(7, 1000);
+        assert_eq!(res.err, Some(ResultErr::Stale));
+        assert_eq!(
+            (page.as_ref().unwrap().off, page.unwrap().text),
+            (w.len() as u64, String::new())
+        );
+        assert_eq!(k.page(8, 0).0.err, Some(ResultErr::Stale));
+    }
+
+    #[tokio::test]
+    async fn an_answer_keyboard_types_nothing_and_leaves_a_draft() {
+        let (mut k, fake, term, layout) = open().await;
+        let t = target(None);
+        k.answer(1, 42, 3, "ship it");
+        k.stroke(&term, &t, &swipe(&layout, "hello", 1)).await;
+        assert!(sent(&fake).is_empty(), "nothing reaches the terminal");
+        let (res, _) = k.cmd(&term, &t, CmdOp::KbSend, None, None).await;
+        assert!(res.ok, "Done needs no hold");
+        let d = k.take_draft().unwrap();
+        assert_eq!((d.rid, d.qi), (42, 3));
+        assert!(d.text.starts_with("ship it "), "{}", d.text);
+        assert!(k.take_draft().is_none() && k.sid_of(1).is_none());
+        // closed with kb_end arg 1: the draft is left as it was
+        let (mut k, _fake, term, _) = open().await;
+        k.answer(1, 42, 3, "x");
+        k.cmd(&term, &t, CmdOp::KbEnd, Some(Arg::Uint(1)), None)
+            .await;
+        assert!(k.take_draft().is_none());
     }
 
     #[tokio::test]
@@ -2112,6 +2652,8 @@ mod tests {
             kid: 1,
             sid: 7,
             keys: layout.to_packed(),
+            rid: None,
+            qi: None,
         };
         k.start(&term, &t, &again, Vec::new()).await;
         sent(&fake);
@@ -2134,6 +2676,8 @@ mod tests {
             kid: 1,
             sid: 7,
             keys: layout.to_packed(),
+            rid: None,
+            qi: None,
         };
         assert_eq!(
             k.start(&term, &t, &again, Vec::new()).await,
@@ -2220,6 +2764,8 @@ mod tests {
             kid: 1,
             sid: 7,
             keys: vec![1, 2, 3],
+            rid: None,
+            qi: None,
         };
         assert_eq!(
             k.start(&term, &target(None), &bad, Vec::new()).await,

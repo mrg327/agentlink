@@ -1,0 +1,15 @@
+{
+  "desc": "Proto 0.32: daemon refuses that answer because question 3's draft is not a number",
+  "symbolic": {
+    "t": "result",
+    "id": 7,
+    "re": 27,
+    "b": {
+      "ok": false,
+      "err": "denied",
+      "msg": "not a number",
+      "qi": 3
+    }
+  },
+  "cbor_hex": "a40009010702181b03a400f40101026c6e6f742061206e756d6265720403"
+}

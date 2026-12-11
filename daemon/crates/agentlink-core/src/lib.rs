@@ -36,12 +36,14 @@ mod ask;
 mod ble;
 mod broker;
 mod copilot_desktop;
+mod copilot_state;
 mod ctx;
 mod deltas;
 mod device;
 mod focus;
 mod graph;
 mod hook_source;
+mod inbox;
 mod ipc;
 mod jobs;
 mod keepawake;
@@ -144,6 +146,16 @@ impl Core {
 
     fn with_trace(trace: trace::Trace, trust_home: Option<std::path::PathBuf>) -> Self {
         let registry = Arc::new(registry::Registry::new(trace.clone()));
+        // a desktop session's queued reply shows on its card like a terminal's (`qd`); one daemon,
+        // one core: the first one built observes the global inbox
+        let reg = Arc::downgrade(&registry);
+        inbox::global().observe(Box::new(move |key, queued| {
+            if let Some(r) = reg.upgrade() {
+                if let Some(sid) = r.sid_of(key) {
+                    r.set_qd(sid, &queue::preview(queued));
+                }
+            }
+        }));
         let broker = Arc::new(broker::Broker::new(Arc::clone(&registry)));
         let mut ctx = CoreCtx::new(
             registry,
@@ -270,6 +282,27 @@ impl Core {
             stt.warm();
         }
         ctx.jobs.spawn_ticker();
+        if let Some(cli) = focus::copilot_app_cli() {
+            // a reply for an idle Copilot desktop session starts its next turn through the app
+            tracing::info!(
+                "inbox: idle desktop sessions are woken via {}",
+                cli.display()
+            );
+            inbox::global().wake_with(Box::new(move |key, text| {
+                let (cli, key) = (cli.clone(), key.to_owned());
+                std::thread::spawn(
+                    move || match focus::send_to_copilot_app(&cli, &key, &text) {
+                        Ok(()) => tracing::info!("inbox: woke {key} through the Copilot app"),
+                        Err(e) => {
+                            tracing::warn!(
+                                "inbox: could not wake {key} through the Copilot app: {e}"
+                            );
+                            inbox::global().requeue(&key, text);
+                        }
+                    },
+                );
+            }));
+        }
         queue::spawn_delivery(Arc::clone(&ctx), queue::SETTLE);
         let awake = keepawake::spawn(
             Arc::clone(&ctx.registry),

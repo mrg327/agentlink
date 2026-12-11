@@ -74,6 +74,11 @@ pub fn valid_listen_on(s: &str) -> bool {
         .is_some_and(|p| digits(p, 5))
 }
 
+/// A Copilot session id as the desktop app names it, e.g. a UUID.
+pub fn valid_copilot_session(s: &str) -> bool {
+    all(s, |c| c.is_ascii_alphanumeric() || c == '-') && s.len() <= 64
+}
+
 /// tmux pane id, e.g. `%12`.
 pub fn valid_tmux_pane(s: &str) -> bool {
     s.strip_prefix('%').is_some_and(|d| digits(d, 10))
@@ -204,6 +209,10 @@ impl FocusDriver for SystemFocus {
 }
 
 fn focus_blocking(ctx: &HostCtx, os: &str) -> Result<(), FocusError> {
+    if let Some(key) = inbox_of(ctx) {
+        return copilot_app_link(key, os)
+            .map_or(Err(FocusError::Unsupported), |u| generic::open_url(&u));
+    }
     let pane = tmux::pane(ctx);
     let client_ttys = match pane {
         Some(p) => tmux::select(ctx, p)?,
@@ -232,7 +241,8 @@ fn focus_blocking(ctx: &HostCtx, os: &str) -> Result<(), FocusError> {
 
 /// The driver the daemon uses. Picks per-OS/per-terminal drivers (DESIGN §10).
 /// The agent's terminal as a keyboard and screen, for answering its prompts from the device.
-/// Only kitty (local, or the attach window of a remote session) can do both today.
+/// Only kitty (local, or the attach window of a remote session) can do both today. A Copilot session
+/// with no terminal takes keys through its hook inbox (inbox.rs) and has no screen to show a prompt on.
 pub trait Terminal: Send + Sync {
     fn read_screen(&self, ctx: &HostCtx) -> Result<String, FocusError>;
     fn send_keys(&self, ctx: &HostCtx, keys: &str) -> Result<(), FocusError>;
@@ -240,14 +250,65 @@ pub trait Terminal: Send + Sync {
 
 pub struct SystemTerminal;
 
+/// The GitHub Copilot app's link to a desktop session (macOS; the app opens it on that session).
+fn copilot_app_link(key: &str, os: &str) -> Option<String> {
+    let id = key
+        .strip_prefix("copilot:")
+        .filter(|id| valid_copilot_session(id))?;
+    (os == "macos").then(|| format!("ghapp://sessions/{id}"))
+}
+
+/// The GitHub Copilot app's command line (`github session send`). `AGENTLINK_COPILOT_APP_CLI`
+/// overrides the app bundle's; `None` when there is none (not macOS, app not installed).
+pub fn copilot_app_cli() -> Option<std::path::PathBuf> {
+    if let Some(p) = std::env::var_os("AGENTLINK_COPILOT_APP_CLI") {
+        return Some(p.into()).filter(|p: &std::path::PathBuf| p.is_file());
+    }
+    let p = std::path::PathBuf::from("/Applications/GitHub Copilot.app/Contents/MacOS/github");
+    (std::env::consts::OS == "macos" && p.is_file()).then_some(p)
+}
+
+/// Sends `text` to the desktop session of inbox `key` through the app, which runs it as a new
+/// turn. Blocking.
+pub fn send_to_copilot_app(cli: &std::path::Path, key: &str, text: &str) -> Result<(), String> {
+    let id = key
+        .strip_prefix("copilot:")
+        .filter(|id| valid_copilot_session(id))
+        .ok_or_else(|| format!("not a Copilot session: {key}"))?;
+    let out = Command::new(cli)
+        .args(["session", "send", id, text])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{}: {e}", cli.display()))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
+}
+
+/// The hook inbox of a session with no terminal at all.
+fn inbox_of(ctx: &HostCtx) -> Option<&str> {
+    ctx.inbox.as_deref().filter(|_| ctx.tty.is_none())
+}
+
 impl Terminal for SystemTerminal {
     fn read_screen(&self, ctx: &HostCtx) -> Result<String, FocusError> {
+        if inbox_of(ctx).is_some() {
+            return Ok(String::new());
+        }
         match select_outer(ctx, std::env::consts::OS) {
             Outer::Kitty if tmux::pane(ctx).is_none() => kitty::read_screen(ctx),
             _ => Err(FocusError::Unsupported),
         }
     }
     fn send_keys(&self, ctx: &HostCtx, keys: &str) -> Result<(), FocusError> {
+        if let Some(key) = inbox_of(ctx) {
+            return crate::inbox::global().send_keys(key, keys);
+        }
         match select_outer(ctx, std::env::consts::OS) {
             Outer::Kitty if tmux::pane(ctx).is_none() => kitty::send_text(ctx, keys),
             _ => Err(FocusError::Unsupported),
@@ -275,6 +336,31 @@ pub use scroll::{default_driver as default_scroll_driver, ScrollDriver};
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_desktop_reply_goes_to_the_app_as_session_send() {
+        let dir = std::env::temp_dir().join(format!("agentlink-appcli-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = dir.join("args");
+        let cli = dir.join("github");
+        std::fs::write(
+            &cli,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n[ \"$4\" != fail ] || {{ echo nope >&2; exit 3; }}\n", args.display()),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        send_to_copilot_app(&cli, "copilot:ab-12", "keep going; it's fine").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&args).unwrap(),
+            "session\nsend\nab-12\nkeep going; it's fine\n"
+        );
+        let err = send_to_copilot_app(&cli, "copilot:ab-12", "fail").unwrap_err();
+        assert!(err.contains("nope"), "{err}");
+        assert!(send_to_copilot_app(&cli, "claude:x", "hi").is_err());
+        assert!(send_to_copilot_app(&cli, "copilot:a b", "hi").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     pub(super) fn ctx(env: &[(&str, &str)]) -> HostCtx {
         HostCtx {
             env: env
@@ -283,6 +369,17 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_desktop_session_opens_through_the_apps_link() {
+        assert_eq!(
+            copilot_app_link("copilot:9dc93913-40fb-4b18-a789-6bbfe5c3cf0d", "macos").as_deref(),
+            Some("ghapp://sessions/9dc93913-40fb-4b18-a789-6bbfe5c3cf0d")
+        );
+        assert_eq!(copilot_app_link("copilot:9dc9", "linux"), None);
+        assert_eq!(copilot_app_link("copilot:a/../b", "macos"), None);
+        assert_eq!(copilot_app_link("claude:abc", "macos"), None);
     }
 
     #[test]

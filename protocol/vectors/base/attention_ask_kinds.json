@@ -1,0 +1,62 @@
+{
+  "desc": "Proto 0.32: a Copilot form with a choice (default prod, typed Other allowed), a yes/no, a text field with its default and an integer field; to a device whose caps.ql fits it",
+  "symbolic": {
+    "t": "attention",
+    "id": 43,
+    "b": {
+      "rid": 23,
+      "sid": 3,
+      "kind": "question",
+      "title": "4 questions",
+      "text": "Release",
+      "acts": [
+        "focus"
+      ],
+      "qs": [
+        {
+          "h": "Env",
+          "q": "Env",
+          "o": [
+            {
+              "l": "dev"
+            },
+            {
+              "l": "prod"
+            }
+          ],
+          "df": 2,
+          "ot": true
+        },
+        {
+          "h": "Go",
+          "q": "Go",
+          "o": [
+            {
+              "l": "Yes"
+            },
+            {
+              "l": "No"
+            }
+          ],
+          "qk": "bool",
+          "df": 1
+        },
+        {
+          "h": "Note",
+          "q": "Note",
+          "o": [],
+          "qk": "text",
+          "dt": "ship it"
+        },
+        {
+          "h": "Count",
+          "q": "Count",
+          "o": [],
+          "qk": "number",
+          "dt": "3"
+        }
+      ]
+    }
+  },
+  "cbor_hex": "a3000601182b03a7001701030201036b34207175657374696f6e73046752656c656173650681021084a50063456e760163456e760282a10063646576a1006470726f64050207f5a50062476f0162476f0282a10063596573a100624e6f04010501a500644e6f746501644e6f746502800402066773686970206974a50065436f756e740165436f756e7402800403066133"
+}

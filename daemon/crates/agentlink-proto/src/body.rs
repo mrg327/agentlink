@@ -74,6 +74,8 @@ pub struct Caps {
     pub feats: Feats,
     /// Per extension namespace (`protocol/ext/<ns>.cddl`), the minor the device speaks.
     pub ext: Option<std::collections::BTreeMap<String, u64>>,
+    /// The most questions per request and options per question the device shows (proto 0.32).
+    pub ql: Option<[u64; 2]>,
 }
 
 /// `caps` as it is on the wire, with the flags in their two keys.
@@ -110,6 +112,9 @@ struct CapsWire {
     #[n(10)]
     #[serde(skip_serializing_if = "Option::is_none")]
     feats_more: Option<FeatList>,
+    #[n(11)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ql: Option<[u64; 2]>,
 }
 
 impl From<&Caps> for CapsWire {
@@ -126,6 +131,7 @@ impl From<&Caps> for CapsWire {
             feats: FeatList(c.feats.wire.clone()),
             ext: c.ext.clone(),
             feats_more: c.feats.more.clone().map(FeatList),
+            ql: c.ql,
         }
     }
 }
@@ -143,6 +149,7 @@ impl From<CapsWire> for Caps {
             max_msg: w.max_msg,
             feats: Feats::from_wire(w.feats.0, w.feats_more.map(|l| l.0)),
             ext: w.ext,
+            ql: w.ql,
         }
     }
 }
@@ -533,10 +540,19 @@ body!(
         #[n(0)] h: String,
         /// The question, <= 160 bytes.
         #[n(1)] q: String,
-        /// Its options, 1-4, in the agent's order.
+        /// Its options in the agent's order: 1-4 below proto 0.32, up to 8 from it, none for a
+        /// text or number question.
         #[n(2)] o: Vec<AskOpt>,
         /// Multi-select: any number of options, at least one.
         #[n(3)] #[serde(skip_serializing_if = "Option::is_none")] m: Option<bool>,
+        /// The kind of answer (proto 0.32); absent = choice.
+        #[n(4)] #[serde(skip_serializing_if = "Option::is_none")] qk: Option<QKind>,
+        /// The default picks as a bit mask (proto 0.32).
+        #[n(5)] #[serde(skip_serializing_if = "Option::is_none")] df: Option<u64>,
+        /// The default text, <= 48 bytes (proto 0.32).
+        #[n(6)] #[serde(skip_serializing_if = "Option::is_none")] dt: Option<String>,
+        /// A typed "Other" answer is allowed (proto 0.32).
+        #[n(7)] #[serde(skip_serializing_if = "Option::is_none")] ot: Option<bool>,
     }
 );
 body!(
@@ -675,6 +691,8 @@ body!(Cmd {
     #[n(8)] #[serde(skip_serializing_if = "Option::is_none")] aids: Option<Vec<u64>>,
     /// With `pointer` (proto 0.20): move, click and scroll the daemon machine's pointer.
     #[n(9)] #[serde(skip_serializing_if = "Option::is_none")] ptr: Option<PointerArg>,
+    /// With `answer` (proto 0.32): bit i = question i is answered by its typed draft.
+    #[n(10)] #[serde(skip_serializing_if = "Option::is_none")] tx: Option<u64>,
 });
 body!(CmdResult {
     #[n(0)] ok: bool,
@@ -682,6 +700,8 @@ body!(CmdResult {
     #[n(2)] #[serde(skip_serializing_if = "Option::is_none")] msg: Option<String>,
     /// Only in answers to `cmd_op_scroll`.
     #[n(3)] #[serde(skip_serializing_if = "Option::is_none")] pos: Option<ScrollPos>,
+    /// With a refused `answer` (proto 0.32): the question it failed on.
+    #[n(4)] #[serde(skip_serializing_if = "Option::is_none")] qi: Option<u64>,
 });
 impl CmdResult {
     pub fn ok() -> Self {
@@ -690,6 +710,7 @@ impl CmdResult {
             err: None,
             msg: None,
             pos: None,
+            qi: None,
         }
     }
 }
@@ -878,6 +899,10 @@ body!(KbStart {
     #[n(1)] sid: u64,
     /// Per key 10 B LE: u16 cp, i16 x, i16 y, u16 w, u16 h (top-left, px).
     #[n(2)] #[cbor(with = "minicbor::bytes")] #[serde(serialize_with = "hex_ser")] keys: Vec<u8>,
+    /// Compose a typed answer for pending request `rid`, not text for the terminal (proto 0.32).
+    #[n(3)] #[serde(skip_serializing_if = "Option::is_none")] rid: Option<u64>,
+    /// The question of `rid` it answers; absent = 0 (proto 0.32).
+    #[n(4)] #[serde(skip_serializing_if = "Option::is_none")] qi: Option<u64>,
 });
 body!(KbStroke {
     #[n(0)] kid: u64,
@@ -893,7 +918,26 @@ body!(KbCands {
     #[n(4)] #[serde(skip_serializing_if = "Option::is_none")] err: Option<ResultErr>,
     /// The composed text, its last <= 120 bytes cut on a character boundary (proto 0.27).
     #[n(5)] #[serde(skip_serializing_if = "Option::is_none")] line: Option<String>,
+    /// The whole composition's length in bytes (proto 0.32).
+    #[n(6)] #[serde(skip_serializing_if = "Option::is_none")] tl: Option<u64>,
+    /// The selected word: byte offset and length, without its leading space (proto 0.32).
+    #[n(7)] #[serde(skip_serializing_if = "Option::is_none")] sel: Option<ByteSpan>,
 });
+/// `[off, len]` in bytes of the composition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Encode, Decode)]
+#[cbor(array)]
+pub struct ByteSpan(#[n(0)] pub u64, #[n(1)] pub u64);
+body!(
+    /// The composition from byte `off` (proto 0.32): the answer to `cmd kb_text {sid, arg: off}`.
+    KbText {
+        #[n(0)] kid: u64,
+        #[n(1)] off: u64,
+        /// At most 1024 bytes, cut on a character boundary. Private: never logged.
+        #[n(2)] text: String,
+        #[n(3)] tl: u64,
+        #[n(4)] #[serde(skip_serializing_if = "Option::is_none")] sel: Option<ByteSpan>,
+    }
+);
 body!(
     /// Quick-reply tiles for the open keyboard (proto 0.28): `cmd kb_reply` names one by index.
     KbReplies {

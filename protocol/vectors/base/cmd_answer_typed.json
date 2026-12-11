@@ -1,0 +1,21 @@
+{
+  "desc": "Proto 0.32: device answers request 23: prod, Yes, and its typed drafts for questions 2 and 3 (tx bits 2 and 3), after a hold",
+  "symbolic": {
+    "t": "cmd",
+    "id": 27,
+    "b": {
+      "op": "answer",
+      "sid": 3,
+      "rid": 23,
+      "hold_ms": 1250,
+      "picks": [
+        2,
+        1,
+        0,
+        0
+      ],
+      "tx": 12
+    }
+  },
+  "cbor_hex": "a3000801181b03a6001301030217041904e20784020100000a0c"
+}

@@ -83,6 +83,7 @@ async fn handshake_hook_event_and_focus() {
     let _d = Daemon(
         Command::new(env!("CARGO_BIN_EXE_agentlinkd"))
             .env("AGENTLINK_HOME", &home)
+            .env("COPILOT_HOME", home.join("copilot")) // none of this machine's Copilot sessions
             .env("AGENTLINK_USB", "0")
             .env("AGENTLINK_KEEP_AWAKE", "off")
             .env("AGENTLINK_BLE", "0")
@@ -166,6 +167,7 @@ async fn second_hello_is_a_full_rehandshake() {
     let _d = Daemon(
         Command::new(env!("CARGO_BIN_EXE_agentlinkd"))
             .env("AGENTLINK_HOME", &home)
+            .env("COPILOT_HOME", home.join("copilot")) // none of this machine's Copilot sessions
             .env("AGENTLINK_USB", "0")
             .env("AGENTLINK_KEEP_AWAKE", "off")
             .env("AGENTLINK_BLE", "0")
@@ -215,6 +217,7 @@ async fn a_shell_job_reaches_the_registry_but_its_command_never_the_logs() {
     let _d = Daemon(
         Command::new(env!("CARGO_BIN_EXE_agentlinkd"))
             .env("AGENTLINK_HOME", &home)
+            .env("COPILOT_HOME", home.join("copilot")) // none of this machine's Copilot sessions
             .env("AGENTLINK_USB", "0")
             .env("AGENTLINK_KEEP_AWAKE", "off")
             .env("AGENTLINK_BLE", "0")

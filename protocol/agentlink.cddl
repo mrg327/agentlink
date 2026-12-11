@@ -1,4 +1,4 @@
-; agentlink protocol 0.31, the base. Normative together with the extensions in ext/*.cddl
+; agentlink protocol 0.32, the base. Normative together with the extensions in ext/*.cddl
 ; (protocol/README.md): a codec is generated from this file plus the extensions its device claims.
 ; The version is [major, minor] in hello and welcome; its history is the comment above
 ; hello_major_l_minor in the StopWatch firmware's link_tx.c (its components/core/src).
@@ -100,11 +100,14 @@ caps = {
                          ;        a daemon before 0.25 decodes this list as a closed enum of 0-8
   ? 9 => ext_minors,     ; ext    per extension, the minor of its own CDDL the device speaks; absent = each
                          ;        extension at the protocol minor (issue 20261204-ff51)
-  ? 10 => [0*16 uint]    ; feats_more  the flags 9 and up. An open list: a receiver ignores a value it does
+  ? 10 => [0*16 uint],   ; feats_more  the flags 9 and up. An open list: a receiver ignores a value it does
                          ;        not know. A receiver takes feats and feats_more as one set (PROTO-13b)
+  ? 11 => ask_limits     ; ql    the most questions per request and options per question the device shows
+                         ;        (proto 0.32); absent = [4, 4]
                          ; proto 0.26: the daemon serves an optional group only to a device that claims
                          ;        its flag; below 0.26 the minor alone gates it (issue 20261204-ff51)
 }
+ask_limits = [qn: 1..8, qo: 1..8]
 ; caps.ext: extension namespace (an ext/*.cddl file name, e.g. "voice") to its own minor.
 ext_minors = { 0*8 tstr => uint }
 display_caps = {
@@ -334,9 +337,20 @@ attention = {
 ask_q = {
   0 => tstr,             ; h     header, e.g. "Framework"
   1 => tstr,             ; q     the question
-  2 => [1*4 ask_opt],    ; o     options in the agent's order
-  ? 3 => bool            ; m     multi-select: any number of options (at least one)
+  2 => [0*8 ask_opt],    ; o     options in the agent's order; empty only for q_kind_text / q_kind_number
+                         ;       (proto 0.32). Never more than the device's caps.ql allows
+  ? 3 => bool,           ; m     multi-select: any number of options (at least one); q_kind_choice only
+  ? 4 => q_kind,         ; qk    what kind of answer (proto 0.32); absent = q_kind_choice
+  ? 5 => uint,           ; df    the default picks as a bit mask, pre-selected; choice and bool (proto 0.32)
+  ? 6 => tstr,           ; dt    the default text (<= 48 bytes), pre-loaded; text and number (proto 0.32)
+  ? 7 => bool            ; ot    a typed "Other" answer is allowed; choice and bool (proto 0.32)
 }
+; ask_q.qk (proto 0.32). Only to a device with proto >= 0.32; an older one gets choice questions only.
+q_kind = q_kind_choice / q_kind_bool / q_kind_text / q_kind_number
+q_kind_choice = 0        ; pick one, or several with m
+q_kind_bool = 1          ; o is ["Yes", "No"]; the answer is the label
+q_kind_text = 2          ; no options: answered by a typed draft (kb_start rid/qi, cmd_op_answer tx)
+q_kind_number = 3        ; as text; the daemon checks the draft is a JSON number (an integer if the schema says so)
 ask_opt = {
   0 => tstr,             ; l     label (<= 48 bytes), what the agent receives
   ? 1 => tstr            ; d     description (<= 120 bytes), readable on the device
@@ -385,10 +399,12 @@ cmd = {
                   ;     options picked as a bit mask (bit i = option i); 0 when that question has a dictated answer
   ? 8 => answer_aids, ; aids   with cmd_op_answer: per question, the recording (aid) whose transcript is the free
                   ;     answer ("Other"); 0 = none
-  ? 9 => $pointer_arg ; ptr  with cmd_op_pointer (proto 0.20); defined by ext/pointer.cddl
+  ? 9 => $pointer_arg, ; ptr  with cmd_op_pointer (proto 0.20); defined by ext/pointer.cddl
+  ? 10 => uint    ; tx  with cmd_op_answer (proto 0.32): bit i = question i is answered by its typed draft
+                  ;     (kb_start rid/qi). Per question exactly one of a pick, an aid or a tx bit
 }
-answer_picks = [1*4 picks: uint]
-answer_aids = [1*4 aids: uint]
+answer_picks = [1*8 picks: uint]   ; up to 4 below proto 0.32
+answer_aids = [1*8 aids: uint]
 ; Scalars for snooze / reply / quiet; a map for scroll. Further structured arguments ({aid}) join this union when they land.
 cmd_arg = uint / tstr / scroll_arg
 ; Ops 0-31 base, 32-63 extensions, 64-95 debug for new ones. Older ops of an extension keep their numbers and
@@ -398,7 +414,7 @@ cmd_op = cmd_op_focus / cmd_op_ack / cmd_op_snooze / cmd_op_approve / cmd_op_den
   cmd_op_reply / cmd_op_cancel / cmd_op_detail / cmd_op_notify_done / cmd_op_quiet / cmd_op_scroll /
   cmd_op_type / cmd_op_dictate / cmd_op_kb_pick / cmd_op_kb_del / cmd_op_kb_send / cmd_op_kb_end /
   cmd_op_rerun / cmd_op_unqueue / cmd_op_answer / cmd_op_pointer / cmd_op_graph / cmd_op_review /
-  cmd_op_kb_reply
+  cmd_op_kb_reply / cmd_op_kb_sel / cmd_op_kb_text
 cmd_op_focus = 0    ; with a `rid` (proto 0.11): also hand that request back to the terminal at once
 cmd_op_ack = 1
 cmd_op_snooze = 2
@@ -431,6 +447,10 @@ cmd_op_review = 22  ; send request `rid`'s review body from byte `arg` (0 = from
                     ; that carry `rv`; a result follows the last (proto 0.30, REVIEW.md). Only to a daemon >= 0.30
 cmd_op_kb_reply = 32 ; extension keys (proto 0.28): put quick-reply tile `arg` of the latest kb_replies into
                      ; the line (after a space when it is not empty); kb_send sends it. Only to a daemon >= 0.28
+cmd_op_kb_sel = 33   ; extension keys (proto 0.32): select the word at byte `arg` of the composition, or clear
+                     ; the selection with no `arg`; a kb_cands and a result follow. Only to a daemon >= 0.32
+cmd_op_kb_text = 34  ; extension keys (proto 0.32): send the composition from byte `arg` as one kb_text, then
+                     ; a result. Only to a daemon >= 0.32
 
 ; cmd_op_scroll argument (UI-V2 §6.1): move the session's terminal scrollback.
 scroll_arg = {
@@ -447,7 +467,8 @@ result = {
   0 => bool,         ; ok
   ? 1 => result_err,   ; err
   ? 2 => tstr,       ; msg   <= 47 bytes
-  ? 3 => scroll_pos   ; pos   only in answers to cmd_op_scroll
+  ? 3 => scroll_pos,  ; pos   only in answers to cmd_op_scroll
+  ? 4 => uint        ; qi    with a refused cmd_op_answer (proto 0.32): the question it failed on
 }
 ; Where the terminal's view is after a scroll (UI-V2 §6.1). `preview` is terminal content: sent only when
 ; the device's privacy is preview or full, cut at 48 chars, never logged.

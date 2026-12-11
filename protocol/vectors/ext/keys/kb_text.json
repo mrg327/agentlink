@@ -1,0 +1,18 @@
+{
+  "desc": "Proto 0.32: the first page of the composition, with the selection",
+  "symbolic": {
+    "t": "kb_text",
+    "id": 36,
+    "b": {
+      "kid": 5,
+      "off": 0,
+      "text": "hello there world",
+      "tl": 17,
+      "sel": [
+        6,
+        5
+      ]
+    }
+  },
+  "cbor_hex": "a300182101182403a500050100027168656c6c6f20746865726520776f726c64031104820605"
+}

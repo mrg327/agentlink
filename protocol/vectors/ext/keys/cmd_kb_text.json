@@ -1,0 +1,13 @@
+{
+  "desc": "Proto 0.32: device asks for session 3's composition from byte 0",
+  "symbolic": {
+    "t": "cmd",
+    "id": 24,
+    "b": {
+      "op": "kb_text",
+      "sid": 3,
+      "arg": 0
+    }
+  },
+  "cbor_hex": "a3000801181803a300182201030300"
+}
