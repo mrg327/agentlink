@@ -95,7 +95,7 @@ device                                 daemon
 
 ```cddl
 hello = {
-  proto: [uint, uint],             ; [major, minor] = [0, 26]
+  proto: [uint, uint],             ; [major, minor] = [0, 29]
   dev: { class: tstr,              ; "watch" | "desk" | "pad" | "sim" | ...
          board: tstr,              ; "m5stopwatch"
          fw: tstr,                 ; semver
@@ -173,11 +173,18 @@ session = {
   ? qd: tstr,                ; the queued message's start, <= 48 chars; "" = none (proto 0.17, key 35, §6d)
   ? lm: uint,                ; the agent's last message: its id, 0 = none        ┐ proto ≥ 0.18, keys 36-38
   ? ll: uint,                ; its length in bytes as cleaned (≤ 4096)           │ (§6e, LAST-MESSAGE.md)
-  ? lp: tstr                 ; its start, ≤ 160 bytes; "" under privacy meta     ┘
+  ? lp: tstr,                ; its start, ≤ 160 bytes; "" under privacy meta     ┘
+  ? er: tstr                 ; the error that ended the turn, ≤ 120 bytes; "" = none (proto 0.31, key 39)
 }
 ```
 
 - `q` / `rp` (keys 17, 18, proto 0.5): when an agent's turn ends on a question, the daemon reads it from the turn's last message (Claude Code's Stop hook carries `last_assistant_message`) and sends the question (≤ 120 chars) with up to 3 answers (≤ 24 chars): the options of an "A or B?" question, else `Yes, go ahead` / `No` for a yes/no one, else none. The watch lists them first under Reply, with the question above. They are cleared (`""`, `[]`: a delta cannot remove a key) as soon as the agent works again. Agent content: never sent under privacy `meta`, and only to devices with proto ≥ 0.5.
+- `er` (key 39, proto 0.31): the text of the error that ended the turn (Claude Code's `StopFailure`, which
+  carries the API error string as `last_assistant_message`; Copilot's `errorOccurred` `error.message`; pi's
+  `StopFailure` `error`), whitespace folded, ≤ 120 bytes, sent with the delta that enters `error`. The device's
+  ack turns the state to idle but keeps `er`, so a device can still say the last turn failed; the next prompt clears
+  it (`""`). Agent content: `"…"` under privacy `meta` (a turn failed, its text withheld). Only to devices with
+  proto ≥ 0.31.
 - `sum` is the current step: `"<tool> · <argument>"` (the shell command's first line, a file's last two
   path components, a URL or a search pattern), ≤ 80 chars. The daemon sends it only when the device's
   privacy is not `meta`; otherwise the device sees `tool` alone.
@@ -221,7 +228,12 @@ attention = {
   ? rule: tstr,              ; the standing rule, exactly as Claude Code saves it   ┐ proto ≥ 0.13,
   ? scope: uint,             ; 0 this session, 1 this project (local settings)      │ always together
   ? wide: bool,              ; the rule ends in a wildcard                           ┘ (STANDING-RULES.md)
-  ? qs: [1*4 ask_q]          ; AskUserQuestion's questions; proto ≥ 0.18, key 16 (§6e, LAST-MESSAGE.md)
+  ? qs: [1*4 ask_q],         ; AskUserQuestion's questions; proto ≥ 0.18, key 16 (§6e, LAST-MESSAGE.md)
+  ? rv: uint,                ; what there is to review: 1 a diff, 2 a plan     ┐ proto ≥ 0.30, keys 17-21
+  ? rl: uint,                ; the review body's length in bytes (≤ 4096)      │ (REVIEW.md)
+  ? note: tstr,              ; the agent's own description of the call (≤ 120) │
+  ? la: uint,                ; lines the edit adds; with rv 1                  │
+  ? lr: uint                 ; lines it removes; with rv 1                     ┘
 }
 ask_q = { h: tstr, q: tstr, o: [1*4 { l: tstr, ? d: tstr }], ? m: bool }   ; header, question, options, multi
 clear = { rid: uint, why: "answered_pc"/"answered_dev"/"expired"/"cancelled"/"handed_back" }
@@ -254,13 +266,21 @@ clear = { rid: uint, why: "answered_pc"/"answered_dev"/"expired"/"cancelled"/"ha
   delta that changes `st` clears the device's copy and one carrying any of them replaces it whole. Counts and
   seconds only: no file name is sent, and privacy `meta` does not withhold them. Only to devices with proto ≥ 0.14.
 
+- **Review bodies and notes (proto 0.30, [REVIEW.md](REVIEW.md)).** `rv` says the request has a body the device
+  may read before it answers (`1` a line diff of an `Edit`, `MultiEdit` or `Write`; `2` the text of a plan from
+  `ExitPlanMode`, whose card is then titled "Review plan"), `rl` its length; the device fetches it with
+  `cmd review` (§5). `la` / `lr` count the whole diff's lines, even when the body is cut. `note` is the tool
+  call's own `description`, flattened and cut to 120 bytes: agent content, sent where `text` is. `rv` is a uint,
+  so a kind a device does not know costs the review, not the request. Keys 17-21 only to devices with
+  proto ≥ 0.30.
+
 The device must show approve/deny **only if** they are in `acts`. The daemon includes them only for prompts the agent itself raised (DESIGN Q6). An option is answered with `cmd { op: "reply", rid, arg: index }`; the daemon maps the index back to the agent's choice (UI-V2 §7).
 
 ## 5. Commands (device → daemon)
 
 ```cddl
 cmd = {
-  op: "focus"/"ack"/"snooze"/"approve"/"deny"/"reply"/"cancel"/"detail"/"notify_done"/"quiet"/"scroll"/"type"/"dictate"/"kb_pick"/"kb_del"/"kb_send"/"kb_end"/"rerun"/"unqueue"/"answer"/"pointer"/"graph",
+  op: "focus"/"ack"/"snooze"/"approve"/"deny"/"reply"/"cancel"/"detail"/"notify_done"/"quiet"/"scroll"/"type"/"dictate"/"kb_pick"/"kb_del"/"kb_send"/"kb_end"/"rerun"/"unqueue"/"answer"/"pointer"/"graph"/"review",
   ? sid: uint,
   ? rid: uint,               ; required for approve/deny/reply
   ? arg: uint / tstr / scroll_arg,  ; snooze minutes (the watch sends 30), reply option index,
@@ -305,6 +325,12 @@ scroll_pos = { lines_above: uint, at_bottom: bool, ? total: uint, ? preview: tst
   below 0.11. The text keeps line breaks and spells out control and undrawable characters (`^[`, `\u{a0}`). The
   device keeps a chunk only for the rid it asked for, at the offset it has reached, with the announced total.
   Without a `rid` (proto 0.18, §6e) it asks for session `sid`'s last message.
+- `review` (proto 0.30, [REVIEW.md](REVIEW.md)): `{rid, arg: offset}` asks for open request `rid`'s review body
+  (attention `rv`) from byte `offset`. Answered as `detail` is: `detail { rid, sid, text, off, total, rv }` chunks
+  of at most 1024 bytes cut on UTF-8 boundaries, each carrying the body's kind in `rv` (detail key 6, absent on
+  every other chunk), then a `result`: `stale` for a request that is not open, `denied` when it has no review
+  body, for an offset inside a character, without a `rid` or under privacy `meta`, `unsupported` from a device
+  below 0.30.
 - `graph` (proto 0.22, §6h): `{sid}` asks for session `sid`'s agent graph. The daemon answers with one `graph`
   message (`re` = the cmd's id); `stale` for a session that is gone, `unsupported` from a device below 0.22.
 - `approve` with `rh` (proto 0.13, [STANDING-RULES.md](STANDING-RULES.md)): approve, and have the hook pass the
@@ -336,19 +362,30 @@ cmd { op: "dictate", sid, rid?, arg: aid, hold_ms }  device → daemon
 ```text
 kb_start  { kid, sid, keys: bstr }                    device → daemon (≤ 64 keys × 10 B)
 kb_stroke { kid, seq, pts: bstr }                     device → daemon (≤ 200 points × 6 B)
-kb_cands  { kid, seq, cands: [≤ 4 tstr], typed?, err? } daemon → device
+kb_cands  { kid, seq, cands: [≤ 4 tstr], typed?, err?, line? } daemon → device
 cmd { op: "kb_pick", sid, arg: index }                device → daemon
-cmd { op: "kb_del",  sid }                            device → daemon
+cmd { op: "kb_del",  sid, arg?: 1 one char / 0 word }  device → daemon
 cmd { op: "kb_send", sid, hold_ms }                   device → daemon
 cmd { op: "kb_end",  sid, arg: 1 erase / 0 keep }     device → daemon
+kb_replies { kid, tiles: [≤ 8 { g, text }] }          daemon → device (proto 0.28)
+cmd { op: "kb_reply", sid, arg: tile index }          device → daemon (proto 0.28)
 ```
 
 - The daemon offers KEYS with `welcome.keys: true` only to devices that advertise `feature_keys` with proto ≥ 0.7. The device draws the keyboard and owns its geometry; the daemon owns the lexicon and the decoder. The device still never sends text: only key rectangles, touch points and candidate indices.
-- `kb_start.keys`: per key 10 bytes LE: u16 code point, i16 x, i16 y, u16 w, u16 h (top-left rectangle, display px). Code points: a letter types itself, `0x20` space, `0x08` backspace (deletes the last word), `0x0E` layer switch (handled on the device, which resends `kb_start` with the same `kid`). Any other printable ASCII code point (the symbols layer: digits, `-_./:~=+@#%&*?!'`) is typed literally and glued to the word before it and the word after it, so `check_dram` `.` `py` gives `check_dram.py`; a later `kb_pick` replaces only the part after the symbol. A repeated `kb_start` replaces the layout and keeps the composition.
-- `kb_stroke.pts`: per point 6 bytes LE: i16 x, i16 y, u16 ms since touch-down, sampled at the touch rate (~30 Hz). A stroke is one word. A stroke whose extent stays under 18 px is a tap on the key under its first point.
-- On each stroke the daemon decodes (SHARK2-style shape and location channels plus a word-frequency and context prior), answers `kb_cands` with up to four words, best first, and types the first one (with a leading space after a previous word) into the session's terminal; `typed` is the index it typed. `kb_pick` replaces the last typed word with candidate `arg` of the latest `kb_cands`; `kb_del` erases the last word. `kb_send` presses Enter after a hold (`hold_ms` ≥ 1000, else `denied`) and starts a new composition. `kb_end` closes the keyboard and, with `arg` 1, erases what it typed and did not send.
-- Typing has the same refusals as `type` (an open request, a question or approval waiting, a selection list on screen): then `kb_cands` still carries the candidates but `err: "denied"` and no `typed`. Kitty only today, else `unsupported`.
-- Strokes, candidates and typed words never reach the audit log; the trace replaces `keys`, `pts` and `cands` with `<private>`. The daemon logs only word counts.
+- `kb_start.keys`: per key 10 bytes LE: u16 code point, i16 x, i16 y, u16 w, u16 h (top-left rectangle, display px). Code points: a letter types itself, `0x20` space, `0x08` backspace (deletes the last word), `0x0E` layer switch (handled on the device, which resends `kb_start` with the same `kid`). Any other printable ASCII code point (the symbols layer: digits, `-_./:~=+@#%&*?!'`) is typed literally and glued to the word before it and the word after it, so `check_dram` `.` `py` gives `check_dram.py` (right after a space tap it starts a new word instead: `cd` space `.` `.` gives `cd ..`); a later `kb_pick` replaces only the part after the symbol. A repeated `kb_start` replaces the layout and keeps the composition.
+- `kb_stroke.pts`: per point 6 bytes LE: i16 x, i16 y, u16 ms since touch-down, sampled at the touch rate (~30 Hz). A stroke is one word. A stroke whose extent stays under 18 px is a tap on the key under its first point. A stroke that starts on space, backspace or a symbol key is a press of that key whatever its extent: a device sends words only from letter keys (issue 20261207-45b6). A space press or a swipe always ends the tap run, even a swipe that decodes to no word.
+- On each stroke the daemon decodes (SHARK2-style shape and location channels plus a word-frequency and context prior), answers `kb_cands` with up to four words, best first, and types the first one (with a leading space after a previous word) into the session's terminal; `typed` is the index it typed. `kb_pick` replaces the last typed word with candidate `arg` of the latest `kb_cands`; `kb_del` erases the last word (with `arg` 1, one character: below). `kb_send` presses Enter after a hold (`hold_ms` ≥ 1000, else `denied`) and starts a new composition. `kb_end` closes the keyboard and, with `arg` 1, erases what it typed and did not send.
+- *Tap runs.* Letter taps since the last word form one run, decoded again on every tap. The literal spelling (the letter key under each tap) is always the first or second candidate. It is first, and so typed, when every tap is inside the key whose centre is nearest to it (measured on the `kb_start` rectangles), when the run is one or two taps, when the run is glued to a symbol (a code token is likely), or when it is a known word that ranks first; the dictionary's words follow it. The one exception among taps inside their keys: a word that differs in one letter whose key touches that tap (the tap within 0.15 key widths of it, on the edge of its own key) and that is much likelier (5 nats, about 150 times) comes first and the literal second. A word with two letters swapped never replaces taps that are on their keys. When a tap is off every key or nearer another key's centre than its own, the best same-length word is first (a swap of two neighbouring letters counts, so `teh` gives `the`) and the literal second. So an identifier missing from the lexicon, such as `dram` in `check_dram.py` or `kbtest`, is typed as tapped (issues 20261206-4c7d, 20261207-ef75). This is daemon behaviour only: no wire change.
+- Typing has the same refusals as `type` (an open request, a question or approval waiting, a selection list on screen): then `kb_cands` still carries the candidates but `err: "denied"` and no `typed`. Kitty only today, else `unsupported`. The hook state is checked on every edit; the screen is read when the keyboard opens and again only when the session's state has changed since the last read (each `kitty @ get-text` can take a second), and always right before `kb_send`'s Enter. An edit is one `send-text` (backspaces and text together).
+- **Editing (proto 0.27, issues 20261206-e51c, 20261206-7c82).** Between a daemon and a device that both speak 0.27:
+  - *Queued strokes.* When strokes of one `kid` have already arrived behind the one being handled, the daemon takes them together: letter taps join the tap run at once, so they cost one decode and one edit, and other strokes are applied in order. It answers with one `kb_cands` for the latest `seq`; the skipped `seq`s get none, and their effect is in that answer. A stroke that fails stops the batch, and the answer carries its `err`. A device must not wait for a `kb_cands` per stroke. Below 0.27 every stroke is answered on its own.
+  - *Per-character delete.* `kb_del` with `arg: 1` erases one character. In an open tap run it drops the run's last tap and decodes the rest again, so the word and the candidates follow the taps left (`typed: 0`); the run's only tap after a symbol goes back to the glued word. Right after a space tap it takes back that space: the space was not typed yet (it goes in with the next word), so nothing reaches the terminal and only `line` changes; the last word's candidates come back. Otherwise the last word loses its last character as typed (`cands`: the word as it stands, then the dictionary's, `typed: 0`). After either, the next letter taps extend that word, with no space, and its candidates are for the whole word: the word's trailing letters become the tap run again, its leading symbols and digits are glued before it (issue 20261208-592a). A swipe, a symbol or a tile after it does what it does after any word (a swipe starts a new word after a space, unless the word ends in a symbol). A word that empties goes with the space before it, so no space lingers, and the next stroke starts a new word (issue 20261207-0ffb). `arg` 0 or absent erases the last word, and a space tapped after it, as before. A device sends `arg: 1` only to a daemon with proto ≥ 0.27: an older one ignores `arg` and erases the whole word.
+  - *The new state.* After a `kb_pick`, a `kb_del` or a `kb_send` that succeeded, the daemon sends a `kb_cands` before the `result`: `seq` is the latest stroke so far, `cands` the candidates now offered (after a pick, the same list and `typed` = the index picked; after a delete, empty unless a word is left open for more taps).
+  - *`line`.* Every `kb_cands` carries `line`, the composed text not yet sent (words joined by one space, and a trailing space after a space tap that no word has followed yet), its last 120 bytes cut on a character boundary; `""` when nothing is composed. A device shows it instead of rebuilding the words from candidates. A device below 0.27 never gets it.
+- **Quick replies (proto 0.28, issue 20261207-82c5).** Most replies to an agent are a few stock phrases, so the daemon offers them as tiles on the keyboard:
+  - *The list.* After a `kb_start` that opens a keyboard (a new `kid`; not a layer swap), the daemon sends `kb_replies { kid, tiles }`: at most 8 tiles, each a glyph id `g` (1-12 bytes of `[a-z0-9_-]`, also the word drawn under the glyph) and the `text` it puts into the line (1-64 bytes). A device draws the glyph it has for `g` with the word under it, or the word alone. No message when the list is empty, and none to a device below 0.28. The list is the daemon's: `~/.agentlink/tiles.txt` for the session's agent, read each time a keyboard opens, else eight built-in tiles (yes, no, continue, stop, run the tests, commit, explain, undo that); see the daemon's README.
+  - *A tap.* `cmd kb_reply { sid, arg: i }` puts tile `i`'s text into the line: alone when the line is empty, otherwise after a space, as one word (a word delete takes it back whole). It is typed into the terminal like a word, with the same refusals, and answered like `kb_pick`: a `kb_cands` with the new `line` (no candidates), then the `result`; `denied` for an index the latest `kb_replies` did not have. Nothing is sent to the agent: `kb_send`'s hold does that, as for typed words. The device still never sends text. A device sends `kb_reply` only to a daemon that sent it a `kb_replies` (an older one does not know the op).
+- Strokes, candidates and typed words never reach the audit log; the trace replaces `keys`, `pts`, `cands` and `line` with `<private>`. The daemon logs only word counts.
 
 ## 6b. Usage (proto 0.10, [GAUGES.md](GAUGES.md))
 
@@ -374,7 +411,10 @@ fw_ack   { st, next, msg? }                      device → daemon (type 26)
 st: go 0 | done 1 | busy 2 | bad 3 | fail 4 | stopped 5
 ```
 
-- Only to a device with proto ≥ 0.15, and only when asked (`agentlink ota <image.bin>`); never on its own.
+- Only to a device with proto ≥ 0.15 that claims `ota` (§1, from 0.26), and only when asked
+  (`agentlink ota <image.bin> [--device NAME|UID]`); never on its own. Core's daemon runs the transfer
+  for any device (`agentlink-core` `ota.rs`); what it checks in an image before sending is the device's
+  `FwPolicy` (its module's, or the generic ESP32 one).
 - `fw_begin` opens a transfer of a whole app image (`sha` is its SHA-256). The device answers `fw_ack go`
   with `next` = 0, or with the offset it already holds when a transfer of the same `sha` and `size` is open
   (resume after a dropped link). It answers `busy` (recording, low battery and not charging, another link
@@ -396,11 +436,13 @@ st: go 0 | done 1 | busy 2 | bad 3 | fail 4 | stopped 5
   rebuilt image. The patch is a detools sequential patch (bsdiff, heatshrink window 11 lookahead 10: the format
   of Espressif's esp_delta_ota with longer matches, so a 1.3 MB image that barely changed costs 4 KB, not 21 KB).
   The device hashes its base before it answers; on a mismatch it acks `bad`
-  "Base mismatch" and the daemon starts again with the whole image. Otherwise `fw_chunk.off` and `fw_ack.next`
+  "Base mismatch" and the daemon starts again with the whole image (also after "Patch too big", "Bad patch",
+  "Out of memory", "Too much data" or "Checksum mismatch"; not when the rebuilt image fails its own checks). Otherwise `fw_chunk.off` and `fw_ack.next`
   count patch bytes; the device rebuilds the image into the spare slot as the patch arrives and checks it
   exactly as a whole image (`sha`, signature, rollback). A transfer resumes as before (same `sha`, `size`
-  and patch). The daemon picks the base from images it has sent or built (by the `fw` in `hello`) and sends
-  the whole image when it has none or the patch is not smaller.
+  and patch). The daemon picks the base from images it has sent to that device (kept per uid) or a build left
+  in its image cache (by the `fw` in `hello`) and sends the whole image when it has none or the patch
+  is not smaller.
 - Chunks never reach the trace (it shows the size only).
 
 ## 6d. Queued messages (proto 0.17)
@@ -445,10 +487,13 @@ Until 2026-11-13 the daemon also held it through `start`/`work` until the turn e
   holds a question. A device below 0.18 gets no `qs`: one single-choice question keeps `opts` (`reply`, or
   `dictate` with the `rid`), anything else is Open on PC only.
 
-## 6f. Power report (proto 0.19, [POWER.md](POWER.md))
+## 6f. Power report (proto 0.19, spans 0.29, [POWER.md](POWER.md))
 
 ```text
-power { mv, mvf, vin, chg, usb, pct, on, dim, off, deep, lk, ble, itvl, seq, nd }   device → daemon (type 27)
+power { mv, mvf, vin, chg, usb, pct, on, dim, off, deep, lk, ble, itvl, seq, nd,
+        hi?, pnl?, lt?, ltp?, drf?, tch?, rd?, ag?, radio?, t?, boot?, rst?, bf?, mv0?, pct0? }
+                                                                     device → daemon (type 27)
+result { ok }   daemon → device, re = the power's id (proto 0.29)
 ```
 
 - The device sends it only to a daemon whose `welcome` says proto ≥ 0.19: right after the welcome, then every 5
@@ -464,7 +509,24 @@ power { mv, mvf, vin, chg, usb, pct, on, dim, off, deep, lk, ble, itvl, seq, nd 
 - `lk` is the ms welcomed by a daemon (any transport), `ble` the ms with a BLE central connected, and `itvl` the BLE
   connection interval in force now in µs (0 = no BLE connection).
 - The daemon appends each report to `~/.agentlink/power-reports.csv` and keeps the last one per device for
-  `agentlink status`; `agentlink power` reads the file. An older daemon ignores the message type.
+  `agentlink status`; `agentlink power` reads the file. An older daemon ignores the message type. Core logs it for
+  any device that claims `feature_power` (flag 10, in `caps.feats_more` from 0.26) and that no module took first.
+- **Spans (proto 0.29, issue 20261208-894f).** A device that keeps its reports durably (the e-ink reader) sends
+  keys 15-29, only to a daemon whose `welcome` says proto ≥ 0.29. All times are ms within the span: `hi` at full
+  CPU clock, `pnl` with the panel powered (e-ink PON to POF), `lt` with the frontlight on and `ltp` its mean
+  brightness while on (0-100), `drf` panel refreshes, `tch` touch presses, `rd` with a book open, `ag` on the
+  AgentLink screens, `radio` with the BLE radio up, advertising or connected (`ble` stays "a central connected").
+  `t` is the unix s at the span's end (0 = unknown: no welcome time since power-on or reset), `boot` the device's
+  persistent boot counter and `rst` that boot's reset reason (ESP-IDF `esp_reset_reason_t`), `bf` true for a
+  stored span sent late (backfill), `mv0` and `pct0` the battery at the span's start (`mv` and `pct` are at its
+  end). `seq` counts within the boot, and (`boot`, `seq`) names the span: the daemon stores a span once, so one
+  sent again after a lost link is harmless. `on + dim + off + deep` is still the span's length.
+- **The answer (0.29).** The daemon answers every `power` from a device at 0.29 or later with a `result` whose
+  `re` is its message id: `ok` once the span is stored, new or sent before, and `internal` when the log could not
+  be written. A device marks a span sent only on `ok`, and sends it again after a refusal or silence (the reader:
+  30 s after a refusal, 10 s without an answer). Backfill goes oldest first, one span in flight. A daemon below
+  0.29 answers nothing, and a device sends it no backfill. A span with `t` = 0 is placed from the spans of its
+  boot that have a time.
 
 ## 6g. Trackpad (proto 0.20, [EXPERIMENTS.md](https://github.com/mrg327/m5-stopwatch-agentlink/blob/main/docs/design/EXPERIMENTS.md))
 
@@ -567,10 +629,12 @@ on connect and reports a central to the core only once the link is encrypted wit
 Kconfig `AGENTLINK_BLE_SECURE`). The passkey is typed once per host: `agentlink pair` (2026-11-30, issue
 20261127-f77e) bonds the watch, on Linux with its own BlueZ agent (KeyboardOnly) and the digits typed in the
 terminal, on macOS and Windows through the OS prompt that the watch's Security Request raises, then trusts
-the bond at the OS level and the uid in `trusted-watches.txt` (daemon/README.md §Pairing). The daemon
-serves a BLE watch only when its uid is in `trusted-watches.txt` (USB and the first BLE watch are added on
-their own; `agentlink pair`, `agentlink devices`); an unknown watch gets no welcome and no snapshot, and is
-served as soon as its uid is listed. This stops eavesdropping and a stranger's device, but the uid is not a
+the bond at the OS level and the uid in `trusted-devices.txt` (daemon/README.md §Pairing; the list was
+`trusted-watches.txt` before core's BLE transport, issue 20261205-8702, and that file is still read). The
+daemon serves a BLE device only when its uid is listed (USB and the first BLE device are added on their own;
+`agentlink pair`, `agentlink devices`); an unknown device gets no welcome and no snapshot, and is served as
+soon as its uid is listed. Since issue 8702 this is core's, for every BLE device: the StopWatch and a desk
+device core serves itself (an Xteink reader) alike. This stops eavesdropping and a stranger's device, but the uid is not a
 secret: a device that copies a trusted watch's uid and address is not caught until the app-layer keys of
 items 1-2 exist.
 
@@ -578,8 +642,16 @@ items 1-2 exist.
 passkey, say) the Security Request fails, the BLE link stays up and the watch never sends `hello`. The
 daemon flags such a link as not paired when no `hello` comes within 8 s, when a GATT step fails with
 insufficient authentication or encryption, or when the watch drops the link before its `hello`; it logs it
-once per watch and `agentlink status` shows `watch <name> (BLE) not paired: run agentlink pair` until a
-`hello` clears it (`agentlink-stopwatch/src/pairing.rs`, issue 20261127-f77e). Only the name and address are kept.
+once per watch and `agentlink status` shows `device <name> (BLE) not paired: run agentlink pair` until a
+`hello` clears it (`agentlink-core/src/ble/pairing.rs`, issue 20261127-f77e; core's since 20261205-8702). Only the name and address are kept.
+
+**As built (2026-12-06), no connection without a pairing:** connecting to an unbonded device makes it
+start pairing and show a passkey (an e-ink reader redrew its page for one every 5 s), so the daemon now
+connects on its own only to a BLE device it has linked and admitted before
+(`~/.agentlink/known-ble-devices.txt`), plus the one an open `agentlink pair` window names; others are only
+listed (`why: unknown`). A known device that refuses the link for missing pairing is retried after 10
+minutes or a new `agentlink pair` (protocol/transport/ble.md, Discovery; issue 20261206-69d9). A device
+bonded before the list existed is paired once more with `agentlink pair`, keeping its bond.
 
 ## 9. Sizing sanity (StopWatch over BLE)
 

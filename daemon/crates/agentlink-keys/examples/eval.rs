@@ -1,5 +1,7 @@
-use agentlink_keys::eval::{eval_strokes, eval_taps, Report};
-use agentlink_keys::synth::SynthParams;
+use agentlink_keys::eval::{
+    eval_strokes, eval_taps, eval_taps_on_keys, eval_taps_within, Report, IDENTIFIERS,
+};
+use agentlink_keys::synth::{gapped_qwerty, SynthParams};
 use agentlink_keys::{dev_words, Decoder, Layout, Lexicon};
 use std::time::Instant;
 
@@ -46,6 +48,25 @@ fn main() {
     let taps = eval_taps(&dec, &common, 1, &sp);
     show("taps, 2000 common", &taps);
     show("taps, developer words", &eval_taps(&dec, &dev, 1, &sp));
+    // taps that land on the keys meant: what was tapped is the word
+    show(
+        "taps on keys, 2000 common",
+        &eval_taps_on_keys(&dec, &common, 1, &sp),
+    );
+    show(
+        "taps on keys, identifiers",
+        &eval_taps_on_keys(&dec, IDENTIFIERS, 1, &sp),
+    );
+    // the e-reader's 44x62 keys, tapped as in its hardware test
+    let reader = Decoder::new(gapped_qwerty(480, (44, 62), (3, 8)), Lexicon::english());
+    show(
+        "taps 14/16 px, reader, ids",
+        &eval_taps_within(&reader, IDENTIFIERS, 1, 14.0, 16.0),
+    );
+    show(
+        "taps 14/16 px, reader, common",
+        &eval_taps_within(&reader, &common, 1, 14.0, 16.0),
+    );
 
     let swaps = |r: &Report| {
         r.worst_swaps(12)

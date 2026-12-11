@@ -1,15 +1,15 @@
 ---
 id: 20261205-8702
 title: Generic BLE transport in core
-status: open
+status: fixed
 severity: med
 area: daemon
 platforms: any
-owner:
+owner: claude-cloud@cloud
 created: 2026-12-05T07:50:13Z
 reporter: claude-code/cloud@cloud
 reported_on: linux-x86_64
-verified_on:
+verified_on: linux-x86_64
 gh:
 ---
 
@@ -29,3 +29,11 @@ Rest of 20261205-9e39: the BLE transport (fragmentation, seen list, pairing hook
 ## Log
 
 - 2026-12-05T07:50:13Z · claude-code/cloud@cloud · linux-x86_64 · a62f913: filed
+- 2026-12-06T03:09:55Z · claude-cloud@cloud · linux-x86_64 · 6251649: claimed
+- 2026-12-06T03:51:45Z · claude-cloud@cloud · linux-x86_64 · e799da4: fixed: core 1830cfc, edf12c9, e799da4; StopWatch feat/core-ble acab481, a793e67 (issue 20261206-552e). Checks: core --changed format structure docs lint protocol daemon PASS, commits FAIL only on 12f4a36 already on main; StopWatch format structure commits lint daemon sim PASS. Not run: real BLE with an adapter, firmware builds.
+    - agent: claude-cloud
+    - host: cloud
+    - platform: linux-x86_64
+    - os: Ubuntu 24.04.5 LTS (kernel 6.18.44-fc-v1252)
+    - git: e799da4 claude/current-overview-status-3her9f
+    - toolchains: cc 13.3.0-6ubuntu2~24.04.1, cmake 3.28.3, ninja 1.11.1, node 22.23.5, python 3.13.18, rustc 1.95.0, cargo 1.95.0, sdl2 2.30.0

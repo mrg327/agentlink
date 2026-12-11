@@ -3,8 +3,26 @@
 use anyhow::Result;
 
 /// One control request (`{"ctl": ...}`) over the hook socket, and the daemon's one-line reply.
-#[cfg(unix)]
 pub(crate) fn ctl(req: &serde_json::Value) -> Result<serde_json::Value> {
+    hold(req).map(|(reply, _conn)| reply)
+}
+
+/// The connection a [`hold`] keeps open; the daemon sees it close when it is dropped or the
+/// process ends, however it ends.
+#[derive(Debug)]
+pub(crate) struct Held(
+    #[cfg(unix)]
+    #[expect(dead_code, reason = "never read: held so the connection stays open")]
+    std::os::unix::net::UnixStream,
+    #[cfg(windows)]
+    #[expect(dead_code, reason = "never read: held so the pipe stays open")]
+    std::fs::File,
+);
+
+/// [`ctl`], keeping the connection open: what the request opened in the daemon (a `ble_pair`
+/// window) lasts until the returned [`Held`] is dropped or this process exits or is killed.
+#[cfg(unix)]
+pub(crate) fn hold(req: &serde_json::Value) -> Result<(serde_json::Value, Held)> {
     use anyhow::Context;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
@@ -20,16 +38,16 @@ pub(crate) fn ctl(req: &serde_json::Value) -> Result<serde_json::Value> {
     s.set_read_timeout(Some(Duration::from_secs(3)))?;
     s.write_all(format!("{req}\n").as_bytes())?;
     let mut line = String::new();
-    BufReader::new(s)
+    BufReader::new(&s)
         .read_line(&mut line)
         .context("no reply from daemon")?;
-    Ok(serde_json::from_str(&line)?)
+    Ok((serde_json::from_str(&line)?, Held(s)))
 }
 
 /// Windows: the same request over the daemon's named pipe (agentlinkd ipc.rs). The reply is read
 /// on a helper thread, so a silent daemon cannot hold the CLI.
 #[cfg(windows)]
-pub(crate) fn ctl(req: &serde_json::Value) -> Result<serde_json::Value> {
+pub(crate) fn hold(req: &serde_json::Value) -> Result<(serde_json::Value, Held)> {
     use anyhow::Context;
     use std::io::{BufRead, BufReader, Write};
     use std::time::Duration;
@@ -55,6 +73,7 @@ pub(crate) fn ctl(req: &serde_json::Value) -> Result<serde_json::Value> {
         }
     };
     pipe.write_all(format!("{req}\n").as_bytes())?;
+    let kept = pipe.try_clone()?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut line = String::new();
@@ -64,7 +83,7 @@ pub(crate) fn ctl(req: &serde_json::Value) -> Result<serde_json::Value> {
     let line = rx
         .recv_timeout(Duration::from_secs(3))
         .context("no reply from daemon")??;
-    Ok(serde_json::from_str(&line)?)
+    Ok((serde_json::from_str(&line)?, Held(kept)))
 }
 
 /// The daemon's pipe; must match `paths::hook_pipe_name` in agentlinkd and `pipe_name` in
@@ -87,7 +106,7 @@ fn pipe_name(socket: &std::path::Path) -> String {
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(crate) fn ctl(_req: &serde_json::Value) -> Result<serde_json::Value> {
+pub(crate) fn hold(_req: &serde_json::Value) -> Result<(serde_json::Value, Held)> {
     anyhow::bail!("control requests are not implemented on this platform yet")
 }
 
@@ -154,8 +173,8 @@ pub fn run(json: bool) -> Result<()> {
     Ok(())
 }
 
-/// `devices: N` (the watches served), one line each, then a line with the fix for each watch that
-/// links but is not served: untrusted (PROTOCOL.md §8) or not paired (agentlinkd pairing.rs).
+/// `devices: N` (the devices served), one line each, then a line with the fix for each device that
+/// links but is not served: untrusted (PROTOCOL.md §8) or not paired (agentlink-core `ble/pairing.rs`).
 fn device_lines(v: &serde_json::Value) -> Vec<String> {
     let devices = v["devices"].as_array().cloned().unwrap_or_default();
     let (served, untrusted): (Vec<_>, Vec<_>) = devices
@@ -172,8 +191,8 @@ fn device_lines(v: &serde_json::Value) -> Vec<String> {
     }
     for d in untrusted {
         out.push(format!(
-            "  watch {} ({}) not trusted: run agentlink devices trust {}",
-            watch_name(d["peer"].as_str().unwrap_or("?")),
+            "  device {} ({}) not trusted: run agentlink devices trust {}",
+            device_name(d["peer"].as_str().unwrap_or("?")),
             d["transport"].as_str().unwrap_or("?").to_ascii_uppercase(),
             d["dev"]["uid"].as_str().unwrap_or("UID")
         ));
@@ -189,7 +208,7 @@ fn device_lines(v: &serde_json::Value) -> Vec<String> {
             )
         };
         out.push(format!(
-            "  watch {} ({}) {what}",
+            "  device {} ({}) {what}",
             name.or(u["addr"].as_str()).unwrap_or("?"),
             u["transport"].as_str().unwrap_or("?").to_ascii_uppercase(),
         ));
@@ -198,7 +217,7 @@ fn device_lines(v: &serde_json::Value) -> Vec<String> {
 }
 
 /// A link peer without its address: `AgentLink-1234 [AA:BB:…]` is `AgentLink-1234`.
-fn watch_name(peer: &str) -> &str {
+fn device_name(peer: &str) -> &str {
     peer.strip_suffix(']')
         .and_then(|p| p.rsplit_once(" ["))
         .map_or(peer, |(name, _)| name)
@@ -319,7 +338,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_watch_that_is_not_served_says_how_to_fix_it() {
+    fn a_device_that_is_not_served_says_how_to_fix_it() {
         let v = json!({
             "devices": [
                 {"transport": "usb", "peer": "/dev/ttyACM0", "dev": {"board": "m5-dial", "uid": "aa"}, "link": 1},
@@ -337,8 +356,8 @@ mod tests {
             vec![
                 "devices: 1",
                 "  usb /dev/ttyACM0 m5-dial",
-                "  watch AgentLink-5678 (BLE) not trusted: run agentlink devices trust 0102030405060708",
-                "  watch AgentLink-1234 (BLE) not paired: run agentlink pair",
+                "  device AgentLink-5678 (BLE) not trusted: run agentlink devices trust 0102030405060708",
+                "  device AgentLink-1234 (BLE) not paired: run agentlink pair",
             ]
         );
     }
@@ -351,17 +370,17 @@ mod tests {
             json!({"devices": [], "unpaired": [{"transport": "ble", "name": "", "addr": "AA:BB"}]});
         assert_eq!(
             device_lines(&v)[1],
-            "  watch AA:BB (BLE) not paired: run agentlink pair"
+            "  device AA:BB (BLE) not paired: run agentlink pair"
         );
     }
 
     #[test]
-    fn a_watch_agentlink_pair_waits_on_reads_as_pairing() {
+    fn a_device_agentlink_pair_waits_on_reads_as_pairing() {
         let v = json!({"devices": [], "unpaired": [
             {"transport": "ble", "name": "AgentLink-1234", "addr": "AA:BB", "pairing": true}]});
         assert_eq!(
             device_lines(&v)[1],
-            "  watch AgentLink-1234 (BLE) pairing (agentlink pair is waiting for the passkey)"
+            "  device AgentLink-1234 (BLE) pairing (agentlink pair is waiting for the passkey)"
         );
     }
 }

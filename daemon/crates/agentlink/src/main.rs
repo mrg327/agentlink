@@ -1,15 +1,20 @@
 //! agentlink: the CLI window into the daemon (DESIGN §0: auditability).
 //!
 //! A command it does not have runs as `agentlink-<name>` from next to this binary or from `PATH`,
-//! as git does, so a device adds its own commands (the watch's `pair`, `ota`, ...) without core
-//! carrying them (docs/design/SPLIT.md §3.4). `agentlink --help` lists the ones it finds.
+//! as git does, so a device adds its own commands (the watch's `ota`, `power`, ...) without core
+//! carrying them (docs/design/SPLIT.md §3.4). `agentlink --help` lists the ones it finds. Pairing
+//! over Bluetooth (`pair`, `devices`) and firmware updates (`ota`) are core's, for every device.
 
 #![forbid(unsafe_code)]
 
+mod devices;
 mod external;
 mod graph;
 mod hooks;
 mod notify;
+mod ota;
+mod pair;
+mod power;
 mod remote;
 mod remotes;
 mod shell_init;
@@ -96,9 +101,70 @@ enum Cmd {
         #[arg(value_enum)]
         mode: Option<notify::Mode>,
     },
+    /// Pair a Bluetooth device: type the 6 digits it shows, and it is bonded, trusted and linked
+    /// (PROTOCOL.md §8). Any device advertising the agentlink service, or named `AgentLink-…` or
+    /// `CrossPoint-…`.
+    Pair {
+        /// The device's advertised name (AgentLink-XXXX, CrossPoint-XXXX); needed when several are
+        /// near.
+        #[arg(long)]
+        name: Option<String>,
+        /// The device's Bluetooth address (AA:BB:CC:DD:EE:FF).
+        #[arg(long)]
+        address: Option<String>,
+    },
+    /// The devices served over Bluetooth (PROTOCOL.md §8); with no subcommand, list them.
+    Devices {
+        #[command(subcommand)]
+        cmd: Option<DevicesCmd>,
+    },
+    /// Send a firmware image to a connected device over the air (PROTOCOL.md §6c). When
+    /// ~/.agentlink/fw holds the image the device runs, only a patch against it is sent.
+    Ota {
+        /// The app image (an ESP-IDF build's `build/<project>.bin`).
+        image: std::path::PathBuf,
+        /// Skip the signature check here, for a device that wants signed images (it still refuses
+        /// an unsigned one itself).
+        #[arg(long)]
+        unsigned: bool,
+        /// The device: its uid (hex, a prefix will do), its Bluetooth name or its board; needed
+        /// when several are connected.
+        #[arg(long, value_name = "NAME|UID")]
+        device: Option<String>,
+    },
+    /// What drained a device's battery while it was unplugged, from the daemon's power log
+    /// (POWER.md): one line per span, the drain in total and by state, and a fitted cost per state.
+    Power {
+        /// The spans that ended in the last H hours (default: the last stretch off the charger).
+        #[arg(long, value_name = "H", conflicts_with = "all")]
+        hours: Option<f64>,
+        /// Every span in the log.
+        #[arg(long)]
+        all: bool,
+        /// The device: a uid prefix or a board (default: the one that reported last).
+        #[arg(long, value_name = "UID|BOARD")]
+        device: Option<String>,
+        /// Read this log instead of ~/.agentlink/power-reports.csv.
+        #[arg(long, value_name = "FILE")]
+        csv: Option<std::path::PathBuf>,
+    },
     /// A device's command: runs `agentlink-<name>` with the rest of the arguments.
     #[command(external_subcommand)]
     External(Vec<OsString>),
+}
+
+#[derive(Subcommand)]
+enum DevicesCmd {
+    /// Serve this device over Bluetooth (its uid, as `agentlink status` shows it).
+    Trust {
+        /// The device's uid (hex).
+        uid: String,
+    },
+    /// Stop serving this device over Bluetooth, and remove its Bluetooth bond where the OS lets us.
+    Forget {
+        /// The device's uid (hex).
+        uid: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -240,6 +306,33 @@ fn main() -> Result<()> {
             None => ssh::run(port.unwrap_or(remotes::DEFAULT_PORT), &dest, &[], &args),
         },
         Cmd::ShellInit { shell } => shell_init::run(&shell),
+        Cmd::Pair { name, address } => pair::run(cli.json, &pair::Opts { name, address }),
+        Cmd::Devices { cmd } => match cmd {
+            None => {
+                devices::list(cli.json);
+                Ok(())
+            }
+            Some(DevicesCmd::Trust { uid }) => devices::trust(&uid),
+            Some(DevicesCmd::Forget { uid }) => devices::forget(&uid),
+        },
+        Cmd::Ota {
+            image,
+            unsigned,
+            device,
+        } => ota::run(cli.json, &image, unsigned, device.as_deref()),
+        Cmd::Power {
+            hours,
+            all,
+            device,
+            csv,
+        } => {
+            let window = match (hours, all) {
+                (_, true) => power::Window::All,
+                (Some(h), false) => power::Window::Hours(h),
+                (None, false) => power::Window::Unplugged,
+            };
+            power::run(cli.json, window, device.as_deref(), csv)
+        }
         Cmd::External(args) => external::run(&args, cli.json),
     }
 }
@@ -283,13 +376,52 @@ mod tests {
 
     #[test]
     fn an_unknown_command_is_a_device_command() {
-        let c = Cli::try_parse_from(["agentlink", "--json", "pair", "--name", "AgentLink-1A2B"])
-            .unwrap();
+        let c = Cli::try_parse_from(["agentlink", "--json", "bench", "report", "a.bin"]).unwrap();
         assert!(c.json);
         let Cmd::External(args) = c.cmd else {
             panic!("not external")
         };
-        assert_eq!(args, ["pair", "--name", "AgentLink-1A2B"]);
+        assert_eq!(args, ["bench", "report", "a.bin"]);
+    }
+
+    /// Firmware updates are core's (issue 20261207-df9a), for any device: not a device command.
+    #[test]
+    fn ota_is_cores() {
+        let c = Cli::try_parse_from([
+            "agentlink",
+            "ota",
+            "--json",
+            "build/x.bin",
+            "--device",
+            "CrossPoint-00A2",
+        ])
+        .unwrap();
+        assert!(c.json);
+        let Cmd::Ota { image, device, .. } = c.cmd else {
+            panic!("not ota")
+        };
+        assert_eq!(image, std::path::Path::new("build/x.bin"));
+        assert_eq!(device.as_deref(), Some("CrossPoint-00A2"));
+    }
+
+    /// Pairing is core's (issue 20261205-8702), for any BLE device: not a device command.
+    #[test]
+    fn pair_and_devices_are_cores() {
+        let c = Cli::try_parse_from(["agentlink", "--json", "pair", "--name", "CrossPoint-00A2"])
+            .unwrap();
+        assert!(c.json);
+        let Cmd::Pair { name, address } = c.cmd else {
+            panic!("not pair")
+        };
+        assert_eq!((name.as_deref(), address), (Some("CrossPoint-00A2"), None));
+        let c = Cli::try_parse_from(["agentlink", "devices", "--json", "trust", "ab12"]).unwrap();
+        assert!(c.json);
+        assert!(matches!(
+            c.cmd,
+            Cmd::Devices {
+                cmd: Some(DevicesCmd::Trust { .. })
+            }
+        ));
     }
 
     #[test]

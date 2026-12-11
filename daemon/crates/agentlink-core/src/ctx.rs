@@ -8,6 +8,7 @@ use crate::module::{Admit, Ctl, Device, DeviceModule, Host, LinkInfo, LinkTx, Pr
 use crate::registry::Registry;
 use crate::trace::{Dir, Trace};
 use crate::transport::Transport;
+use crate::trust;
 use agentlink_proto::{Hello, HostInfo, HostOs, Message};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -43,6 +44,17 @@ pub struct CoreCtx {
     /// Trackpad failures answer at most once a second.
     pub pointer_err: crate::pointer::ErrGate,
     pub next_link: AtomicU64,
+    /// BLE devices that link but are not paired, for `agentlink status` (ble/pairing.rs).
+    pub pairing: Arc<crate::ble::pairing::Pairing>,
+    /// Where the trusted-devices list is (trust.rs); `None` judges against an empty list and
+    /// records nothing (tests).
+    pub trust_home: Option<PathBuf>,
+    /// The devices served on USB, so core serves a device on USB and BLE once (arbiter.rs).
+    pub usb: crate::arbiter::UsbUids,
+    /// Firmware updates: the devices that take one, and the update running (ota.rs).
+    pub ota: Arc<crate::ota::Ota>,
+    /// The power report log (power.rs); `None` writes nothing (tests).
+    pub power: Option<crate::power::PowerLog>,
     /// The device modules, registered before the first link is served.
     modules: RwLock<Modules>,
 }
@@ -55,7 +67,12 @@ impl CoreCtx {
         focus: Arc<dyn FocusDriver>,
         scroll: Arc<dyn ScrollDriver>,
     ) -> Self {
+        let ota = Arc::new(crate::ota::Ota::new(Arc::new(CoreHost {
+            trace: trace.clone(),
+            broker: Arc::clone(&broker),
+        })));
         CoreCtx {
+            ota,
             jobs: Arc::new(crate::jobs::Jobs::new(
                 Arc::clone(&registry),
                 crate::jobs::Config::from_env(),
@@ -75,6 +92,10 @@ impl CoreCtx {
             pointer: crate::pointer::system(),
             pointer_err: crate::pointer::ErrGate::default(),
             next_link: AtomicU64::new(1),
+            pairing: Arc::default(),
+            trust_home: None,
+            usb: crate::arbiter::UsbUids::default(),
+            power: None,
             modules: RwLock::default(),
         }
     }
@@ -162,13 +183,11 @@ impl Modules {
     }
 }
 
-/// The transports core serves an unclaimed device on: a cable is physical (USB-first, PROTOCOL.md
-/// §8), and the WebSocket binds only to loopback (§8.4). Anything else needs a module that judges it.
-const GENERIC_TRANSPORTS: [&str; 2] = ["usb", "ws"];
-
 /// Who serves one link: the module that claimed its device ([`DeviceModule::claims`]), whose
 /// per-link hooks then run for this link only, or core's generic path (`None`): the base protocol,
-/// admitted on [`GENERIC_TRANSPORTS`] only, with no device-specific filtering.
+/// with no device-specific filtering, admitted on `usb` (a cable is physical, PROTOCOL.md §8; the
+/// device is recorded as trusted), on `ws` (loopback only, §8.4), and on `ble` when the device is
+/// trusted (trust.rs). Anything else needs a module that judges it.
 #[derive(Clone, Default)]
 pub struct Owner(Option<Arc<dyn DeviceModule>>);
 
@@ -187,17 +206,36 @@ impl Owner {
         }
     }
 
-    pub fn admit(&self, link: &LinkInfo, hello: &Hello) -> Admit {
-        match &self.0 {
-            Some(m) => m.admit(link, hello),
-            None if GENERIC_TRANSPORTS.contains(&link.transport) => Admit::Serve,
-            None => Admit::Refuse,
-        }
+    /// Whether core's generic path serves the link (no module claimed it).
+    pub fn is_core(&self) -> bool {
+        self.0.is_none()
     }
 
-    /// A refused generic device stays refused: nothing can trust it later.
-    pub fn readmit(&self, link: &LinkInfo, hello: &Hello) -> bool {
-        self.0.as_ref().is_some_and(|m| m.readmit(link, hello))
+    pub fn admit(&self, ctx: &CoreCtx, link: &LinkInfo, hello: &Hello) -> Admit {
+        let Some(m) = &self.0 else {
+            return generic_admit(ctx, link, hello);
+        };
+        m.admit(link, hello)
+    }
+
+    /// A generic device refused on BLE is served once it is listed (`agentlink pair` or
+    /// `agentlink devices trust`); on any other transport it stays refused.
+    pub fn readmit(&self, ctx: &CoreCtx, link: &LinkInfo, hello: &Hello) -> bool {
+        match &self.0 {
+            Some(m) => m.readmit(link, hello),
+            None if trust::judged(link) == "ble" => {
+                let uid = hex::encode(hello.dev.uid);
+                let ok = ctx
+                    .trust_home
+                    .as_deref()
+                    .is_some_and(|h| trust::listed(h, &uid));
+                if ok {
+                    tracing::info!("{}: device {uid} is trusted now, serving it", link.peer);
+                }
+                ok
+            }
+            None => false,
+        }
     }
 
     pub fn on_hello(&self, dev: &Device<'_>) {
@@ -220,6 +258,14 @@ impl Owner {
         }
     }
 
+    /// How core updates the device's firmware: the module's policy, or the generic one.
+    pub fn firmware(&self, dev: &Device<'_>) -> Option<crate::ota::FwPolicy> {
+        match &self.0 {
+            Some(m) => m.firmware(dev),
+            None => Some(crate::ota::FwPolicy::default()),
+        }
+    }
+
     pub fn link_down(&self, id: u64) {
         if let Some(m) = &self.0 {
             m.link_down(id);
@@ -229,6 +275,46 @@ impl Owner {
     pub fn outbound(&self, dev: &Device<'_>, msg: &mut Message) {
         if let Some(m) = &self.0 {
             m.outbound(dev, msg);
+        }
+    }
+}
+
+/// Core's own admission, for a link no module claimed (see [`Owner`]).
+fn generic_admit(ctx: &CoreCtx, link: &LinkInfo, hello: &Hello) -> Admit {
+    let transport = trust::judged(link);
+    if !matches!(transport, "usb" | "ble") {
+        return if transport == "ws" {
+            Admit::Serve
+        } else {
+            Admit::Refuse
+        };
+    }
+    let uid = hex::encode(hello.dev.uid);
+    let peer = &link.peer;
+    let v = match ctx.trust_home.as_deref() {
+        Some(home) => trust::check(home, &uid, transport),
+        None => trust::decide(&[], &uid, transport),
+    };
+    match v {
+        trust::Verdict::Added(why) => {
+            tracing::info!("{peer}: device {uid} is now trusted ({why})");
+            Admit::Serve
+        }
+        trust::Verdict::Trusted => Admit::Serve,
+        trust::Verdict::Refused => {
+            tracing::warn!(
+                "{peer}: device {uid} is not trusted on this PC, not served (`agentlink pair`, `agentlink devices trust {uid}`, or connect it by USB once)"
+            );
+            ctx.trace.record(
+                link.transport,
+                Dir::Internal,
+                "untrusted",
+                None,
+                None,
+                serde_json::json!({"uid": uid, "peer": peer}),
+                None,
+            );
+            Admit::Refuse
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Synthetic strokes and taps for the evaluation harness (deterministic given the seed).
 
-use crate::layout::{Layout, Point};
+use crate::layout::{Key, Layout, Point};
 
 /// SplitMix64 with a Box-Muller Gaussian.
 pub struct Rng(u64);
@@ -180,4 +180,65 @@ pub fn synth_taps(
         })
         .collect();
     Some(taps)
+}
+
+/// One tap per letter of `word`, each uniformly within `dx` px of its key's centre across and
+/// `dy` px down: a finger that always lands on the right key, but not on its centre.
+pub fn synth_taps_within(
+    layout: &Layout,
+    word: &str,
+    rng: &mut Rng,
+    dx: f32,
+    dy: f32,
+) -> Option<Vec<Point>> {
+    let mut t = 0u16;
+    let taps = centres_of(layout, word)?
+        .into_iter()
+        .map(|c| {
+            t = t.saturating_add(300);
+            Point {
+                x: to_i16(c[0] + rng.range(-dx, dx)),
+                y: to_i16(c[1] + rng.range(-dy, dy)),
+                t_ms: t,
+            }
+        })
+        .collect();
+    Some(taps)
+}
+
+/// A QWERTY with gaps between its keys, such as a portrait e-reader's.
+///
+/// `size` is a key's width and height, `gaps` the px between keys and between rows; the rows are
+/// centred on a `width` px screen: `qwertyuiop`, `asdfghjkl`, then `zxcvbnm` between a layer key
+/// and backspace 1.5 keys wide, then space. The e-reader's is
+/// `gapped_qwerty(480, (44, 62), (3, 8))`.
+pub fn gapped_qwerty(width: i16, size: (i16, i16), gaps: (i16, i16)) -> Layout {
+    let (kw, kh) = size;
+    let (gap, row_gap) = gaps;
+    let mut keys = Vec::new();
+    let wide = kw * 3 / 2;
+    let top = 500;
+    let key = |cp: u32, x: i16, y: i16, w: i16| Key { cp, x, y, w, h: kh };
+    for (row, letters) in ["qwertyuiop", "asdfghjkl", "zxcvbnm"].iter().enumerate() {
+        let count = letters.len() as i16;
+        let ends = if row == 2 { 2 * (wide + gap) } else { 0 };
+        let row_w = count * kw + (count - 1) * gap + ends;
+        let y = top + row as i16 * (kh + row_gap);
+        let mut x = (width - row_w) / 2;
+        if row == 2 {
+            keys.push(key(0x0E, x, y, wide));
+            x += wide + gap;
+        }
+        for c in letters.chars() {
+            keys.push(key(c as u32, x, y, kw));
+            x += kw + gap;
+        }
+        if row == 2 {
+            keys.push(key(0x08, x, y, wide));
+        }
+    }
+    let row_w = 10 * kw + 9 * gap;
+    let x = (width - row_w) / 2 + wide + gap;
+    keys.push(key(0x20, x, top + 3 * (kh + row_gap), row_w * 3 / 5));
+    Layout::new(keys)
 }

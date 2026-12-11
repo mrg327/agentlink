@@ -522,8 +522,61 @@ Serial/JTAG as the StopWatch's S3), core grew what made the StopWatch's module t
   addresses, or the daemon does not start (an error naming PROTOCOL.md §8.4). A LAN listener, if
   ever wanted, is a separate transport with its own pairing.
 - **The StopWatch** drops its own USB transport, claims `watch` (0) and `sim` (3), and keeps its
-  trust rules (USB records the watch, BLE needs pairing) for the links it claims. BLE stays in the
-  StopWatch for now; a generic BLE transport with a standard service UUID is the rest of issue 9e39.
+  trust rules (USB records the watch, BLE needs pairing) for the links it claims. BLE stayed in the
+  StopWatch until §3.14.
+
+### 3.14 As built: core's BLE transport (issue 20261205-8702)
+
+The rest of 9e39, so the Xteink X4 reader (`desk`) links over Bluetooth as the StopWatch does:
+
+- **Core's BLE transport.** `ble.rs` with `ble/central.rs` (btleplug central), `ble/frag.rs`,
+  `ble/seen.rs` and `ble/pairing.rs` moved from `agentlink-stopwatch` into `agentlink-core`, behind the
+  cargo feature `ble` (on by default; `--no-default-features` still builds and tests). Core starts it in
+  `Core::run` unless `AGENTLINK_BLE=0`. It looks for `BleConfig`: by default the agentlink service and
+  characteristics (`a9e1f000/001/002-7c3b-4d52-9e18-b06a35c4d2f1`) and the name prefixes `AgentLink-` and
+  `CrossPoint-`; `Core::ble` replaces it. Scanning, connecting with a 5 s cooldown, the MTU-sized writes
+  with their 20 B fallback, the pairing window and relink, `AGENTLINK_BLE_NAME` and
+  `AGENTLINK_BLE_WRITE_LEN` are unchanged. A device whose GATT lacks the characteristics waits 60 s.
+- **Claiming** is §3.13's: after the hello the link goes to the module that claims its class, or to core.
+- **Pairing flags** (no hello within 8 s, an auth error, a drop before the hello) are core's, for every
+  link judged as BLE, and `agentlink status` gets `unpaired` from core. The `hello_timeout` and
+  `pre_hello` hooks stay for modules that want them; the StopWatch's module no longer uses them.
+  `ble_seen` and `ble_pair` are core's control requests.
+- **Trust** (`trust.rs`, public): the list is `trusted-devices.txt`, and `trusted-watches.txt` is still
+  read, so a watch paired before stays trusted. Core's generic path admits a BLE device that is listed
+  (and the first BLE device while the list is empty), records a USB device, and readmits a refused BLE
+  device once it is listed. The StopWatch's module keeps its own `admit` for its links, on the same
+  functions (`trust::check`, `trust::listed`, `trust::judged`).
+- **USB first** (`arbiter.rs`): a device core serves itself on USB and BLE at once gets the USB link;
+  the BLE link waits silent until USB goes, and a served BLE link ends when the device says hello on USB.
+  The StopWatch keeps its own arbitration (firmware, and OTA over USB), so links a module claims are left
+  alone.
+- **The CLI.** `agentlink pair` and `agentlink devices` are core's commands now (`agentlink/src/pair.rs`,
+  `pair/`, `devices.rs`), for any device the transport links; the StopWatch drops its `agentlink-pair`
+  and `agentlink-devices` binaries.
+
+### 3.15 As built: core's firmware updates (issue 20261207-df9a)
+
+So any device, the Xteink X4 reader among them, can be updated with `agentlink ota`:
+
+- **The transfer** (`ota.rs`, `ota/window.rs`) moved from `agentlink-stopwatch` into `agentlink-core`
+  unchanged: `fw_begin`, 2 KB `fw_chunk`s with 4 in flight, the rewind on a gap, resume when a dropped
+  link comes back within 20 s, the 10 s ack timeout (a repeated `go` keeps it alive), the 90 s wait for
+  the restart and the `fw` compare, a USB link preferred, the `{"ctl":"ota"}` stream and the audit lines.
+  Core's protocol host registers every served device that claims `ota` (PROTOCOL.md §1, `CAPS_MINOR`)
+  after each handshake, gives the transfer the link's module inbox, and routes `fw_ack` to it after the
+  owning module had its look.
+- **The policy** (`ota/image.rs`, public `FwPolicy`): the image checks and choices that were the
+  watch's are fields, `max_image`, `project`, `chip`, `signed`, `delta` and `cache`.
+  `DeviceModule::firmware` gives a module's devices theirs (or `None`); a device core serves gets the
+  default for a generic ESP32 (any ESP-IDF app image up to 16 MB, unsigned allowed, patches allowed).
+- **The image cache** (`ota/fwcache.rs`) is per device: `fw/<uid>/`, with `fw/` itself (where the
+  StopWatch's build leaves images, and where every sent image went before) still read for bases.
+- **`agentlink-delta`** moved too, a leaf library crate (no IO, no async), with its fixtures in
+  `protocol/fixtures/ota/`.
+- **The CLI.** `agentlink ota IMAGE [--device NAME|UID] [--unsigned]` is core's
+  (`agentlink/src/ota.rs`); `--device` takes a uid prefix, a Bluetooth name or a board. The StopWatch's
+  `agentlink-ota` stays as a name that runs it.
 
 ## 4. Checks
 

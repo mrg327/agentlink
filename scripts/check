@@ -51,6 +51,8 @@ area_steps() {
         echo "step|.|cargo uv python3|python3 daemon/tools/device_ws_e2e.py"
         # A desk-class device on a pty through core's USB transport (the Xteink reader's path)
         echo "step|.|cargo uv|uv run -q daemon/tools/usb_device_e2e.py"
+        # Firmware updates for a device core serves (the reader's path), with patches
+        echo "step|.|cargo uv|uv run --with cbor2 --with websockets --with detools==0.53.1 python daemon/tools/ota_e2e.py"
         echo "step|.|node|node --test daemon/integrations/pi/*.test.ts"
         ;;
     protocol)

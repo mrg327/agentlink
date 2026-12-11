@@ -54,8 +54,10 @@ pub struct HookSource {
     pub status: StatusFn,
     pub broker: Arc<Broker>,
     pub jobs: Arc<Jobs>,
-    /// The device modules: control requests core does not know go to them (OTA, bench, pairing).
+    /// The device modules: control requests core does not know go to them (bench, …).
     pub modules: crate::ctx::Modules,
+    /// Firmware updates (`{"ctl":"ota"}`).
+    pub ota: Arc<crate::ota::Ota>,
 }
 
 /// What every connection handler needs.
@@ -67,8 +69,10 @@ pub struct ConnEnv {
     pub token_file: PathBuf,
     pub home: PathBuf,
     pub jobs: Arc<Jobs>,
-    /// The device modules: control requests core does not know go to them (OTA, bench, pairing).
+    /// The device modules: control requests core does not know go to them (bench, …).
     pub modules: crate::ctx::Modules,
+    /// Firmware updates (`{"ctl":"ota"}`).
+    pub ota: Arc<crate::ota::Ota>,
 }
 
 /// Which socket a connection came in on.
@@ -99,6 +103,7 @@ impl AgentSource for HookSource {
             home: self.home,
             jobs: self.jobs,
             modules: self.modules,
+            ota: self.ota,
         });
         remote::spawn_remote_socket(&self.remote_socket, env.clone());
         loop {
@@ -132,6 +137,7 @@ where
     let src = if via == Via::Local { "hook" } else { "remote" };
     let prompts = prompt::Env::system(registry.clone(), broker.clone(), trace.clone());
     let mut attach_guard = None;
+    let mut pair_guard = None;
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             // a malformed shell line may still hold the command line, a Stop line the agent's message
@@ -163,7 +169,37 @@ where
                 attach_guard = guard.or(attach_guard); // dropping the old guard closes it
                 Some(reply)
             }
-            // a device module's request (`ota`, `bench`, `ble_seen`, `ble_pair`, …)
+            // core's BLE transport: the devices it sees, and the pairing window (ble/seen.rs)
+            Some("ble_seen") => Some(crate::ble::seen::json()),
+            Some("ble_pair") => {
+                let (reply, guard) = crate::ble::seen::want(
+                    crate::ble::seen::Want {
+                        name: v["name"].as_str().map(str::to_owned),
+                        addr: v["addr"].as_str().map(str::to_owned),
+                    },
+                    v["bonding"] == true,
+                );
+                // the window lasts while this connection stays open: a CLI that exits, is
+                // stopped or is killed closes it
+                pair_guard = Some(guard);
+                Some(reply)
+            }
+            // a firmware update (ota.rs, `agentlink ota`): runs while the connection stays open,
+            // one progress line per event; closing it stops the update
+            Some("ota") => match crate::ota::Request::from_json(&v) {
+                Some(r) => {
+                    let ota = Arc::clone(&env.ota);
+                    stream_run(
+                        move |tx| async move { ota.run(r, tx).await },
+                        &mut lines,
+                        &mut w,
+                    )
+                    .await;
+                    continue;
+                }
+                None => Some(json!({"ota": "error", "msg": "missing path"})),
+            },
+            // a device module's request (`bench`, …)
             Some(name) => match env.modules.ctl(name, &v) {
                 Some(Ctl::Reply(reply)) => Some(reply),
                 Some(Ctl::Stream(start)) => {
@@ -325,6 +361,7 @@ where
         let _ = w.write_all(reply.as_bytes()).await;
     }
     drop(attach_guard);
+    drop(pair_guard); // ends the pairing window this connection opened
 }
 
 /// `{"ctl":"graph","sid":N}` (`agentlink graph`): the session's agent graph as the `graph` message's body.
@@ -657,6 +694,7 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
             p.ask = Some(Default::default()); /* the question was answered (or moved past) */
             p.turn = Turn::Prompt;
             p.last = LastMsg::Clear; /* it described a turn that is over */
+            p.error = Some(String::new()); /* so did the last turn's error */
         }
         "posttooluse" | "posttoolusefailure" => {
             p.state = Some(SessState::Work);
@@ -708,7 +746,10 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
                 }
             }
         }
-        "erroroccurred" | "stopfailure" => p.state = Some(SessState::Error),
+        "erroroccurred" | "stopfailure" => {
+            p.state = Some(SessState::Error);
+            p.error = error_text(payload);
+        }
         // Copilot's fires before every tool call: it needs the user only when the watch holds it
         "permissionrequest" if agent_name == "copilot" && v["held"].as_bool() != Some(true) => {
             return None
@@ -767,6 +808,22 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
         patch: p,
         ctx: host_ctx(v, cwd),
     })
+}
+
+/// The text of the error that ended a turn: Claude Code's `StopFailure` carries the API error string
+/// as `last_assistant_message` (and its type in `error`), Copilot's `errorOccurred` `error.message`,
+/// pi's `StopFailure` `error`. Runs of whitespace fold to one space. `None` when there is none.
+fn error_text(payload: &Value) -> Option<String> {
+    [
+        &payload["last_assistant_message"],
+        &payload["error"]["message"],
+        &payload["error_details"],
+        &payload["error"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+    .find(|t| !t.is_empty())
 }
 
 /// Whether the tool that just ended succeeded.
@@ -1680,6 +1737,43 @@ mod tests {
             (last.st, last.fc, last.la, last.lr),
             (Some(SessState::Error), Some(1), Some(1), Some(1))
         );
+        assert_eq!(
+            last.er.as_deref(),
+            Some("rate_limit"),
+            "an error type alone is its text"
+        );
+        // the error's text rides on the delta that enters error and lasts until the next prompt
+        feed(&reg, &cl("UserPromptSubmit", json!({})));
+        let msg = "API Error: 529   Overloaded.\n Try again later.";
+        feed(
+            &reg,
+            &cl(
+                "StopFailure",
+                json!({"error":"server_error","last_assistant_message": msg}),
+            ),
+        );
+        let last = drain(&mut rx).pop().unwrap();
+        assert_eq!(
+            (last.st, last.er.as_deref()),
+            (
+                Some(SessState::Error),
+                Some("API Error: 529 Overloaded. Try again later.")
+            )
+        );
+        assert_eq!(reg.snapshot()[0].er.as_deref(), last.er.as_deref());
+        feed(&reg, &cl("UserPromptSubmit", json!({})));
+        assert_eq!(drain(&mut rx).pop().unwrap().er.as_deref(), Some(""));
+        assert_eq!(reg.snapshot()[0].er, None);
+        // Copilot's errorOccurred and pi's StopFailure name theirs elsewhere
+        assert_eq!(
+            error_text(&json!({"error": {"message": "boom", "name": "Error"}})).as_deref(),
+            Some("boom")
+        );
+        assert_eq!(
+            error_text(&json!({"error": "  no  key "})).as_deref(),
+            Some("no key")
+        );
+        assert_eq!(error_text(&json!({"error": ""})), None);
         // Copilot's payloads are not tallied
         let reg = Registry::new(Trace::null());
         let mut rx = reg.subscribe().1;
@@ -1713,5 +1807,50 @@ mod tests {
         let last = drain(&mut rx).pop().unwrap();
         assert_eq!((last.fc, last.la, last.lr), (Some(2), None, None));
         assert_eq!(reg.snapshot()[0].la, None);
+    }
+
+    /// A `ble_pair` window lasts while the connection that opened it stays open: a CLI stopped with
+    /// Ctrl-C or killed closes it.
+    #[tokio::test]
+    async fn the_pair_window_closes_with_its_connection() {
+        use crate::ble::seen;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let rig = rig();
+        let env = Arc::new(ConnEnv {
+            jobs: Arc::new(crate::jobs::Jobs::new(
+                Arc::clone(&rig.registry),
+                crate::jobs::Config::default(),
+            )),
+            registry: Arc::clone(&rig.registry),
+            broker: Arc::clone(&rig.broker),
+            trace: rig.trace.clone(),
+            status: Arc::new(|| json!({})),
+            token_file: "/nonexistent/agentlink-test/remote.token".into(),
+            home: "/nonexistent/agentlink-test".into(),
+            modules: crate::ctx::Modules::default(),
+            ota: Arc::new(crate::ota::Ota::new(Arc::new(crate::ota::TestHost(
+                "/nonexistent/agentlink-test".into(),
+            )))),
+        });
+        let (name, addr) = ("AgentLink-7E57", "AA:BB:CC:DD:7E:57");
+        let (cli, daemon) = tokio::io::duplex(4096);
+        let conn = tokio::spawn(handle_conn(daemon, env, Peer::Local));
+        let (r, mut w) = tokio::io::split(cli);
+        let req = json!({"ctl": "ble_pair", "name": name, "addr": addr});
+        w.write_all(format!("{req}\n").as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        tokio::io::BufReader::new(r)
+            .read_line(&mut reply)
+            .await
+            .unwrap();
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(reply["held"], true);
+        assert!(seen::pairing(name, addr));
+        assert!(!seen::abandoned(name, addr));
+        // the CLI goes away: its end of the connection closes
+        drop(w);
+        conn.await.unwrap();
+        assert!(!seen::pairing(name, addr));
+        assert!(seen::abandoned(name, addr));
     }
 }

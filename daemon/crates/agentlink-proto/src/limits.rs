@@ -47,6 +47,10 @@ pub const HANDLE: usize = 24;
 pub const RESULT_MSG: usize = 47;
 /// `scroll_pos.preview`.
 pub const SCROLL_PREVIEW: usize = 48;
+/// `kb_tile.g`, a quick-reply tile's glyph id and word.
+pub const TILE_GLYPH: usize = 12;
+/// `kb_tile.text`, what a quick-reply tile types.
+pub const TILE_TEXT: usize = 64;
 
 /// `s` cut to `max` UTF-8 bytes on a character boundary, ending in `…` when cut: how a sender keeps
 /// a string within its limit on the wire.

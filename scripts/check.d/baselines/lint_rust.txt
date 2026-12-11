@@ -32,7 +32,6 @@ clippy::assertions_on_result_states	daemon/crates/agentlink-core/src/typing.rs	1
 clippy::assertions_on_result_states	daemon/crates/agentlink-keys/tests/gate.rs	2
 clippy::assertions_on_result_states	daemon/crates/agentlink/src/remote.rs	1
 clippy::assertions_on_result_states	daemon/crates/agentlink/src/remotes.rs	1
-clippy::assigning_clones	daemon/crates/agentlink-core/src/keys.rs	2
 clippy::assigning_clones	daemon/crates/agentlink-core/src/registry.rs	2
 clippy::borrow_as_ptr	daemon/crates/agentlink-core/src/focus/windows_terminal.rs	4
 clippy::borrow_as_ptr	daemon/crates/agentlink-core/src/pointer.rs	1
@@ -88,7 +87,6 @@ clippy::duration_suboptimal_units	daemon/crates/agentlink-hook/src/main.rs	1
 clippy::expect_used	daemon/crates/agentlink-core/src/device.rs	1
 clippy::expect_used	daemon/crates/agentlink-core/src/focus/mod.rs	2
 clippy::expect_used	daemon/crates/agentlink-core/src/jobs.rs	2
-clippy::expect_used	daemon/crates/agentlink-core/src/keys.rs	4
 clippy::expect_used	daemon/crates/agentlinkd/tests/smoke.rs	1
 clippy::format_collect	daemon/crates/agentlink/src/trace.rs	1
 clippy::format_push_string	daemon/crates/agentlink-core/src/broker.rs	1
@@ -150,7 +148,6 @@ clippy::redundant_closure_for_method_calls	daemon/crates/agentlink-core/src/focu
 clippy::redundant_closure_for_method_calls	daemon/crates/agentlink-core/src/focus/mod.rs	1
 clippy::redundant_closure_for_method_calls	daemon/crates/agentlink-core/src/focus/tmux.rs	1
 clippy::redundant_closure_for_method_calls	daemon/crates/agentlink-core/src/keepawake.rs	1
-clippy::redundant_closure_for_method_calls	daemon/crates/agentlink-core/src/keys.rs	1
 clippy::redundant_closure_for_method_calls	daemon/crates/agentlink-core/src/lastmsg.rs	1
 clippy::redundant_closure_for_method_calls	daemon/crates/agentlink-core/src/prompt.rs	2
 clippy::redundant_closure_for_method_calls	daemon/crates/agentlink-core/src/typing.rs	1

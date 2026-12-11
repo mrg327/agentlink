@@ -33,6 +33,8 @@ VECTOR_NS = {
     "cmd_kb_pick": "keys",
     "cmd_kb_send": "keys",
     "cmd_kb_end": "keys",
+    "cmd_kb_del_char": "keys",
+    "cmd_kb_reply": "keys",
     "welcome_pointer": "pointer",
     "cmd_pointer_move": "pointer",
     "cmd_pointer_double_click": "pointer",
@@ -71,6 +73,7 @@ MT = {
     "fw_ack": 26,
     "power": 27,
     "graph": 28,
+    "kb_replies": 32,
     "dbg_ui_state_req": 64,
     "dbg_ui_state": 65,
     "dbg_screenshot_req": 66,
@@ -110,6 +113,7 @@ MT_NS = {
     "fw_ack": "fw",
     "power": "power",
     "graph": "graph",
+    "kb_replies": "keys",
     "dbg_ui_state_req": "debug",
     "dbg_ui_state": "debug",
     "dbg_screenshot_req": "debug",
@@ -150,6 +154,7 @@ MT = dict(
     fw_ack=26,
     power=27,
     graph=28,
+    kb_replies=32,
     dbg_ui_state_req=64,
     dbg_ui_state=65,
     dbg_screenshot_req=66,
@@ -169,6 +174,19 @@ def bench_rec(t_us: int, a: int, b: int, c: int, kind: int) -> bytes:
 
 
 BENCH_RECS = bench_rec(1000, 8200, 3100, 21716, 0) + bench_rec(5000, 0, 0, (233 << 12) | 282, 1)
+
+
+# A review body of kind diff (proto 0.30, docs/design/REVIEW.md): the path, a hunk, a context
+# line, one line removed, two added, a context line.
+REVIEW_DIFF = (
+    "src/net/retry.rs\n"
+    "@\n"
+    " fn next_delay(&self) -> Duration {\n"
+    "-    Duration::from_secs(1)\n"
+    "+    let step = self.tries.min(6);\n"
+    "+    Duration::from_millis(250 << step)\n"
+    " }\n"
+)
 
 
 def env(t: str, id_: int, body: dict, re_: int | None = None) -> dict:
@@ -861,6 +879,15 @@ VECTORS = {
             {0: 3, 2: 4, 8: 1793995300, 30: 3, 31: 120, 32: 14, 33: True, 34: 252},
         ),
     ),
+    "session_error_text": (
+        "Delta: session 3's turn ended in an API error, with its text (proto 0.31)",
+        {
+            "t": "session_upd",
+            "id": 32,
+            "b": {"sid": 3, "st": "error", "tst": 1793995300, "er": "API Error: 529 Overloaded"},
+        },
+        env("session_upd", 32, {0: 3, 2: 3, 8: 1793995300, 39: "API Error: 529 Overloaded"}),
+    ),
     "session_done_summary_partial": (
         "Delta: session 3 finished with the tests failed and only the time otherwise known (proto 0.14)",
         {
@@ -1037,6 +1064,103 @@ VECTORS = {
         "Trackpad: the bezel turned clockwise by three notches, scroll down (proto 0.20)",
         {"t": "cmd", "id": 28, "b": {"op": "pointer", "ptr": {"wheel": 3}}},
         env("cmd", 28, {0: 20, 9: {4: 3}}),
+    ),
+    "attention_review_diff": (
+        "Approval of an edit with a review body (proto 0.30, REVIEW.md): a 161-byte line diff "
+        "that adds 2 lines and removes 1, and the agent's own note",
+        {
+            "t": "attention",
+            "id": 61,
+            "b": {
+                "rid": 21,
+                "sid": 2,
+                "kind": "approval",
+                "title": "Edit file",
+                "text": "src/net/retry.rs",
+                "acts": ["approve", "deny", "focus"],
+                "exp": 1793995450,
+                "rv": 1,
+                "rl": 161,
+                "note": "Back off exponentially between retries",
+                "la": 2,
+                "lr": 1,
+            },
+        },
+        env(
+            "attention",
+            61,
+            {
+                0: 21,
+                1: 2,
+                2: 0,
+                3: "Edit file",
+                4: "src/net/retry.rs",
+                6: [0, 1, 2],
+                7: 1793995450,
+                17: 1,
+                18: 161,
+                19: "Back off exponentially between retries",
+                20: 2,
+                21: 1,
+            },
+        ),
+    ),
+    "attention_review_plan": (
+        "Approval of a plan with a review body (proto 0.30): the plan's text, 2310 bytes, "
+        "and no line counts",
+        {
+            "t": "attention",
+            "id": 62,
+            "b": {
+                "rid": 22,
+                "sid": 3,
+                "kind": "approval",
+                "title": "Review plan",
+                "text": "# Retry with backoff\n1. Add a step counter to the client",
+                "acts": ["approve", "deny", "focus"],
+                "exp": 1793995450,
+                "len": 2310,
+                "rv": 2,
+                "rl": 2310,
+            },
+        },
+        env(
+            "attention",
+            62,
+            {
+                0: 22,
+                1: 3,
+                2: 0,
+                3: "Review plan",
+                4: "# Retry with backoff\n1. Add a step counter to the client",
+                6: [0, 1, 2],
+                7: 1793995450,
+                11: 2310,
+                17: 2,
+                18: 2310,
+            },
+        ),
+    ),
+    "cmd_review": (
+        "Device asks for request 21's review body from byte 0 (proto 0.30)",
+        {"t": "cmd", "id": 30, "b": {"op": "review", "sid": 2, "rid": 21, "arg": 0}},
+        env("cmd", 30, {0: 22, 1: 2, 2: 21, 3: 0}),
+    ),
+    "detail_review": (
+        "The one chunk of request 21's review body, a line diff (proto 0.30): rv on the chunk",
+        {
+            "t": "detail",
+            "id": 63,
+            "b": {
+                "rid": 21,
+                "sid": 2,
+                "text": REVIEW_DIFF,
+                "off": 0,
+                "total": 161,
+                "rv": 1,
+            },
+        },
+        env("detail", 63, {0: 21, 1: 2, 2: REVIEW_DIFF, 3: 0, 4: 161, 6: 1}),
     ),
     "cmd_graph": (
         "Device asks for session 3's agent graph (proto 0.22)",
@@ -1306,6 +1430,159 @@ VECTORS = {
             },
         ),
     ),
+    "power_span": (
+        "Power span (proto 0.29) sent live over BLE by an e-ink reader: 5 minutes with a "
+        "book open, the light on at 40 %, 12 page turns, span 41 of boot 318",
+        {
+            "t": "power",
+            "id": 57,
+            "b": {
+                "mv": 3952,
+                "mvf": 3955,
+                "vin": 0,
+                "chg": False,
+                "usb": False,
+                "pct": 72,
+                "on": 300000,
+                "dim": 0,
+                "off": 0,
+                "deep": 0,
+                "lk": 300000,
+                "ble": 300000,
+                "itvl": 30000,
+                "seq": 41,
+                "nd": 0,
+                "hi": 21500,
+                "pnl": 18400,
+                "lt": 300000,
+                "ltp": 40,
+                "drf": 12,
+                "tch": 14,
+                "rd": 300000,
+                "ag": 0,
+                "radio": 300000,
+                "t": 1796745600,
+                "boot": 318,
+                "rst": 1,
+                "bf": False,
+                "mv0": 3961,
+                "pct0": 73,
+            },
+        },
+        env(
+            "power",
+            57,
+            {
+                0: 3952,
+                1: 3955,
+                2: 0,
+                3: False,
+                4: False,
+                5: 72,
+                6: 300000,
+                7: 0,
+                8: 0,
+                9: 0,
+                10: 300000,
+                11: 300000,
+                12: 30000,
+                13: 41,
+                14: 0,
+                15: 21500,
+                16: 18400,
+                17: 300000,
+                18: 40,
+                19: 12,
+                20: 14,
+                21: 300000,
+                22: 0,
+                23: 300000,
+                24: 1796745600,
+                25: 318,
+                26: 1,
+                27: False,
+                28: 3961,
+                29: 73,
+            },
+        ),
+    ),
+    "power_backfill": (
+        "Power span (proto 0.29) sent late from storage at the next welcome: span 3 of "
+        "boot 317, awake on its shelf (awake time in on) with the radio off; its boot had "
+        "no welcome time, so t is 0 (unknown)",
+        {
+            "t": "power",
+            "id": 9,
+            "b": {
+                "mv": 3990,
+                "mvf": 3990,
+                "vin": 0,
+                "chg": False,
+                "usb": False,
+                "pct": 76,
+                "on": 300000,
+                "dim": 0,
+                "off": 0,
+                "deep": 0,
+                "lk": 0,
+                "ble": 0,
+                "itvl": 0,
+                "seq": 3,
+                "nd": 0,
+                "hi": 0,
+                "pnl": 0,
+                "lt": 0,
+                "ltp": 0,
+                "drf": 0,
+                "tch": 0,
+                "rd": 0,
+                "ag": 0,
+                "radio": 0,
+                "t": 0,
+                "boot": 317,
+                "rst": 1,
+                "bf": True,
+                "mv0": 3991,
+                "pct0": 76,
+            },
+        },
+        env(
+            "power",
+            9,
+            {
+                0: 3990,
+                1: 3990,
+                2: 0,
+                3: False,
+                4: False,
+                5: 76,
+                6: 300000,
+                7: 0,
+                8: 0,
+                9: 0,
+                10: 0,
+                11: 0,
+                12: 0,
+                13: 3,
+                14: 0,
+                15: 0,
+                16: 0,
+                17: 0,
+                18: 0,
+                19: 0,
+                20: 0,
+                21: 0,
+                22: 0,
+                23: 0,
+                24: 0,
+                25: 317,
+                26: 1,
+                27: True,
+                28: 3991,
+                29: 76,
+            },
+        ),
+    ),
     "power_after_deep": (
         "Power report (proto 0.19) right after the welcome that follows a deep sleep of 2 h, on USB and charging",
         {
@@ -1461,6 +1738,54 @@ VECTORS = {
         },
         env("kb_cands", 31, {0: 5, 1: 2, 2: ["yes", "tea"], 4: 1}),
     ),
+    "kb_cands_line": (
+        "Proto 0.27: daemon answers taps 3-5 that queued up with one kb_cands for the latest, and "
+        "the composed text so far",
+        {
+            "t": "kb_cands",
+            "id": 33,
+            "b": {
+                "kid": 5,
+                "seq": 5,
+                "cands": ["world", "would"],
+                "typed": 0,
+                "line": "hello world",
+            },
+        },
+        env("kb_cands", 33, {0: 5, 1: 5, 2: ["world", "would"], 3: 0, 5: "hello world"}),
+    ),
+    "cmd_kb_del_char": (
+        "Proto 0.27: device erases one character of session 3's composition (arg 1; 0 or absent: "
+        "the last word)",
+        {"t": "cmd", "id": 20, "b": {"op": "kb_del", "sid": 3, "arg": 1}},
+        env("cmd", 20, {0: 14, 1: 3, 3: 1}),
+    ),
+    "kb_replies": (
+        "Proto 0.28: daemon sends keyboard 5 its quick-reply tiles, after the kb_start that "
+        "opened it",
+        {
+            "t": "kb_replies",
+            "id": 34,
+            "b": {
+                "kid": 5,
+                "tiles": [
+                    {"g": "yes", "text": "yes"},
+                    {"g": "tests", "text": "run the tests"},
+                ],
+            },
+        },
+        env(
+            "kb_replies",
+            34,
+            {0: 5, 1: [{0: "yes", 1: "yes"}, {0: "tests", 1: "run the tests"}]},
+        ),
+    ),
+    "cmd_kb_reply": (
+        "Proto 0.28: device puts quick-reply tile 1 into session 3's line (sent later with "
+        "kb_send)",
+        {"t": "cmd", "id": 21, "b": {"op": "kb_reply", "sid": 3, "arg": 1}},
+        env("cmd", 21, {0: 32, 1: 3, 3: 1}),
+    ),
     "cmd_kb_pick": (
         "Device replaces the last typed word of session 3 with candidate 2",
         {"t": "cmd", "id": 17, "b": {"op": "kb_pick", "sid": 3, "arg": 2}},
@@ -1547,7 +1872,7 @@ VECTORS = {
             "id": 1,
             "re": 1,
             "b": {
-                "proto": [0, 26],
+                "proto": [0, 31],
                 "host": {"id": "a1a2a3a4a5a6a7a8", "name": "dev-linux", "os": "linux"},
                 "time": {"unix": 1793995200, "tz_off": -480},
                 "cfg": {"privacy": "preview", "alert": "full", "done_buzz": "armed"},
@@ -1557,7 +1882,7 @@ VECTORS = {
             "welcome",
             1,
             {
-                0: [0, 26],
+                0: [0, 31],
                 1: {0: bytes.fromhex("a1a2a3a4a5a6a7a8"), 1: "dev-linux", 2: 2},
                 2: {0: 1793995200, 1: -480},
                 3: {0: 1, 1: 0, 5: 0},

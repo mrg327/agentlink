@@ -1,0 +1,40 @@
+{
+  "desc": "Power span (proto 0.29) sent late from storage at the next welcome: span 3 of boot 317, awake on its shelf (awake time in on) with the radio off; its boot had no welcome time, so t is 0 (unknown)",
+  "symbolic": {
+    "t": "power",
+    "id": 9,
+    "b": {
+      "mv": 3990,
+      "mvf": 3990,
+      "vin": 0,
+      "chg": false,
+      "usb": false,
+      "pct": 76,
+      "on": 300000,
+      "dim": 0,
+      "off": 0,
+      "deep": 0,
+      "lk": 0,
+      "ble": 0,
+      "itvl": 0,
+      "seq": 3,
+      "nd": 0,
+      "hi": 0,
+      "pnl": 0,
+      "lt": 0,
+      "ltp": 0,
+      "drf": 0,
+      "tch": 0,
+      "rd": 0,
+      "ag": 0,
+      "radio": 0,
+      "t": 0,
+      "boot": 317,
+      "rst": 1,
+      "bf": true,
+      "mv0": 3991,
+      "pct0": 76
+    }
+  },
+  "cbor_hex": "a300181b010903b81e00190f9601190f96020003f404f405184c061a000493e00700080009000a000b000c000d030e000f0010001100120013001400150016001700181800181919013d181a01181bf5181c190f97181d184c"
+}

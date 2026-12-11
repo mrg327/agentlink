@@ -324,6 +324,9 @@ mod tests {
             token_file: d.join("remote.token"),
             home: d.to_path_buf(),
             modules: crate::ctx::Modules::default(),
+            ota: Arc::new(crate::ota::Ota::new(Arc::new(crate::ota::TestHost(
+                d.to_path_buf(),
+            )))),
         })
     }
 

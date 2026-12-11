@@ -1,0 +1,21 @@
+{
+  "desc": "Proto 0.28: daemon sends keyboard 5 its quick-reply tiles, after the kb_start that opened it",
+  "symbolic": {
+    "t": "kb_replies",
+    "id": 34,
+    "b": {
+      "kid": 5,
+      "tiles": [
+        {
+          "g": "yes",
+          "text": "yes"
+        },
+        {
+          "g": "tests",
+          "text": "run the tests"
+        }
+      ]
+    }
+  },
+  "cbor_hex": "a300182001182203a200050182a200637965730163796573a200657465737473016d72756e20746865207465737473"
+}

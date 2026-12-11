@@ -1,0 +1,13 @@
+{
+  "desc": "Proto 0.28: device puts quick-reply tile 1 into session 3's line (sent later with kb_send)",
+  "symbolic": {
+    "t": "cmd",
+    "id": 21,
+    "b": {
+      "op": "kb_reply",
+      "sid": 3,
+      "arg": 1
+    }
+  },
+  "cbor_hex": "a30008011503a300182001030301"
+}

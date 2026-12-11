@@ -12,8 +12,9 @@ use crate::trace::{Dir, Trace};
 use crate::transport::Link;
 use agentlink_proto::*;
 use anyhow::{bail, Result};
+use futures_util::FutureExt;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tokio::sync::broadcast::error::RecvError;
@@ -55,6 +56,9 @@ struct Conn {
     /// The notify setting this link last gave the device (`device_cfg.done_buzz`); `None` before
     /// proto 0.25.
     done_buzz: Option<DoneBuzz>,
+    /// Envelopes read ahead while coalescing keyboard strokes, handed out by `recv` first; `None`
+    /// is the link's end.
+    pending: VecDeque<Option<Envelope>>,
 }
 
 /// A link as its owner sees it: the module that claimed it (or core's generic path), the host's id
@@ -169,6 +173,14 @@ impl Conn {
         } else if self.privacy == Privacy::Meta {
             s.lp = s.lp.map(|_| String::new());
         }
+        // the error that ended the turn: proto 0.31, agent content (`…` under meta: the turn failed)
+        if self.peer_minor < ERROR_MINOR {
+            s.er = None;
+        } else if self.privacy == Privacy::Meta {
+            s.er =
+                s.er.take()
+                    .map(|e| if e.is_empty() { e } else { "…".into() });
+        }
         if self.privacy == Privacy::Meta {
             s.sum = None;
             // which pull request a session works on says what it works on
@@ -254,6 +266,10 @@ impl Conn {
             if self.peer_minor < ANSWER_MINOR {
                 a.qs = None;
             }
+            // the review body and the agent's note: proto 0.30 (REVIEW.md)
+            if self.peer_minor < REVIEW_MINOR {
+                (a.rv, a.rl, a.note, a.la, a.lr) = (None, None, None, None, None);
+            }
         }
         if let Message::Clear(cl) = &mut msg {
             self.rids.remove(&cl.rid);
@@ -318,8 +334,28 @@ impl Conn {
         self.link.send(bytes).await
     }
 
+    /// The next envelope if one has already arrived, without waiting (`recv` is cancel-safe: it
+    /// runs in `select!`). The link's end is kept for `recv`.
+    fn ready(&mut self) -> Result<Option<Envelope>> {
+        if self.pending.front().is_some_and(Option::is_none) {
+            return Ok(None);
+        }
+        match self.recv().now_or_never() {
+            Some(Ok(Some(env))) => Ok(Some(env)),
+            Some(Ok(None)) => {
+                self.pending.push_back(None);
+                Ok(None)
+            }
+            Some(Err(e)) => Err(e),
+            None => Ok(None),
+        }
+    }
+
     /// Next decodable envelope; undecodable frames are traced and skipped.
     async fn recv(&mut self) -> Result<Option<Envelope>> {
+        if let Some(env) = self.pending.pop_front() {
+            return Ok(env);
+        }
         while let Some(bytes) = self.link.recv().await? {
             match Envelope::from_bytes(&bytes) {
                 Ok(env) => {
@@ -364,6 +400,23 @@ const VOICE_MINOR: u64 = 6;
 
 /// `welcome.keys` and the keyboard messages need proto 0.7 and the device's `feature_keys`.
 const KEYS_MINOR: u64 = 7;
+/// `kb_cands.line`, a `kb_cands` after `kb_pick` / `kb_del` / `kb_send`, and one `kb_cands` for
+/// strokes that queued up (the latest `seq` only) need proto 0.27 (PROTOCOL §6a). `kb_del` with
+/// `arg` 1 needs nothing from the device: an older one never sends it.
+const KEYS_EDIT_MINOR: u64 = 27;
+/// Quick-reply tiles: `kb_replies` after a `kb_start` that opens a keyboard, and `cmd kb_reply`
+/// (tiles.rs, PROTOCOL §6a), need proto 0.28.
+const KEYS_REPLIES_MINOR: u64 = 28;
+/// `power` reports (POWER.md) arrived in proto 0.19; a device below it sends none.
+const POWER_MINOR: u64 = 19;
+/// `power` spans (proto 0.29): each one stored is answered with a `result` (`re` = its id), so the
+/// device knows it can drop it; one sent again is answered and not stored twice.
+const SPAN_MINOR: u64 = 29;
+/// Review bodies and notes (REVIEW.md): `attention.rv` / `rl` / `note` / `la` / `lr`, `cmd review`
+/// and `detail.rv` need proto 0.30.
+const REVIEW_MINOR: u64 = 30;
+/// The error text that ended a turn (session `er`).
+const ERROR_MINOR: u64 = 31;
 
 /// `action_dictate` on an attention, and `dictate` naming its `rid`, need proto 0.8.
 const DICTATE_MINOR: u64 = 8;
@@ -454,6 +507,7 @@ pub async fn run_link(
     };
     let peer = info.peer.clone();
     let mut c = Conn {
+        pending: VecDeque::new(),
         link,
         trace: shared.trace.clone(),
         src: transport.to_owned(),
@@ -474,41 +528,76 @@ pub async fn run_link(
         done_buzz: None,
     };
 
-    let Some(hello) = await_hello(&mut c, &info).await? else {
+    let Some(hello) = await_hello(&shared, &mut c, &info).await? else {
         return Ok(());
     };
     // The first module that claims the device owns the link; none: core serves it (SPLIT.md §3.13).
     c.served.owner = c.modules.claim(&info, &hello.1);
     // Admission comes before any session data reaches the link (SPLIT.md §3.7).
-    if c.served.owner.admit(&info, &hello.1) == Admit::Refuse
+    if c.served.owner.admit(&shared, &info, &hello.1) == Admit::Refuse
         && !refuse(&shared, &mut c, &info, &hello.1).await?
     {
+        return Ok(());
+    }
+    let uid = hex::encode(hello.1.dev.uid);
+    // Admitted after its hello: BLE connects to this device on its own from now on.
+    c.link.served(&uid);
+    // USB first: core's own device on BLE waits while it is on USB too (arbiter.rs).
+    let yields = c.served.owner.is_core() && transport == "ble";
+    if yields && !standby(&shared, &mut c, &info, &uid).await? {
         return Ok(());
     }
     let link_id = shared.next_link.fetch_add(1, Ordering::Relaxed);
     c.served.id = link_id;
     let mut dev_key = None;
-    let mut updates = handshake(&shared, &mut c, hello, link_id, &info, &mut dev_key).await?;
+    let mut updates = match handshake(&shared, &mut c, hello, link_id, &info, &mut dev_key).await {
+        Ok(u) => u,
+        Err(e) => {
+            unlist(&shared, dev_key, link_id);
+            return Err(e);
+        }
+    };
+    let _usb = (transport == "usb").then(|| shared.usb.hold(&uid));
     let owner = c.served.owner.name();
     tracing::info!("device connected: {peer} ({transport}, served by {owner})");
 
-    let result = serve(&shared, &mut c, &mut updates, link_id, &info, &mut dev_key).await;
-    if let Some(key) = dev_key {
-        let mut devices = shared.devices.lock().unwrap();
-        // A newer link for the same device may already have replaced our entry.
-        if devices.get(&key).and_then(|d| d["link"].as_u64()) == Some(link_id) {
-            devices.remove(&key);
+    let result = tokio::select! {
+        r = serve(&shared, &mut c, &mut updates, link_id, &info, &mut dev_key) => r,
+        () = shared.usb.until(&uid, true), if yields => {
+            tracing::info!("{peer}: the device is on usb now, ending its ble link");
+            Ok(())
         }
-    }
+    };
+    unlist(&shared, dev_key, link_id);
     c.served.owner.link_down(link_id);
+    shared.ota.link_down(link_id);
     tracing::info!("device disconnected: {peer}");
     result
 }
 
-/// Waits for the link's hello; `None` when the link ends first. A module that watches silent links
-/// (the watch's pairing) hears when the hello is late, arrives, or never comes.
-async fn await_hello(c: &mut Conn, info: &LinkInfo) -> Result<Option<(u64, Hello)>> {
-    let late = c.modules.hello_timeout(info);
+/// Drops the link's entry from the device list, unless a newer link for the same device has
+/// already replaced it.
+fn unlist(shared: &CoreCtx, dev_key: Option<String>, link_id: u64) {
+    let Some(key) = dev_key else { return };
+    let mut devices = shared.devices.lock().unwrap();
+    if devices.get(&key).and_then(|d| d["link"].as_u64()) == Some(link_id) {
+        devices.remove(&key);
+    }
+}
+
+/// Waits for the link's hello; `None` when the link ends first. Core's BLE pairing flags
+/// (ble/pairing.rs) and a module that watches silent links hear when the hello is late, arrives,
+/// or never comes.
+async fn await_hello(
+    shared: &CoreCtx,
+    c: &mut Conn,
+    info: &LinkInfo,
+) -> Result<Option<(u64, Hello)>> {
+    let ble = (crate::trust::judged(info) == "ble").then(|| shared.pairing.hello_timeout());
+    let late = match (c.modules.hello_timeout(info), ble) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
     let timeout = tokio::time::sleep(late.unwrap_or_default());
     tokio::pin!(timeout);
     let mut flagged = false;
@@ -522,6 +611,7 @@ async fn await_hello(c: &mut Conn, info: &LinkInfo) -> Result<Option<(u64, Hello
             },
             () = &mut timeout, if late.is_some() && !flagged => {
                 flagged = true;
+                crate::ble::pre_hello(&shared.pairing, info, PreHello::Late);
                 c.modules.pre_hello(info, PreHello::Late);
             }
         }
@@ -530,8 +620,32 @@ async fn await_hello(c: &mut Conn, info: &LinkInfo) -> Result<Option<(u64, Hello
         Ok(Some(_)) => PreHello::Hello,
         _ => PreHello::Ended,
     };
+    crate::ble::pre_hello(&shared.pairing, info, ev);
     c.modules.pre_hello(info, ev);
     got
+}
+
+/// A BLE link of core's own device while the same device is on USB (arbiter.rs): no welcome, and
+/// what it sends is dropped, until the USB link goes. Returns `true` then, so the link is served
+/// from its hello on, and `false` when the BLE link ends first.
+async fn standby(shared: &CoreCtx, c: &mut Conn, info: &LinkInfo, uid: &str) -> Result<bool> {
+    if !shared.usb.on_usb(uid) {
+        return Ok(true);
+    }
+    let peer = &info.peer;
+    tracing::info!("device on standby: {peer} (ble; device {uid} is served on usb)");
+    loop {
+        tokio::select! {
+            r = c.recv() => if r?.is_none() {
+                tracing::info!("device disconnected: {peer} (standby)");
+                return Ok(false);
+            }, // what it sends meanwhile is dropped unread
+            () = shared.usb.until(uid, false) => {
+                tracing::info!("{peer}: device {uid} left usb, serving it on ble");
+                return Ok(true);
+            }
+        }
+    }
 }
 
 /// How often a refused device's link asks its module again.
@@ -559,7 +673,7 @@ async fn refuse(shared: &CoreCtx, c: &mut Conn, info: &LinkInfo, hello: &Hello) 
                 Err(e) => break Err(e),
             },
             _ = recheck.tick() => {
-                if c.served.owner.readmit(info, hello) {
+                if c.served.owner.readmit(shared, info, hello) {
                     break Ok(true);
                 }
             }
@@ -609,6 +723,21 @@ async fn handshake(
     let pointer =
         (c.has(POINTER_MINOR, Feature::Pointer) && shared.pointer.available()).then_some(true);
     c.done_buzz = (c.peer_minor >= NOTIFY_MINOR).then(crate::notify::mode);
+    // One entry per device id, so a re-handshake or a reconnect on a new link replaces it. Listed
+    // before the welcome: a device that has its snapshot is in `agentlink status` (issue 20261209-af11).
+    let key = hex::encode(hello.1.dev.uid);
+    let dev = serde_json::to_value(&hello.1.dev).unwrap_or_default();
+    {
+        let mut devices = shared.devices.lock().unwrap();
+        if let Some(old) = dev_key.take().filter(|k| *k != key) {
+            devices.remove(&old);
+        }
+        devices.insert(
+            key.clone(),
+            json!({"transport": info.transport, "peer": peer, "dev": dev, "link": link_id}),
+        );
+    }
+    *dev_key = Some(key.clone());
     let w = welcome(&shared.host, replies, voice, keys, pointer, c.done_buzz);
     c.privacy = w.cfg.privacy.unwrap_or(Privacy::Meta);
     c.send(Some(hello.0), Message::Welcome(w)).await?;
@@ -627,27 +756,30 @@ async fn handshake(
     }
     c.send_usage(shared.registry.usage()).await?;
 
-    // One entry per device id, so a re-handshake or a reconnect on a new link replaces it.
-    let key = hex::encode(hello.1.dev.uid);
-    let dev = serde_json::to_value(&hello.1.dev).unwrap_or_default();
-    {
-        let mut devices = shared.devices.lock().unwrap();
-        if let Some(old) = dev_key.take().filter(|k| *k != key) {
-            devices.remove(&old);
-        }
-        devices.insert(
-            key.clone(),
-            json!({"transport": info.transport, "peer": peer, "dev": dev, "link": link_id}),
-        );
-    }
     let hello = c.hello.insert(hello.1);
-    c.served.owner.on_hello(&Device {
+    let dev = Device {
         id: link_id,
         link: info,
         hello,
         held: false,
-    });
-    *dev_key = Some(key);
+    };
+    c.served.owner.on_hello(&dev);
+    // PROTOCOL §6c: a device that claims firmware updates can be sent one (`agentlink ota`); its
+    // minor is checked when one is asked for, so the CLI can say why an old device is not offered
+    if claims(hello, Feature::Ota) {
+        if let Some(policy) = c.served.owner.firmware(&dev) {
+            shared.ota.hello(crate::ota::OtaDevice {
+                key,
+                link_id,
+                minor: hello.proto.1,
+                fw: hello.dev.fw.clone(),
+                usb: info.transport == "usb",
+                peer: peer.clone(),
+                board: hello.dev.board.clone(),
+                policy,
+            });
+        }
+    }
     Ok(updates)
 }
 
@@ -673,7 +805,8 @@ async fn serve(
     // no registry or broker traffic, its commands go to the module).
     let (mtx, mut mrx) = tokio::sync::mpsc::unbounded_channel();
     c.served.owner.on_link(link_id, &mtx);
-    drop(mtx);
+    // core's firmware updates send through the same inbox (ota.rs)
+    shared.ota.attach(link_id, mtx);
     loop {
         let deferred_due = sc.deferred_due();
         let deltas_due = c.deltas.next_due();
@@ -694,7 +827,7 @@ async fn serve(
                     shared.trace.record(&c.src, Dir::Internal, "rehandshake", None, None, json!({"peer": peer}), None);
                     // a device another module (or core) owns, or a refused one: the link ends
                     let owner = c.modules.claim(info, &h);
-                    if !owner.same(&c.served.owner) || owner.admit(info, &h) == Admit::Refuse {
+                    if !owner.same(&c.served.owner) || owner.admit(shared, info, &h) == Admit::Refuse {
                         return Ok(());
                     }
                     *updates = handshake(shared, c, (id, h), link_id, info, dev_key).await?;
@@ -866,6 +999,41 @@ fn keys_target(
     }
 }
 
+/// `kb_stroke` and, for a device with proto >= 0.27, the strokes of the same keyboard that have
+/// already arrived behind it: they are decoded together and answered once (keys.rs). The first
+/// other message read stays queued for the main loop.
+fn keys_batch(c: &mut Conn, first: KbStroke) -> Result<Vec<KbStroke>> {
+    let kid = first.kid;
+    let mut batch = vec![first];
+    if c.peer_minor < KEYS_EDIT_MINOR || c.served.held {
+        return Ok(batch);
+    }
+    while batch.len() < MAX_KEYS_BATCH {
+        match c.ready()? {
+            Some(Envelope {
+                msg: Message::KbStroke(kb),
+                ..
+            }) if kb.kid == kid => batch.push(kb),
+            Some(other) => {
+                c.pending.push_back(Some(other));
+                break;
+            }
+            None => break,
+        }
+    }
+    Ok(batch)
+}
+
+/// A `kb_cands` as the device can decode it: `line` is proto 0.27 (PROTO-20).
+fn keys_for_peer(peer_minor: u64, k: &mut KbCands) {
+    if peer_minor < KEYS_EDIT_MINOR {
+        k.line = None;
+    }
+}
+
+/// At most this many queued strokes are decoded together (a tap word rarely has more letters).
+const MAX_KEYS_BATCH: usize = 32;
+
 async fn handle(
     shared: &CoreCtx,
     c: &mut Conn,
@@ -919,38 +1087,58 @@ async fn handle(
         }
         Message::KbStart(kb) => {
             // an unusable layout or session: later strokes are answered `stale`
-            if let Ok(t) = keys_target(shared, Some(kb.sid)) {
-                vs.keys.start(&shared.term, &t, &kb).await;
+            let Ok(t) = keys_target(shared, Some(kb.sid)) else {
+                return Ok(());
+            };
+            let tiles = if c.peer_minor >= KEYS_REPLIES_MINOR {
+                crate::tiles::load(t.session.ag)
+            } else {
+                Vec::new()
+            };
+            match vs.keys.start(&shared.term, &t, &kb, tiles).await {
+                // no list, or a device below 0.28: no message it cannot decode
+                crate::keys::Started::Opened(r) if !r.tiles.is_empty() => {
+                    c.send(None, Message::KbReplies(r)).await
+                }
+                _ => Ok(()),
             }
-            Ok(())
         }
         Message::KbStroke(kb) => {
-            let reply = match keys_target(shared, vs.keys.sid_of(kb.kid)) {
-                Ok(t) => vs.keys.stroke(&shared.term, &t, &kb).await,
+            let batch = keys_batch(c, kb)?;
+            let last = batch.last().map_or((0, 0), |k| (k.kid, k.seq));
+            let mut reply = match keys_target(shared, vs.keys.sid_of(last.0)) {
+                Ok(t) => vs.keys.strokes(&shared.term, &t, &batch).await,
                 Err(e) => KbCands {
-                    kid: kb.kid,
-                    seq: kb.seq,
+                    kid: last.0,
+                    seq: last.1,
                     cands: Vec::new(),
                     typed: None,
                     err: Some(e),
+                    line: None,
                 },
             };
+            keys_for_peer(c.peer_minor, &mut reply);
             c.send(None, Message::KbCands(reply)).await
         }
         Message::Cmd(cmd)
             if matches!(
                 cmd.op,
-                CmdOp::KbPick | CmdOp::KbDel | CmdOp::KbSend | CmdOp::KbEnd
+                CmdOp::KbPick | CmdOp::KbDel | CmdOp::KbSend | CmdOp::KbEnd | CmdOp::KbReply
             ) =>
         {
-            let res = match keys_target(shared, cmd.sid) {
+            let (res, shown) = match keys_target(shared, cmd.sid) {
                 Ok(t) => {
                     vs.keys
                         .cmd(&shared.term, &t, cmd.op, cmd.arg, cmd.hold_ms)
                         .await
                 }
-                Err(e) => fail(e, "no terminal for this session"),
+                Err(e) => (fail(e, "no terminal for this session"), None),
             };
+            // the new state first, so the device has it when the result comes
+            if let Some(shown) = shown.filter(|_| c.peer_minor >= KEYS_EDIT_MINOR) {
+                // the composition after the command: a device below 0.27 does not expect it
+                c.send(None, Message::KbCands(shown)).await?;
+            }
             c.send(Some(env.id), Message::Result(res)).await
         }
         Message::Cmd(cmd)
@@ -970,6 +1158,7 @@ async fn handle(
             None => Ok(()),
         },
         Message::Cmd(cmd) if cmd.op == CmdOp::Detail => detail_cmd(shared, c, env.id, &cmd).await,
+        Message::Cmd(cmd) if cmd.op == CmdOp::Review => review_cmd(shared, c, env.id, &cmd).await,
         Message::Cmd(cmd) if cmd.op == CmdOp::Graph => {
             let graph = cmd.sid.and_then(|sid| shared.registry.graph(sid));
             match graph {
@@ -1004,7 +1193,53 @@ async fn handle(
             Ok(())
         }
         // Traced on receipt; nothing else to do yet.
+        // a firmware update's answers (ota.rs); a module may have taken them first
+        Message::FwAck(a) => {
+            if let Some(h) = &c.hello {
+                shared.ota.on_ack(&hex::encode(h.dev.uid), a);
+            }
+            Ok(())
+        }
+        // a module may have taken it first (its own log)
+        Message::Power(p) if c.has(POWER_MINOR, Feature::Power) => {
+            if log_power(shared, c, &p) && c.peer_minor >= SPAN_MINOR {
+                c.send(Some(env.id), Message::Result(CmdResult::ok()))
+                    .await?;
+            }
+            Ok(())
+        }
+        Message::Power(p) => {
+            tracing::debug!(
+                "power span {:?}.{} dropped: feature_power not claimed (minor {})",
+                p.boot,
+                p.seq,
+                c.peer_minor
+            );
+            Ok(())
+        }
         _ => Ok(()),
+    }
+}
+
+/// Logs a power report (power.rs); true when it is in the log, written now or before. A failed write
+/// is traced and answers nothing, so the device sends the span again.
+fn log_power(shared: &CoreCtx, c: &Conn, p: &Power) -> bool {
+    let (Some(log), Some(h)) = (&shared.power, &c.hello) else {
+        return true;
+    };
+    let uid = hex::encode(h.dev.uid);
+    let src = crate::power::Source {
+        uid: &uid,
+        board: &h.dev.board,
+        fw: &h.dev.fw,
+        transport: c.served.info.transport,
+    };
+    match log.record(&src, p, crate::registry::now_unix()) {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::warn!("power report from {uid} not logged: {e}");
+            false
+        }
     }
 }
 
@@ -1070,6 +1305,54 @@ async fn detail_cmd(shared: &CoreCtx, c: &mut Conn, id: u64, cmd: &Cmd) -> Resul
                     off: Some(at as u64),
                     total: Some(total),
                     lm,
+                    rv: None,
+                };
+                c.send(None, Message::Detail(d)).await?;
+            }
+            CmdResult::ok()
+        }
+        Err((err, msg)) => fail(err, msg),
+    };
+    c.send(Some(id), Message::Result(res)).await
+}
+
+/// `cmd review {rid, arg: off}` (proto 0.30, REVIEW.md): the review body of an open request from
+/// byte `off`, as `detail` chunks that carry `rv`, then one `result`. Refused where `cmd detail` is
+/// (privacy `meta`), and below proto 0.30.
+async fn review_cmd(shared: &CoreCtx, c: &mut Conn, id: u64, cmd: &Cmd) -> Result<()> {
+    let off = match cmd.arg {
+        None => Some(0),
+        Some(Arg::Uint(o)) => usize::try_from(o).ok(),
+        Some(_) => None,
+    };
+    let res = if c.peer_minor < REVIEW_MINOR {
+        Err((ResultErr::Unsupported, "review needs proto 0.30"))
+    } else if !preview_allowed(c.privacy) {
+        Err((ResultErr::Denied, "content is withheld"))
+    } else {
+        match (cmd.rid, off) {
+            (None, _) => Err((ResultErr::Denied, "rid required")),
+            (Some(rid), off) => shared
+                .broker
+                .review(rid)
+                .and_then(|(sid, kind, body)| match off {
+                    Some(o) if body.is_char_boundary(o) => Ok((rid, sid, kind, body, o)),
+                    _ => Err((ResultErr::Denied, "bad offset")),
+                }),
+        }
+    };
+    let res = match res {
+        Ok((rid, sid, kind, body, off)) => {
+            let total = body.len() as u64;
+            for (at, chunk) in chunks(&body, off, crate::broker::DETAIL_CHUNK) {
+                let d = Detail {
+                    rid: Some(rid),
+                    sid: Some(sid),
+                    text: chunk.to_owned(),
+                    off: Some(at as u64),
+                    total: Some(total),
+                    lm: None,
+                    rv: Some(u64::from(kind)),
                 };
                 c.send(None, Message::Detail(d)).await?;
             }
@@ -2012,6 +2295,7 @@ mod tests {
             let (_tx, rx) = mpsc::unbounded_channel();
             let (tx, _rx) = mpsc::unbounded_channel();
             let c = Conn {
+                pending: VecDeque::new(),
                 link: Box::new(ChanLink { rx, tx }),
                 trace: Trace::null(),
                 src: "t".into(),
@@ -2256,6 +2540,7 @@ mod tests {
             let (_tx, rx) = mpsc::unbounded_channel();
             let (tx, _rx) = mpsc::unbounded_channel();
             let c = Conn {
+                pending: VecDeque::new(),
                 link: Box::new(ChanLink { rx, tx }),
                 trace: Trace::null(),
                 src: "t".into(),
@@ -2277,6 +2562,7 @@ mod tests {
         let (_tx, rx) = mpsc::unbounded_channel();
         let (tx, _rx) = mpsc::unbounded_channel();
         let c = Conn {
+            pending: VecDeque::new(),
             link: Box::new(ChanLink { rx, tx }),
             trace: Trace::null(),
             src: "t".into(),
@@ -2522,6 +2808,8 @@ mod tests {
             notice: false,
             standing: None,
             questions: Vec::new(),
+            review: None,
+            note: None,
         };
         let (rid, wait) = shared.broker.open(req(vec![]));
         let mut d = spawn_link(&shared);
@@ -2651,6 +2939,8 @@ mod tests {
             notice: false,
             standing: None,
             questions: Vec::new(),
+            review: None,
+            note: None,
         }
     }
 
@@ -2953,6 +3243,7 @@ mod tests {
         let (_tx, rx) = mpsc::unbounded_channel();
         let (tx, mut out) = mpsc::unbounded_channel();
         let mut c = Conn {
+            pending: VecDeque::new(),
             link: Box::new(ChanLink { rx, tx }),
             trace: Trace::null(),
             src: "t".into(),
@@ -2994,6 +3285,150 @@ mod tests {
         let env = Envelope::from_bytes(&out.recv().await.unwrap()).unwrap();
         let Message::Result(r) = env.msg else {
             panic!("no detail under meta, got {:?}", env.msg)
+        };
+        assert_eq!(r.err, Some(ResultErr::Denied));
+    }
+
+    /// An Edit approval whose new text is `lines` lines long, with the agent's note (REVIEW.md).
+    fn edit_req(lines: usize) -> crate::broker::Request {
+        let new: Vec<String> = (0..lines)
+            .map(|i| format!("let v{i} = {i}; // é"))
+            .collect();
+        let payload = json!({"tool_name": "Edit", "tool_input": {"file_path": "src/a.rs",
+            "old_string": "let v0 = 0;", "new_string": new.join("\n"),
+            "description": "Number the values"}});
+        crate::broker::request_of(
+            1,
+            "claude:s".into(),
+            "claude",
+            "PermissionRequest",
+            &payload,
+            std::time::Duration::from_mins(1),
+        )
+        .unwrap()
+    }
+
+    fn review_cmd_bytes(id: u64, rid: u64, off: u64) -> Vec<u8> {
+        cmd_bytes(
+            id,
+            cmd(CmdOp::Review, Some(rid), Some(Arg::Uint(off)), None),
+        )
+    }
+
+    #[tokio::test]
+    async fn the_review_reaches_only_0_30() {
+        let shared = shared();
+        let (rid, _w) = shared.broker.open(edit_req(3));
+        let mut old = linked(&shared, 29).await;
+        let mut new = linked(&shared, 30).await;
+        let Message::Attention(a) = old.next().await.msg else {
+            panic!()
+        };
+        assert_eq!(
+            (a.rv, a.rl, a.note.as_deref(), a.la, a.lr),
+            (None, None, None, None, None),
+            "a 0.29 device gets none of keys 17-21"
+        );
+        old.to_daemon.send(review_cmd_bytes(5, rid, 0)).unwrap();
+        let (none, r) = detail_chunks(&mut old).await;
+        assert!(none.is_empty());
+        assert_eq!(r.err, Some(ResultErr::Unsupported));
+        let Message::Attention(a) = new.next().await.msg else {
+            panic!()
+        };
+        let body =
+            "src/a.rs\n@\n-let v0 = 0;\n+let v0 = 0; // é\n+let v1 = 1; // é\n+let v2 = 2; // é\n";
+        assert_eq!(a.rv, Some(u64::from(ReviewKind::Diff)));
+        assert_eq!(a.rl, Some(body.len() as u64));
+        assert_eq!(a.note.as_deref(), Some("Number the values"));
+        assert_eq!((a.la, a.lr), (Some(3), Some(1)));
+        new.to_daemon.send(review_cmd_bytes(6, rid, 0)).unwrap();
+        let (chunks, r) = detail_chunks(&mut new).await;
+        assert!(r.ok);
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].text, body);
+        assert_eq!(
+            (chunks[0].rid, chunks[0].off, chunks[0].total, chunks[0].rv),
+            (Some(rid), Some(0), Some(body.len() as u64), Some(1))
+        );
+        // a request's own text is still a detail without rv
+        new.to_daemon
+            .send(cmd_bytes(
+                7,
+                cmd(CmdOp::Detail, Some(rid), Some(Arg::Uint(0)), None),
+            ))
+            .unwrap();
+        let (chunks, r) = detail_chunks(&mut new).await;
+        assert!(r.ok);
+        assert!(chunks.iter().all(|c| c.rv.is_none()));
+    }
+
+    #[tokio::test]
+    async fn a_long_review_comes_in_chunks_with_rv_from_any_boundary() {
+        let shared = shared();
+        let (rid, _w) = shared.broker.open(edit_req(120));
+        let (_, _, body) = shared.broker.review(rid).unwrap();
+        assert!(body.len() > 2 * crate::broker::DETAIL_CHUNK && body.len() <= 4096);
+        let mut d = linked(&shared, 30).await;
+        let _att = d.next().await;
+        d.to_daemon.send(review_cmd_bytes(5, rid, 0)).unwrap();
+        let (chunks, r) = detail_chunks(&mut d).await;
+        assert!(r.ok);
+        assert!(chunks.len() >= 3);
+        assert!(chunks
+            .iter()
+            .all(|c| c.rv == Some(1) && c.text.len() <= 1024));
+        assert_eq!(
+            chunks.iter().map(|c| c.text.as_str()).collect::<String>(),
+            body
+        );
+        // from a later offset; an offset inside a character is denied
+        let at = chunks[1].off.unwrap();
+        d.to_daemon.send(review_cmd_bytes(6, rid, at)).unwrap();
+        let (rest, r) = detail_chunks(&mut d).await;
+        assert!(r.ok);
+        assert_eq!(rest[0].off, Some(at));
+        let inside = body.find('é').unwrap() as u64 + 1;
+        d.to_daemon.send(review_cmd_bytes(7, rid, inside)).unwrap();
+        let (none, r) = detail_chunks(&mut d).await;
+        assert!(none.is_empty());
+        assert_eq!(r.err, Some(ResultErr::Denied));
+    }
+
+    #[tokio::test]
+    async fn a_review_is_stale_when_gone_and_denied_without_a_body_or_under_meta() {
+        let shared = shared();
+        let mut d = linked(&shared, 30).await;
+        // unknown rid
+        d.to_daemon.send(review_cmd_bytes(5, 4242, 0)).unwrap();
+        let (none, r) = detail_chunks(&mut d).await;
+        assert!(none.is_empty());
+        assert_eq!(r.err, Some(ResultErr::Stale));
+        // a shell command has no review body (only its note)
+        let (rid, _w) = shared.broker.open(long_req("npm test", 60));
+        let _att = d.next().await;
+        d.to_daemon.send(review_cmd_bytes(6, rid, 0)).unwrap();
+        let (none, r) = detail_chunks(&mut d).await;
+        assert!(none.is_empty());
+        assert_eq!(r.err, Some(ResultErr::Denied));
+        // privacy meta: refused, nothing sent
+        let (rid, _w2) = shared.broker.open(edit_req(2));
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (tx, mut out) = mpsc::unbounded_channel();
+        let mut c = test_conn(30);
+        c.link = Box::new(ChanLink { rx, tx });
+        c.privacy = Privacy::Meta;
+        review_cmd(
+            &shared,
+            &mut c,
+            3,
+            &cmd(CmdOp::Review, Some(rid), None, None),
+        )
+        .await
+        .unwrap();
+        let env = Envelope::from_bytes(&out.recv().await.unwrap()).unwrap();
+        let Message::Result(r) = env.msg else {
+            panic!("no review under meta, got {:?}", env.msg)
         };
         assert_eq!(r.err, Some(ResultErr::Denied));
     }
@@ -3041,6 +3476,24 @@ mod tests {
         // the clear still clears
         (s.lm, s.ll, s.lp) = (Some(0), Some(0), Some(String::new()));
         assert_eq!(c.for_peer(s.clone()).lp.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_turns_error_reaches_only_0_31_and_only_its_existence_under_meta() {
+        let mut s = Session::delta(1);
+        s.er = Some("API Error: 529 Overloaded".into());
+        let mut c = test_conn(30);
+        assert_eq!(c.for_peer(s.clone()).er, None);
+        c.peer_minor = 31;
+        assert_eq!(c.for_peer(s.clone()), s);
+        c.privacy = Privacy::Meta;
+        assert_eq!(c.for_peer(s.clone()).er.as_deref(), Some("…"));
+        s.er = Some(String::new());
+        assert_eq!(
+            c.for_peer(s.clone()).er.as_deref(),
+            Some(""),
+            "the clear still clears"
+        );
     }
 
     #[tokio::test]
@@ -3525,6 +3978,7 @@ mod tests {
         let (_tx, rx) = mpsc::unbounded_channel();
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut c = Conn {
+            pending: VecDeque::new(),
             link: Box::new(ChanLink { rx, tx }),
             trace: Trace::null(),
             src: "t".into(),
@@ -3563,6 +4017,7 @@ mod tests {
         let (_tx, rx) = mpsc::unbounded_channel();
         let (tx, _rx) = mpsc::unbounded_channel();
         Conn {
+            pending: VecDeque::new(),
             link: Box::new(ChanLink { rx, tx }),
             trace: Trace::null(),
             src: "t".into(),
@@ -3579,6 +4034,147 @@ mod tests {
             hello: None,
             done_buzz: None,
         }
+    }
+
+    #[test]
+    fn kb_cands_line_reaches_only_0_27() {
+        let k = KbCands {
+            kid: 1,
+            seq: 2,
+            cands: vec!["go".into()],
+            typed: Some(0),
+            err: None,
+            line: Some("go".into()),
+        };
+        let mut old = k.clone();
+        keys_for_peer(KEYS_EDIT_MINOR - 1, &mut old);
+        assert_eq!(old.line, None);
+        let mut new = k.clone();
+        keys_for_peer(KEYS_EDIT_MINOR, &mut new);
+        assert_eq!(new, k);
+    }
+
+    /// Issue 20261207-82c5: a keyboard that opens gets its tiles (0.28 only), a tile goes into the
+    /// line with the new state before the result, and Enter waits for `kb_send`.
+    #[tokio::test]
+    async fn tiles_reach_only_0_28_and_a_tile_fills_the_line() {
+        let term = Arc::new(FakeTerm::default());
+        let shared = shared_typing(Arc::clone(&term));
+        let sid = add_session(&shared);
+        let keys = agentlink_keys::Layout::stopwatch_qwerty().to_packed();
+        let start = |kid| {
+            Envelope::new(
+                1,
+                Message::KbStart(KbStart {
+                    kid,
+                    sid,
+                    keys: keys.clone(),
+                }),
+            )
+        };
+        for minor in [KEYS_REPLIES_MINOR, KEYS_REPLIES_MINOR - 1] {
+            let (_tx, rx) = mpsc::unbounded_channel();
+            let (otx, mut out) = mpsc::unbounded_channel();
+            let mut c = Conn {
+                link: Box::new(ChanLink { rx, tx: otx }),
+                ..test_conn(minor)
+            };
+            let (vtx, _vrx) = mpsc::unbounded_channel();
+            let mut vs = VoiceState {
+                recs: HashMap::new(),
+                done: vtx,
+                keys: crate::keys::KeysLink::default(),
+            };
+            let (mut sc, mut inflight) = (ScrollState::default(), None);
+            handle(&shared, &mut c, start(5), &mut sc, &mut inflight, &mut vs)
+                .await
+                .unwrap();
+            // a layer swap (the same kid) sends no second list
+            handle(&shared, &mut c, start(5), &mut sc, &mut inflight, &mut vs)
+                .await
+                .unwrap();
+            let mut got = vec![];
+            while let Ok(b) = out.try_recv() {
+                got.push(Envelope::from_bytes(&b).unwrap().msg);
+            }
+            if minor < KEYS_REPLIES_MINOR {
+                assert!(got.is_empty(), "a 0.27 device cannot decode kb_replies");
+                continue;
+            }
+            let [Message::KbReplies(r)] = got.as_slice() else {
+                panic!("one kb_replies, got {got:?}")
+            };
+            assert_eq!(r.kid, 5);
+            assert!(!r.tiles.is_empty() && r.tiles.len() <= crate::tiles::MAX_TILES);
+            let want = r.tiles[0].text.clone();
+            let cmd = type_cmd_of(CmdOp::KbReply, sid, Some(0), None);
+            handle(
+                &shared,
+                &mut c,
+                Envelope::new(9, Message::Cmd(cmd)),
+                &mut sc,
+                &mut inflight,
+                &mut vs,
+            )
+            .await
+            .unwrap();
+            let shown = Envelope::from_bytes(&out.try_recv().unwrap()).unwrap();
+            let Message::KbCands(k) = shown.msg else {
+                panic!("the line first")
+            };
+            assert_eq!(k.line.as_deref(), Some(want.as_str()));
+            let res = Envelope::from_bytes(&out.try_recv().unwrap()).unwrap();
+            assert!(matches!(res.msg, Message::Result(r) if r.ok));
+            assert_eq!(*term.sent.lock().unwrap(), vec![want], "no Enter");
+        }
+    }
+
+    /// Issue 20261206-e51c: strokes of one keyboard that already arrived are taken together, the
+    /// first other message waits for the main loop, and a device below 0.27 gets one by one.
+    #[tokio::test]
+    async fn queued_strokes_are_batched_only_for_0_27() {
+        let stroke = |kid: u64, seq: u64| KbStroke {
+            kid,
+            seq,
+            pts: vec![1, 0, 2, 0, 0, 0],
+        };
+        let frame = |id: u64, msg: Message| Envelope::new(id, msg).to_bytes().unwrap();
+        for (minor, want) in [
+            (KEYS_EDIT_MINOR, vec![1, 2, 3]),
+            (KEYS_EDIT_MINOR - 1, vec![1]),
+        ] {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let (otx, _orx) = mpsc::unbounded_channel();
+            let mut c = Conn {
+                link: Box::new(ChanLink { rx, tx: otx }),
+                ..test_conn(minor)
+            };
+            tx.send(frame(2, Message::KbStroke(stroke(5, 2)))).unwrap();
+            tx.send(frame(3, Message::KbStroke(stroke(5, 3)))).unwrap();
+            tx.send(frame(4, Message::Ping(Empty {}))).unwrap();
+            tx.send(frame(5, Message::KbStroke(stroke(5, 4)))).unwrap();
+            let batch = keys_batch(&mut c, stroke(5, 1)).unwrap();
+            assert_eq!(batch.iter().map(|k| k.seq).collect::<Vec<_>>(), want);
+            if minor >= KEYS_EDIT_MINOR {
+                let next = c.recv().await.unwrap().unwrap();
+                assert!(matches!(next.msg, Message::Ping(_)), "kept in order");
+                let next = c.recv().await.unwrap().unwrap();
+                assert!(matches!(next.msg, Message::KbStroke(k) if k.seq == 4));
+            }
+        }
+        // a stroke of another keyboard ends the batch too, and the link's end is kept
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (otx, _orx) = mpsc::unbounded_channel();
+        let mut c = Conn {
+            link: Box::new(ChanLink { rx, tx: otx }),
+            ..test_conn(KEYS_EDIT_MINOR)
+        };
+        tx.send(frame(2, Message::KbStroke(stroke(6, 2)))).unwrap();
+        drop(tx);
+        assert_eq!(keys_batch(&mut c, stroke(5, 1)).unwrap().len(), 1);
+        assert!(c.recv().await.unwrap().is_some());
+        assert!(keys_batch(&mut c, stroke(5, 3)).unwrap().len() == 1);
+        assert!(c.recv().await.unwrap().is_none(), "the end is not lost");
     }
 
     #[tokio::test]
@@ -3830,6 +4426,7 @@ mod tests {
         let (_tx, rx) = mpsc::unbounded_channel();
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut c = Conn {
+            pending: VecDeque::new(),
             link: Box::new(ChanLink { rx, tx }),
             trace: Trace::null(),
             src: "t".into(),
@@ -3860,6 +4457,7 @@ mod tests {
         let (_tx, rx) = mpsc::unbounded_channel();
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut c = Conn {
+            pending: VecDeque::new(),
             link: Box::new(ChanLink { rx, tx }),
             trace: Trace::null(),
             src: "t".into(),
@@ -3901,6 +4499,7 @@ mod tests {
         let (_tx, rx) = mpsc::unbounded_channel();
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut c = Conn {
+            pending: VecDeque::new(),
             link: Box::new(ChanLink { rx, tx }),
             trace: Trace::null(),
             src: "t".into(),
@@ -4476,5 +5075,285 @@ mod tests {
                 assert_eq!(refused, !served, "{case}: {op:?} {reply:?}");
             }
         }
+    }
+
+    /// A fake device on `transport`, peer "test".
+    fn spawn_on(shared: &Arc<CoreCtx>, transport: &'static str) -> Dev {
+        let (to_daemon, rx) = mpsc::unbounded_channel();
+        let (tx, from_daemon) = mpsc::unbounded_channel();
+        let shared = Arc::clone(shared);
+        tokio::spawn(async move {
+            let _ = run_link(shared, Box::new(ChanLink { rx, tx }), transport).await;
+        });
+        Dev {
+            to_daemon,
+            from_daemon,
+        }
+    }
+
+    /// A core whose BLE links must say hello within 50 ms, with its trusted list in a scratch home.
+    fn shared_ble(name: &str) -> (Arc<CoreCtx>, std::path::PathBuf) {
+        let home = std::env::temp_dir().join(format!("al-core-ble-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let trace = Trace::null();
+        let registry = Arc::new(Registry::new(trace.clone()));
+        let mut s = CoreCtx::new(
+            Arc::clone(&registry),
+            Arc::new(Broker::new(registry)),
+            trace,
+            Arc::new(NoFocus),
+            Arc::new(FakeScroll::default()),
+        );
+        s.pairing = Arc::new(crate::ble::pairing::Pairing::new(
+            std::time::Duration::from_millis(50),
+        ));
+        s.trust_home = Some(home.clone());
+        (Arc::new(s), home)
+    }
+
+    async fn unpaired_after(shared: &CoreCtx, ms: u64) -> Vec<Value> {
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        shared.pairing.status()
+    }
+
+    /// Moved from the watch's module (issue 20261205-8702): a BLE device that links and says nothing
+    /// is not paired, until it says hello.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_ble_device_without_a_hello_is_not_paired_until_it_says_one() {
+        let (shared, home) = shared_ble("nohello");
+        let d = spawn_on(&shared, "ble");
+        assert!(unpaired_after(&shared, 10).await.is_empty());
+        let u = unpaired_after(&shared, 150).await;
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0]["why"], "no_hello");
+        assert_eq!(u[0]["linked"], true);
+        assert_eq!(u[0]["hint"], "agentlink pair");
+        assert!(fws(&shared).is_empty());
+        drop(d);
+        let u = unpaired_after(&shared, 50).await;
+        assert_eq!(u[0]["linked"], false);
+        // paired now: it links again and says hello (the first BLE device is trusted)
+        let mut again = spawn_on(&shared, "ble");
+        again
+            .to_daemon
+            .send(hello_class(DeviceClass::Desk))
+            .unwrap();
+        assert!(matches!(again.next().await.msg, Message::Welcome(_)));
+        assert!(shared.pairing.status().is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn a_ble_device_that_drops_before_its_hello_is_not_paired() {
+        let (shared, _home) = shared_ble("dropped");
+        drop(spawn_on(&shared, "ble"));
+        let u = unpaired_after(&shared, 20).await;
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0]["why"], "dropped");
+        assert_eq!(u[0]["linked"], false);
+    }
+
+    #[tokio::test]
+    async fn links_on_other_transports_are_never_flagged() {
+        let (shared, _home) = shared_ble("other");
+        let _d = spawn_on(&shared, "usb");
+        assert!(unpaired_after(&shared, 80).await.is_empty());
+    }
+
+    /// A desk-class device (the X4 reader) on BLE with no module is core's: served when trusted,
+    /// silent and listed as not trusted when not, and served once `agentlink pair` lists it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn core_serves_a_trusted_desk_on_ble_and_holds_a_stranger() {
+        let (shared, home) = shared_ble("desk");
+        std::fs::create_dir_all(&home).unwrap();
+        // the owner's watch, trusted under the old file name
+        std::fs::write(home.join(crate::trust::LEGACY_FILE), "aabbccdd00112233\n").unwrap();
+        let mut d = spawn_on(&shared, "ble");
+        d.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+        let quiet =
+            tokio::time::timeout(std::time::Duration::from_millis(300), d.from_daemon.recv()).await;
+        assert!(quiet.is_err(), "a stranger gets nothing: {quiet:?}");
+        let listed = shared.devices.lock().unwrap().clone();
+        let (key, dev) = listed.iter().next().unwrap();
+        assert_eq!(key, "untrusted:0102030405060708");
+        assert_eq!(dev["trusted"], false);
+        // `agentlink pair` adds it; the link notices within TRUST_RECHECK
+        std::fs::write(home.join(crate::trust::FILE), "0102030405060708 # pair\n").unwrap();
+        assert!(matches!(d.next().await.msg, Message::Welcome(_)));
+        assert!(matches!(d.next().await.msg, Message::Snapshot(_)));
+        assert_eq!(fws(&shared).len(), 1);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Issue 20261205-8702: a device core serves on USB and BLE at once gets one link, the USB one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_device_on_usb_and_ble_is_served_once_over_usb() {
+        let (shared, home) = shared_ble("arb");
+        // on BLE first: served there (the first BLE device is trusted)
+        let mut ble = spawn_on(&shared, "ble");
+        ble.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+        assert!(matches!(ble.next().await.msg, Message::Welcome(_)));
+        // plugged in: USB is served and the BLE link ends
+        let mut usb = spawn_on(&shared, "usb");
+        usb.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+        assert!(matches!(usb.next().await.msg, Message::Welcome(_)));
+        let ended = loop {
+            match tokio::time::timeout(std::time::Duration::from_secs(5), ble.from_daemon.recv())
+                .await
+            {
+                Ok(Some(_)) => {} // what was on its way before
+                other => break other,
+            }
+        };
+        assert!(matches!(ended, Ok(None)), "the ble link ends: {ended:?}");
+        // BLE links again: it waits, silent, while USB serves
+        let mut ble = spawn_on(&shared, "ble");
+        ble.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+        let quiet = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            ble.from_daemon.recv(),
+        )
+        .await;
+        assert!(quiet.is_err(), "standby: {quiet:?}");
+        // unplugged: BLE takes over
+        drop(usb);
+        assert!(matches!(ble.next().await.msg, Message::Welcome(_)));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The ids the next `n` results answer.
+    async fn answers(d: &mut Dev, n: usize) -> Vec<u64> {
+        let mut seen = Vec::new();
+        while seen.len() < n {
+            let env = d.next().await;
+            if let (Message::Result(r), Some(re)) = (&env.msg, env.re) {
+                assert!(r.ok, "{r:?}");
+                seen.push(re);
+            }
+        }
+        seen
+    }
+
+    /// A reader core serves logs its power spans (power.rs): each stored one is answered with a
+    /// `result` from proto 0.29 (a span sent again too, written once); a device that does not claim
+    /// `power` is not logged, and one below 0.29 gets no answer.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn core_logs_power_spans_and_answers_each_from_0_29() {
+        let home = std::env::temp_dir().join(format!("al-core-power-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let reader = |minor: u64, feats: &[Feature]| {
+            let mut env = Envelope::from_bytes(&hello_with_minor("1.0.0", minor)).unwrap();
+            if let Message::Hello(h) = &mut env.msg {
+                h.dev.class = DeviceClass::Desk;
+                h.caps.feats = Feats::from(feats.to_vec());
+            }
+            env.to_bytes().unwrap()
+        };
+        let span = |id: u64, seq: u64| {
+            let p = Power {
+                mv: 3950,
+                pct: 72,
+                off: 300_000,
+                seq,
+                boot: Some(318),
+                t: Some(1_796_745_600 + seq * 300),
+                ..Power::default()
+            };
+            Envelope {
+                id,
+                re: None,
+                msg: Message::Power(p),
+            }
+            .to_bytes()
+            .unwrap()
+        };
+        let mut s = CoreCtx::new(
+            Arc::new(Registry::new(Trace::null())),
+            Arc::new(Broker::new(Arc::new(Registry::new(Trace::null())))),
+            Trace::null(),
+            Arc::new(NoFocus),
+            Arc::new(FakeScroll::default()),
+        );
+        s.power = Some(crate::power::PowerLog::new(&home));
+        let shared = Arc::new(s);
+
+        let mut d = spawn_on(&shared, "usb");
+        d.to_daemon.send(reader(29, &[Feature::Power])).unwrap();
+        assert!(matches!(d.next().await.msg, Message::Welcome(_)));
+        for (id, seq) in [(5, 0), (6, 1), (7, 1)] {
+            d.to_daemon.send(span(id, seq)).unwrap();
+        }
+        assert_eq!(
+            answers(&mut d, 3).await,
+            [5, 6, 7],
+            "a resent span is answered too"
+        );
+        let csv = home.join(agentlink_proto::battery::POWER_CSV);
+        let logged = agentlink_proto::powerlog::parse(&std::fs::read_to_string(&csv).unwrap());
+        assert_eq!(
+            logged.iter().map(|s| s.seq).collect::<Vec<_>>(),
+            [0, 1],
+            "written once"
+        );
+        assert_eq!(logged[0].board, "sim");
+        assert_eq!(logged[0].transport, "usb");
+        drop(d);
+
+        // no power claimed: not logged, not answered
+        let mut d = spawn_on(&shared, "usb");
+        d.to_daemon.send(reader(29, &[])).unwrap();
+        assert!(matches!(d.next().await.msg, Message::Welcome(_)));
+        d.to_daemon.send(span(8, 2)).unwrap();
+        d.to_daemon.send(ping_bytes(9)).unwrap();
+        loop {
+            match d.next().await.msg {
+                Message::Pong(_) => break,
+                Message::Result(r) => panic!("no answer to an unclaimed report: {r:?}"),
+                _ => {}
+            }
+        }
+        drop(d);
+
+        // 0.28: logged, not answered
+        let mut d = spawn_on(&shared, "usb");
+        d.to_daemon.send(reader(28, &[Feature::Power])).unwrap();
+        assert!(matches!(d.next().await.msg, Message::Welcome(_)));
+        d.to_daemon.send(span(8, 3)).unwrap();
+        d.to_daemon.send(ping_bytes(9)).unwrap();
+        loop {
+            match d.next().await.msg {
+                Message::Pong(_) => break,
+                Message::Result(r) => panic!("no answer below 0.29: {r:?}"),
+                _ => {}
+            }
+        }
+        let logged = agentlink_proto::powerlog::parse(&std::fs::read_to_string(&csv).unwrap());
+        assert_eq!(logged.iter().map(|s| s.seq).collect::<Vec<_>>(), [0, 1, 3]);
+        assert_eq!(
+            shared.power.as_ref().unwrap().status().len(),
+            1,
+            "one device"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The watch's module does its own choosing: its BLE link is not ended by its USB one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_claimed_device_on_usb_and_ble_keeps_both_links() {
+        let (shared, home) = shared_ble("arb-claimed");
+        shared.add_module(Arc::new(SimOwner::default()) as _);
+        let mut ble = spawn_on(&shared, "ble");
+        ble.to_daemon.send(hello_class(DeviceClass::Sim)).unwrap();
+        assert!(matches!(ble.next().await.msg, Message::Welcome(_)));
+        let mut usb = spawn_on(&shared, "usb");
+        usb.to_daemon.send(hello_class(DeviceClass::Sim)).unwrap();
+        assert!(matches!(usb.next().await.msg, Message::Welcome(_)));
+        ble.to_daemon.send(ping_bytes(9)).unwrap();
+        loop {
+            if matches!(ble.next().await.msg, Message::Pong(_)) {
+                break;
+            }
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

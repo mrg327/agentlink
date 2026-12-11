@@ -403,6 +403,9 @@ body!(
         #[n(37)] #[serde(skip_serializing_if = "Option::is_none")] ll: Option<u64>,
         /// Its start, one paragraph, <= 160 bytes; "" under privacy meta.
         #[n(38)] #[serde(skip_serializing_if = "Option::is_none")] lp: Option<String>,
+        /// The error that ended the turn (proto 0.31): its text, <= 120 bytes, from the delta that enters
+        /// error until the next prompt; "" clears it, "…" under privacy meta.
+        #[n(39)] #[serde(skip_serializing_if = "Option::is_none")] er: Option<String>,
     }
 );
 impl Session {
@@ -445,6 +448,7 @@ impl Session {
             lm: None,
             ll: None,
             lp: None,
+            er: None,
         }
     }
 
@@ -453,7 +457,7 @@ impl Session {
         macro_rules! m { ($($f:ident),*) => { $(if d.$f.is_some() { self.$f = d.$f.clone(); })* }; }
         m!(
             ag, st, sub, repo, br, tool, t0, tst, sum, seen, host, hn, snz, ntf, n, ok, eta, exit,
-            ctx, mdl, pm, pr, prs, hush, fc, la, lr, tp, dur, qd, lm, ll, lp
+            ctx, mdl, pm, pr, prs, hush, fc, la, lr, tp, dur, qd, lm, ll, lp, er
         );
     }
 }
@@ -509,6 +513,18 @@ body!(Attention {
     /// An agent's multiple-choice questions (Claude Code AskUserQuestion; proto 0.18, LAST-MESSAGE.md),
     /// answered all at once with `cmd answer`. Only to devices whose hello says minor >= 18.
     #[n(16)] #[serde(skip_serializing_if = "Option::is_none")] qs: Option<Vec<AskQ>>,
+    /// What the device may read before it answers, a [`ReviewKind`] value (proto 0.30, REVIEW.md). A
+    /// `uint`, so that a kind a device does not know costs the review, not the request. Keys 17-21
+    /// only to devices whose hello says minor >= 30.
+    #[n(17)] #[serde(skip_serializing_if = "Option::is_none")] rv: Option<u64>,
+    /// The review body's length in bytes (<= 4096), served by `cmd review`. Always with `rv`.
+    #[n(18)] #[serde(skip_serializing_if = "Option::is_none")] rl: Option<u64>,
+    /// The agent's own description of this call, <= 120 bytes. Agent content, sent where `text` is.
+    #[n(19)] #[serde(skip_serializing_if = "Option::is_none")] note: Option<String>,
+    /// Lines the edit under review adds; with `rv` = diff.
+    #[n(20)] #[serde(skip_serializing_if = "Option::is_none")] la: Option<u64>,
+    /// Lines it removes; with `rv` = diff.
+    #[n(21)] #[serde(skip_serializing_if = "Option::is_none")] lr: Option<u64>,
 });
 body!(
     /// One question of `attention.qs` (proto 0.18).
@@ -699,6 +715,9 @@ body!(
         #[n(4)] #[serde(skip_serializing_if = "Option::is_none")] total: Option<u64>,
         /// With no `rid` (proto 0.18): the id of the session's last message this chunk is from.
         #[n(5)] #[serde(skip_serializing_if = "Option::is_none")] lm: Option<u64>,
+        /// This chunk is part of request `rid`'s review body: its [`ReviewKind`] value (proto 0.30,
+        /// REVIEW.md). Absent on a chunk of the request's text or of a last message.
+        #[n(6)] #[serde(skip_serializing_if = "Option::is_none")] rv: Option<u64>,
     }
 );
 body!(Batt {
@@ -784,9 +803,12 @@ body!(
     }
 );
 
-// ── power report (proto 0.19, POWER.md) ──
+// ── power report (proto 0.19, span keys 0.29, POWER.md) ──
 body!(
     /// The device's battery and the time it spent in each power state since its previous report.
+    ///
+    /// `Default` is all zero with no span keys, so a sender writes `Power { mv, .., ..Default::default() }`.
+    #[derive(Default)]
     Power {
         /// Battery voltage, the last raw reading (mV); 0 = no reading.
         #[n(0)] mv: u64,
@@ -812,10 +834,41 @@ body!(
         #[n(11)] ble: u64,
         /// BLE connection interval in force (us); 0 = no BLE connection.
         #[n(12)] itvl: u64,
-        /// Report number since power-on; 0 = the first.
+        /// Report number since power-on; 0 = the first. With `boot` (proto 0.29): the span's number
+        /// within that boot, and (`boot`, `seq`) names the span.
         #[n(13)] seq: u64,
         /// Deep sleeps that ended within these times.
         #[n(14)] nd: u64,
+        /// ms with the CPU at full clock (proto 0.29; the span keys below are too).
+        #[n(15)] #[serde(skip_serializing_if = "Option::is_none")] hi: Option<u64>,
+        /// ms with the display panel powered (e-ink: PON to POF).
+        #[n(16)] #[serde(skip_serializing_if = "Option::is_none")] pnl: Option<u64>,
+        /// ms with the frontlight on.
+        #[n(17)] #[serde(skip_serializing_if = "Option::is_none")] lt: Option<u64>,
+        /// Mean frontlight brightness while it was on, percent.
+        #[n(18)] #[serde(skip_serializing_if = "Option::is_none")] ltp: Option<u64>,
+        /// Display refreshes.
+        #[n(19)] #[serde(skip_serializing_if = "Option::is_none")] drf: Option<u64>,
+        /// Touch presses.
+        #[n(20)] #[serde(skip_serializing_if = "Option::is_none")] tch: Option<u64>,
+        /// ms with a book open.
+        #[n(21)] #[serde(skip_serializing_if = "Option::is_none")] rd: Option<u64>,
+        /// ms on the agent screens.
+        #[n(22)] #[serde(skip_serializing_if = "Option::is_none")] ag: Option<u64>,
+        /// ms with the BLE radio up, advertising or connected.
+        #[n(23)] #[serde(skip_serializing_if = "Option::is_none")] radio: Option<u64>,
+        /// Unix s when the span ended; 0 = unknown.
+        #[n(24)] #[serde(skip_serializing_if = "Option::is_none")] t: Option<u64>,
+        /// The device's boot counter for the span's boot.
+        #[n(25)] #[serde(skip_serializing_if = "Option::is_none")] boot: Option<u64>,
+        /// Reset reason of that boot (ESP-IDF `esp_reset_reason_t`).
+        #[n(26)] #[serde(skip_serializing_if = "Option::is_none")] rst: Option<u64>,
+        /// A stored span sent late (backfill).
+        #[n(27)] #[serde(skip_serializing_if = "Option::is_none")] bf: Option<bool>,
+        /// Battery voltage at the span's start (mV).
+        #[n(28)] #[serde(skip_serializing_if = "Option::is_none")] mv0: Option<u64>,
+        /// Battery percent at the span's start.
+        #[n(29)] #[serde(skip_serializing_if = "Option::is_none")] pct0: Option<u64>,
     }
 );
 
@@ -838,6 +891,23 @@ body!(KbCands {
     #[n(2)] cands: Vec<String>,
     #[n(3)] #[serde(skip_serializing_if = "Option::is_none")] typed: Option<u64>,
     #[n(4)] #[serde(skip_serializing_if = "Option::is_none")] err: Option<ResultErr>,
+    /// The composed text, its last <= 120 bytes cut on a character boundary (proto 0.27).
+    #[n(5)] #[serde(skip_serializing_if = "Option::is_none")] line: Option<String>,
+});
+body!(
+    /// Quick-reply tiles for the open keyboard (proto 0.28): `cmd kb_reply` names one by index.
+    KbReplies {
+        #[n(0)] kid: u64,
+        #[n(1)] tiles: Vec<KbTile>,
+    }
+);
+body!(KbTile {
+    /// Glyph id, also the word under the glyph: `[a-z0-9_-]`, 1-12 bytes.
+    #[n(0)]
+    g: String,
+    /// What the tile puts into the line, 1-64 bytes.
+    #[n(1)]
+    text: String,
 });
 
 // ── debug / observability ──

@@ -106,6 +106,10 @@ fn blocks_for_watch(agent: &str, event: &str, payload: &Value) -> bool {
     }
 }
 
+/// The reason a deny gives the agent: the device that answered may be a watch, a reader or anything
+/// else that links, so it names none.
+const DENIED: &str = "Denied by the user on their AgentLink device";
+
 /// Copilot's output for the daemon's reply. `permissionRequest`: `{"behavior": "allow"}` or a deny
 /// with a message. `preToolUse` (`ask_user`): the watch's answers as a deny whose reason carries
 /// them, Copilot's hook has no field for a tool result (LAST-MESSAGE.md §3.4). `None` (print nothing:
@@ -118,7 +122,7 @@ fn copilot_output(event: &str, reply: &Value) -> Option<Value> {
             _ => return None,
         };
         let reason = format!(
-            "The user answered this question on their watch, so it was not shown. \
+            "The user answered this question on their AgentLink device, so it was not shown. \
              Their answers, keyed by question: {answers}. Treat them as the ask_user \
              result and continue; do not ask again."
         );
@@ -128,7 +132,7 @@ fn copilot_output(event: &str, reply: &Value) -> Option<Value> {
         "allow" if reply.get("permissions").is_none() && reply.get("answers").is_none() => {
             Some(json!({"behavior": "allow"}))
         }
-        "deny" => Some(json!({"behavior": "deny", "message": "Denied from the watch"})),
+        "deny" => Some(json!({"behavior": "deny", "message": DENIED})),
         _ => None,
     }
 }
@@ -230,7 +234,7 @@ fn hook_output(event: &str, payload: &Value, reply: &Value) -> Option<Value> {
                 d["updatedPermissions"] = Value::Array(granted.clone());
             }
         } else if decision == "deny" {
-            d["message"] = json!("Denied from the watch");
+            d["message"] = json!(DENIED);
         } else {
             return None;
         }
@@ -248,7 +252,7 @@ fn hook_output(event: &str, payload: &Value, reply: &Value) -> Option<Value> {
         return Some(json!({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "allow",
-            "permissionDecisionReason": "answered on the watch",
+            "permissionDecisionReason": "answered on the AgentLink device",
             "updatedInput": input,
         }}));
     }

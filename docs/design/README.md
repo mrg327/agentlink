@@ -29,12 +29,13 @@ the detail (what is not yet verified on the device, for example).
 | Doc | What it covers | Status | Issue | Reviewed |
 |---|---|---|---|---|
 | [PROTOCOL.md](PROTOCOL.md) | The wire protocol: envelope, messages, versions, AEAD | implemented | – | 2026-11-22 |
+| [REVIEW.md](REVIEW.md) | Read the diff or the plan you approve, and the agent's own note (protocol 0.30) | implemented | [d672](../../issues/20261209-d672-protocol-0-30-review-bodies-and-agent-notes.md) | 2026-12-09 |
 
 ### Firmware
 
 | Doc | What it covers | Status | Issue | Reviewed |
 |---|---|---|---|---|
-| [POWER.md](POWER.md) | Power report: where the battery goes | implemented | [ee04](../../issues/20261113-ee04-power-report-measure-the-watch-s-battery-drain-p.md) | 2026-11-22 |
+| [POWER.md](POWER.md) | Power report: where the battery goes | implemented | [ee04](../../issues/20261113-ee04-power-report-measure-the-watch-s-battery-drain-p.md) | 2026-12-08 |
 
 ### Daemon and host
 

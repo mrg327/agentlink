@@ -267,7 +267,8 @@ async fn an_unclaimed_device_is_served_by_core_and_untouched_by_the_module() {
     );
 }
 
-/// `agentlink status` keeps its keys in order, with each module's after `devices`.
+/// `agentlink status` keeps its keys in order, with each module's after `devices` and core's BLE
+/// `unpaired`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_module_adds_its_status_keys_after_the_devices() {
     let gadget = Arc::new(Gadget::default());
@@ -283,6 +284,7 @@ async fn a_module_adds_its_status_keys_after_the_devices() {
             "uptime_s",
             "host",
             "devices",
+            "unpaired",
             "gadget",
             "sessions",
             "remotes",
@@ -298,18 +300,7 @@ fn power() -> Power {
     Power {
         mv: 3900,
         mvf: 3900,
-        vin: 0,
-        chg: false,
-        usb: false,
         pct: 60,
-        on: 0,
-        dim: 0,
-        off: 0,
-        deep: 0,
-        lk: 0,
-        ble: 0,
-        itvl: 0,
-        seq: 0,
-        nd: 0,
+        ..Power::default()
     }
 }
