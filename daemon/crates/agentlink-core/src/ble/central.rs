@@ -848,6 +848,9 @@ impl Link for BleLink {
             self.last_chunk = chunk;
         }
         let (p, c) = (&self.p, &self.rx_char);
+        // Flow control: each write is awaited, and on macOS btleplug resolves it only once
+        // CoreBluetooth can take it (canSendWriteWithoutResponse, else peripheralIsReadyToSend...),
+        // so an OTA window of up to 32 chunks waits here rather than piling up in the stack.
         let sent = match send_frame(&frame, chunk, self.write_len.is_none(), |f| async move {
             p.write(c, &f, WriteType::WithoutResponse)
                 .await

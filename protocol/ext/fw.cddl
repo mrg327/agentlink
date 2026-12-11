@@ -16,7 +16,8 @@ mt_fw_ack = 26
 ; ───────────────────────── firmware update (proto 0.15, FIRMWARE.md §9) ─────────────────────────
 ; The daemon pushes a signed app image into the device's spare app slot; only to devices with proto >= 0.15.
 ; The device answers every fw_begin and fw_chunk with fw_ack; `next` is the offset it wants next, so a lost
-; or out-of-order chunk is simply sent again from there. The daemon keeps at most 4 chunks unanswered.
+; or out-of-order chunk is simply sent again from there. The daemon keeps at most `win` (default 4) chunks
+; unanswered; one `go` may answer several chunks at once.
 fw_begin = {
   0 => uint,               ; size   the image's length in bytes; 0 = stop the transfer in progress
   1 => bstr .size 32,      ; sha    SHA-256 of the whole image: a begin naming the image already in progress
@@ -40,7 +41,9 @@ fw_ack = {
   0 => fw_status,   ; st
   1 => uint,        ; next   bytes received and written so far: the offset the device wants next (a patch
                     ;        offset, with fw_begin.patch)
-  ? 2 => tstr       ; msg    why, for busy / bad / fail / stopped, <= 48 chars
+  ? 2 => tstr,      ; msg    why, for busy / bad / fail / stopped, <= 48 chars
+  ? 3 => uint       ; win    only in the `go` answering fw_begin: the most chunks the daemon may send past
+                    ;        `next` before an answer (default 4; the daemon clamps it to 1..32)
 }
 fw_status = fw_status_go / fw_status_done / fw_status_busy / fw_status_bad / fw_status_fail /
   fw_status_stopped

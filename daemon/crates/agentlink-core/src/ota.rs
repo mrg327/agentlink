@@ -3,7 +3,8 @@
 //!
 //! Only on request (`{"ctl":"ota"}` from `agentlink ota`), never on its own. The request streams
 //! progress lines back on the same connection; closing it stops the transfer. `fw_begin`, then
-//! 2 KB `fw_chunk`s with at most 4 unanswered ([`window`]), each answered by `fw_ack`; a link that
+//! 2 KB `fw_chunk`s with at most `win` unanswered (the device's, 4 if it does not say; [`window`]),
+//! answered by `fw_ack`s (one `go` may answer several chunks); a link that
 //! drops comes back within 20 s and the device resumes from what it holds. A link that stays up but
 //! goes quiet (a BLE link can stall for minutes in a bulk transfer, then go on) is waited for up to
 //! 5 min, and the transfer goes on from the device's next `go`; only then does no answer end it (a
@@ -23,7 +24,7 @@ mod image;
 mod window;
 
 pub use image::{app_version, FwPolicy, ImageInfo, ESP32_MAX_APP};
-pub use window::{CHUNK, WINDOW};
+pub use window::{CHUNK, MAX_WINDOW, WINDOW};
 
 use crate::module::{Host, LinkTx, ToLink};
 use agentlink_proto::{FwAck, FwBegin, FwChunk, FwPatch, FwStatus, Message};
@@ -576,7 +577,7 @@ impl Transfer<'_> {
                                 win.on_go(ack.next)?
                             } else {
                                 started = true;
-                                win.begin(ack.next)?
+                                win.begin(ack.next, ack.win)?
                             };
                             self.send_chunks(chunks);
                             self.progress(&mut last_say, win.acked(), size);
