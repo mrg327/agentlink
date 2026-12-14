@@ -24,7 +24,7 @@ jobs:
         with:
           fetch-depth: 0 # the commit-message check walks history back to its cutoff
       - uses: astral-sh/setup-uv@v6
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
