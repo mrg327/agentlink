@@ -419,7 +419,7 @@ usage { at, h5?, h5r?, h5o?, wk?, wkr?, wko? }      daemon → device (type 23)
 fw_begin { size, sha: bstr(32), ver?, patch? }   daemon → device (type 24); size 0 stops
 fw_patch { psize, base: bstr(32), bsize }        proto 0.21: the chunks carry a patch, not the image
 fw_chunk { off, data: bstr(≤ 2048) }             daemon → device (type 25)
-fw_ack   { st, next, msg? }                      device → daemon (type 26)
+fw_ack   { st, next, msg?, win? }                device → daemon (type 26)
 st: go 0 | done 1 | busy 2 | bad 3 | fail 4 | stopped 5
 ```
 
@@ -431,9 +431,14 @@ st: go 0 | done 1 | busy 2 | bad 3 | fail 4 | stopped 5
   with `next` = 0, or with the offset it already holds when a transfer of the same `sha` and `size` is open
   (resume after a dropped link). It answers `busy` (recording, low battery and not charging, another link
   updating it) or `bad` (does not fit, or this board cannot update itself) with a short `msg`.
-- The daemon then sends `fw_chunk`s in order from `next`, at most 4 unanswered. The device writes each chunk
-  whose `off` equals its `next` and acks `go` with the new `next`; a chunk at any other offset is not written,
-  and its ack carries the expected `next`, from which the daemon resends.
+- The daemon then sends `fw_chunk`s in order from `next`, at most `win` unanswered. The device sets `win` in the
+  `go` that answers `fw_begin` (new or resumed); without it the window is 4, and the daemon clamps it to 1..32
+  (the X4 reader asks for 16 over BLE, 4 over USB). No proto gate: an older daemon ignores the key and keeps 4.
+  The device writes each chunk whose `off` equals its `next` and acks `go` with the new `next`; one `go` may
+  answer several chunks (cumulative). A chunk at any other offset is not written, and its ack carries the
+  expected `next`, from which the daemon resends.
+- While the link stays up, the daemon waits up to 5 min for an answer (a BLE link can stall for minutes in a
+  bulk transfer without dropping) and then goes on from the device's next `go`; past that it stops the transfer.
 - After the last byte the device verifies the image (an app for this chip, the SHA-256, and a signature by
   the key the running firmware was signed with) and acks `done`, then restarts about a second later into
   the new image; or acks `bad` (refused) / `fail` (flash error) and keeps running the old one.
@@ -506,7 +511,8 @@ Until 2026-11-13 the daemon also held it through `start`/`work` until the turn e
   or label) or `dt` (text and number, ≤ 48 bytes). Choices also allow a typed "Other" (`ot`). A form with any
   other field type, more than 8 options on a question, or two fields with one question text, is left to the app.
   - *Typed drafts.* `kb_start { kid, sid, keys, rid, qi }` opens an answer keyboard for question `qi` of request
-    `rid`, starting from the question's draft, else `dt`, else empty. It types nothing into the terminal.
+    `rid`, starting from the question's draft, else `dt`, else empty, and sends the device that text as one
+    `kb_cands` (`seq` 0, `line` and `tl`, no `cands`). It types nothing into the terminal.
     `kb_send` is Done (no hold): the text becomes the draft and the keyboard closes; `kb_end` keeps the draft
     too, except with `arg` 1 (the earlier draft is left as it was). A `kb_start` for a request that is not open,
     or that belongs to another session, gets a `kb_cands` with `err: stale`; one for a question with no typed
