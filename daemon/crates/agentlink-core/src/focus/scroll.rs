@@ -1,12 +1,14 @@
 //! Driving the agent's terminal scrollback from the device (UI-V2 §6.2).
 //!
 //! Scroll never raises a window (the device sent `focus` on entry) and never injects keys: the
-//! drivers talk to kitty's remote control and to tmux, and every other terminal is `Unsupported`.
+//! drivers talk to kitty's remote control and to tmux, post wheel events at the focused session's
+//! window in Terminal.app, iTerm and Windows Terminal (`wheel.rs`), and every other terminal is
+//! `Unsupported`.
 //! The tmux layer runs before the outer-terminal layer, so a tmux pane inside kitty scrolls tmux.
 //! The preview line is terminal content: it is fetched only when the device's privacy setting
 //! allows it, tidied and clipped here before it leaves the daemon, and never traced or audited.
 
-use super::{kitty, select_outer, tmux, FocusError, FocusTarget, Outer};
+use super::{kitty, select_outer, tmux, wheel, FocusError, FocusTarget, Outer};
 use crate::registry::HostCtx;
 use agentlink_proto::{ScrollPos, ScrollUnit};
 use async_trait::async_trait;
@@ -151,8 +153,9 @@ pub fn scroll_blocking(
     }
     match select_outer(ctx, os) {
         Outer::Kitty => kitty::scroll(ctx, tracked, unit, delta, preview),
-        // Terminal.app and Windows Terminal have no scroll API; key injection is out of scope.
-        _ => Err(FocusError::Unsupported),
+        // Terminal.app, iTerm and Windows Terminal have no scroll API: wheel events at the
+        // session's window when it is the focused one (no preview); anything else is Unsupported.
+        outer => wheel::scroll(&outer, ctx, tracked, unit, delta),
     }
 }
 
@@ -237,10 +240,9 @@ mod tests {
             scroll_blocking(&ctx, "macos", &t, ScrollUnit::Lines, -3, false),
             Err(FocusError::Unsupported)
         ));
-        let mut wt = HostCtx::default();
-        wt.env.insert("WT_SESSION".into(), "x".into());
+        // a console that is not Windows Terminal (no WT_SESSION)
         assert!(matches!(
-            scroll_blocking(&wt, "windows", &t, ScrollUnit::Pages, 1, false),
+            scroll_blocking(&ctx, "windows", &t, ScrollUnit::Pages, 1, false),
             Err(FocusError::Unsupported)
         ));
     }

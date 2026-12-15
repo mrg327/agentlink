@@ -10,6 +10,7 @@ mod kitty;
 mod macos_terminal;
 pub mod scroll;
 mod tmux;
+mod wheel;
 #[cfg(windows)]
 mod windows_terminal;
 
