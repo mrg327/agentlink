@@ -789,6 +789,15 @@ async fn inbox_reply<W: AsyncWrite + Unpin>(
         hold_log(env, key, "skipped", json!({"why": "stop"}));
         return json!({"decision": "none"});
     }
+    if event == "agentstop" {
+        let p = &v["payload"];
+        let reentry = p["stop_hook_active"] == true || p["stopHookActive"] == true;
+        if !inbox.may_block(key, reentry) {
+            // Copilot would end the turn anyway; the reply wakes the idle session instead
+            hold_log(env, key, "skipped", json!({"why": "block cap"}));
+            return json!({"decision": "none"});
+        }
+    }
     if event == "pretooluse" {
         // typed lines go in after the tool (`postToolUse`); this hook only carries a Stop
         return if inbox.stopping(key) {
@@ -867,6 +876,9 @@ async fn inbox_reply<W: AsyncWrite + Unpin>(
     let Some(text) = text else {
         return json!({"decision": "none"});
     };
+    if event == "agentstop" {
+        inbox.blocked(key);
+    }
     tracing::info!("inbox: delivered to {key} on {event}");
     env.trace.record(
         "hook",
@@ -2516,6 +2528,39 @@ mod tests {
             hook(line("preToolUse")).await,
             vec![json!({"decision": "none"})]
         );
+        // Copilot ends a turn after 8 blocks in a row: the daemon stops short, so no reply is lost
+        let stop_line = |reentry: bool| {
+            let mut l = line("agentStop");
+            l["payload"]["stop_hook_active"] = json!(reentry);
+            l
+        };
+        for n in 0..crate::inbox::STOP_BLOCKS {
+            crate::focus::SystemTerminal
+                .send_keys(&ctx, "more\\r")
+                .unwrap();
+            assert_eq!(
+                hook(stop_line(n > 0)).await,
+                vec![json!({"decision": "none", "reply": "more"})],
+                "block {n}"
+            );
+        }
+        crate::focus::SystemTerminal
+            .send_keys(&ctx, "one more\\r")
+            .unwrap();
+        assert_eq!(
+            hook(stop_line(true)).await,
+            vec![json!({"decision": "none"})],
+            "at the cap the turn ends and the reply waits"
+        );
+        crate::inbox::global().take("copilot:desk-inbox");
+        crate::focus::SystemTerminal
+            .send_keys(&ctx, "fresh\\r")
+            .unwrap();
+        assert_eq!(
+            hook(stop_line(false)).await,
+            vec![json!({"decision": "none", "reply": "fresh"})],
+            "a turn that did not come from a block counts again from 0"
+        );
         drop(_linked);
         assert_eq!(
             hook(line("agentStop")).await,
@@ -2542,12 +2587,13 @@ mod tests {
             .collect();
         assert_eq!(
             outcomes,
-            ["armed", "reply", "armed", "released", "skipped", "skipped"],
+            ["armed", "reply", "armed", "released", "skipped", "skipped", "skipped"],
             "{holds:?}"
         );
         assert!(holds[0]["window_ms"].as_u64().unwrap() > 0);
         assert_eq!(holds[4]["why"], "stop");
-        assert_eq!(holds[5]["why"], "no device");
+        assert_eq!(holds[5]["why"], "block cap");
+        assert_eq!(holds[6]["why"], "no device");
         let _ = std::fs::remove_dir_all(&tdir);
     }
 

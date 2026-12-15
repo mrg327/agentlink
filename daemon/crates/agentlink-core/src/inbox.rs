@@ -28,7 +28,14 @@ struct Mailbox {
     released: bool,
     /// A turn is running: a hook will come by and take what is sent.
     busy: bool,
+    /// Turn ends continued with a reply (`agentStop`, `decision: block`) in a row.
+    blocks: u32,
 }
+
+/// Replies the daemon hands to `agentStop` blocks in a row. Copilot ends a turn after 8 blocks
+/// in a row ("Agent stop hook blocked N consecutive times; ending turn"), so the daemon stops one
+/// short: past this a reply waits for the turn to end and wakes the session through the app.
+pub const STOP_BLOCKS: u32 = 7;
 
 /// Told the session's queued lines whenever they change (`""`: none), for the card's `qd`.
 pub type Observer = Box<dyn Fn(&str, &str) + Send + Sync>;
@@ -194,6 +201,23 @@ impl Inbox {
         self.boxes()
             .get_mut(key)
             .is_some_and(|b| std::mem::take(&mut b.stop))
+    }
+
+    /// Whether this `agentStop` of `key` may continue the turn with a reply. `reentry`: Copilot's
+    /// `stop_hook_active`, set when the turn came from an earlier block; without it the count of
+    /// blocks in a row starts again.
+    pub fn may_block(&self, key: &str, reentry: bool) -> bool {
+        let mut g = self.boxes();
+        let b = g.entry(key.to_owned()).or_default();
+        if !reentry {
+            b.blocks = 0;
+        }
+        b.blocks < STOP_BLOCKS
+    }
+
+    /// An `agentStop` of `key` was handed a reply (a block).
+    pub fn blocked(&self, key: &str) {
+        self.boxes().entry(key.to_owned()).or_default().blocks += 1;
     }
 
     /// Lets a hook waiting for the session's reply go without one (the card was dismissed). Does
