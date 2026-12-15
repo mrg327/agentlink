@@ -36,6 +36,7 @@ mod ask;
 mod ble;
 mod broker;
 mod copilot_desktop;
+mod copilot_log;
 mod copilot_state;
 mod ctx;
 mod deltas;
@@ -61,6 +62,7 @@ mod registry;
 mod remote;
 mod review;
 mod scroll;
+mod seen;
 mod source;
 mod standing;
 mod tiles;
@@ -146,6 +148,9 @@ impl Core {
 
     fn with_trace(trace: trace::Trace, trust_home: Option<std::path::PathBuf>) -> Self {
         let registry = Arc::new(registry::Registry::new(trace.clone()));
+        if let Some(home) = &trust_home {
+            registry.persist_seen(home.join("seen.json"));
+        }
         // a desktop session's queued reply shows on its card like a terminal's (`qd`); one daemon,
         // one core: the first one built observes the global inbox
         let reg = Arc::downgrade(&registry);

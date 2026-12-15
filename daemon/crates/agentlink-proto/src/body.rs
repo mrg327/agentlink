@@ -806,6 +806,9 @@ body!(FwAck {
     /// Bytes received and written so far: the offset the device wants next.
     #[n(1)] next: u64,
     #[n(2)] #[serde(skip_serializing_if = "Option::is_none")] msg: Option<String>,
+    /// Only in the `go` that answers `fw_begin`: at most this many chunks may be sent past `next`
+    /// (absent: 4).
+    #[n(3)] #[serde(skip_serializing_if = "Option::is_none")] win: Option<u64>,
 });
 
 // ── agent graph (proto 0.22, GRAPH.md) ──

@@ -25,8 +25,7 @@ changed, how many lines it added and removed, whether the tests passed, and how 
 ```
 
 Every part is optional. A part the daemon cannot stand behind is absent, never zero: no `0 files`, no
-`tests not run`, no `+0 –0`. This is claimed for Claude Code and pi (PI.md) only (Copilot's hook payloads differ and are not
-tallied).
+`tests not run`, no `+0 –0`. This is claimed for Claude Code, pi (PI.md) and Copilot (§1a).
 
 ## 1. Data sources, and what each figure means and misses
 
@@ -49,6 +48,19 @@ The events are registrable Claude Code hooks (hooks reference, checked 2026-11-1
 Claude Code's `tool_response` for `Bash` has no exit-code field: a command that exits non-zero arrives as
 `PostToolUseFailure` with `error` starting `Exit code N`. So `PostToolUse` of a recognised test command means
 exit 0, and the failure's `N` is read from the first line of `error`.
+
+### 1a. Copilot
+
+Copilot's hook payloads are not tallied: its own log is (`copilot_log.rs`, issue 22). At `agentStop` /
+`errorOccurred` the daemon reads `session-state/<id>/events.jsonl` (GAUGES.md §6a) for the turn that began at
+the last main-agent `user.message` (a sub-agent's, with an `agentId`, is not a new turn; its edits and test
+runs count). Files: each successful `tool.execution_complete`'s `fileEdits[].path`, leaving out the session's
+own directory (its `plan.md`). Lines: that call's unified diff (`result.detailedContent`), checked against
+its hunk headers; Copilot cuts a long diff short, and a cut hunk is known only for a new or emptied file, else
+the lines are unknown, as is a call that edited several files. Tests: a recognised `bash` command (§2), its
+`shellExecution.exitCode`; a background (`async`) run is unknown. Time: the prompt's `timestamp` to the stop.
+The next prompt clears the summary. `session.shutdown` `codeChanges` covers the whole session, not a turn,
+and is not used.
 
 ### Why not the status line
 
@@ -144,7 +156,7 @@ Vectors: `session_done_summary`, `session_done_summary_partial`.
   verdicts, chains, interrupted and background runs, edits and lines, structured patches, what stays unknown,
   distinct files, reset at the next prompt, no file name in the summary); `hook_source.rs` (a whole turn through
   the registry, the stored summary in the snapshot, the next prompt clears it, a turn met mid-turn, an error
-  turn, Copilot untouched, a second stop with less known); `device.rs` (0.14 gating, privacy meta keeps it).
+  turn, a Copilot turn from its log, a second stop with less known); `device.rs` (0.14 gating, privacy meta keeps it).
 - `daemon/tools/summary_e2e.py`: the shim fed a whole turn, a scratch daemon, a fake 0.14 and a fake 0.13 device.
 - Simulator: `done_summary_model` (unit: parts, words, drop order, model clear / replace) and the scripts
   `sim_done_all`, `sim_done_failed`, `sim_done_time_only`, `sim_done_long`, `sim_done_wire` (the shared

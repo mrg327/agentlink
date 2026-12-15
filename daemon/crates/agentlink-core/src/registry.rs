@@ -62,6 +62,15 @@ pub struct SessionPatch {
     pub last: LastMsg,
     /// The error that ended the turn (session `er`, proto 0.31): its text; "" clears it (a new prompt).
     pub error: Option<String>,
+    /// `Some(true)`: the user has seen the session (a prompt they typed, a session found again that
+    /// they had seen). Entering done or error makes it unseen all the same.
+    pub seen: Option<bool>,
+    /// Context fill and model read from the agent's own log (Copilot's `events.jsonl`, `copilot_log.rs`),
+    /// applied as a status-line run's readouts are.
+    pub gauges: Option<crate::usage::Readout>,
+    /// The turn's done summary as the agent's own log tells it (Copilot; DONE-SUMMARY.md), stored when
+    /// the turn ends (done or error).
+    pub done: Option<DoneSummary>,
 }
 
 /// What an event did to the session's last message.
@@ -118,6 +127,9 @@ impl SessionPatch {
             step: Step::None,
             last: LastMsg::Keep,
             error: None,
+            seen: None,
+            gauges: None,
+            done: None,
         }
     }
 }
@@ -231,6 +243,9 @@ pub struct Registry {
     usage: Mutex<crate::usage::Tracker>,
     /// Every session's agent graph (graph.rs), fed by the raw hook lines.
     graphs: Mutex<crate::graph::Graphs>,
+    /// The sessions seen since their last turn, kept across restarts (seen.rs). Never locked while
+    /// `state` is waited for.
+    seen: Mutex<crate::seen::SeenStore>,
     tx: broadcast::Sender<Update>,
     trace: Trace,
 }
@@ -253,6 +268,30 @@ fn set_summary(s: &mut Session, sum: &DoneSummary) {
     (s.la, s.lr) = sum.lines.map_or((None, None), |(a, r)| (Some(a), Some(r)));
     s.tp = sum.tests;
     s.dur = sum.secs;
+}
+
+/// Applies readouts (context fill, model, pull request) to `s`, noting changes in `d`; whether any.
+fn apply_readout(s: &mut Session, d: &mut Session, r: &crate::usage::Readout) -> bool {
+    let mut changed = false;
+    // a context that was never known is not cleared: nothing to say yet
+    if r.ctx.is_some() && !(s.ctx.is_none() && r.ctx == Some(CTX_UNKNOWN)) && set(&mut s.ctx, r.ctx)
+    {
+        d.ctx = s.ctx;
+        changed = true;
+    }
+    if set(&mut s.mdl, r.mdl.clone()) {
+        d.mdl = s.mdl.clone();
+        changed = true;
+    }
+    if let Some((n, state)) = r.pr {
+        let was = (s.pr.unwrap_or(0), s.prs.unwrap_or(PrState::None));
+        if was != (n, state) && !(s.pr.is_none() && n == 0) {
+            (s.pr, s.prs) = (Some(n), Some(state));
+            (d.pr, d.prs) = (s.pr, s.prs);
+            changed = true;
+        }
+    }
+    changed
 }
 
 pub fn now_unix() -> u64 {
@@ -297,6 +336,7 @@ impl Registry {
             }),
             usage: Mutex::default(),
             graphs: Mutex::default(),
+            seen: Mutex::default(),
             tx,
             trace,
         }
@@ -328,30 +368,8 @@ impl Registry {
             let Some(rec) = st.sessions.get_mut(&sid) else {
                 return false;
             };
-            let s = &mut rec.session;
             let mut d = Session::delta(sid);
-            let mut changed = false;
-            // a context that was never known is not cleared: nothing to say yet
-            if r.ctx.is_some()
-                && !(s.ctx.is_none() && r.ctx == Some(CTX_UNKNOWN))
-                && set(&mut s.ctx, r.ctx)
-            {
-                d.ctx = s.ctx;
-                changed = true;
-            }
-            if set(&mut s.mdl, r.mdl.clone()) {
-                d.mdl = s.mdl.clone();
-                changed = true;
-            }
-            if let Some((n, state)) = r.pr {
-                let was = (s.pr.unwrap_or(0), s.prs.unwrap_or(PrState::None));
-                if was != (n, state) && !(s.pr.is_none() && n == 0) {
-                    (s.pr, s.prs) = (Some(n), Some(state));
-                    (d.pr, d.prs) = (s.pr, s.prs);
-                    changed = true;
-                }
-            }
-            changed.then_some(d)
+            apply_readout(&mut rec.session, &mut d, r).then_some(d)
         };
         if let Some(d) = upd {
             self.publish(Update::Upsert(d));
@@ -366,13 +384,24 @@ impl Registry {
                 SessionEvent::Update {
                     key,
                     via,
-                    patch,
+                    mut patch,
                     ctx,
-                } => Self::upsert(&mut st, key, via, patch, ctx),
-                SessionEvent::End { key } => st
-                    .by_key
-                    .remove(&key)
-                    .and_then(|sid| st.sessions.remove(&sid).map(|_| Update::Gone(sid))),
+                } => {
+                    // a session the user had seen before a restart, back at its next hook
+                    if patch.seen.is_none()
+                        && !st.by_key.contains_key(&key)
+                        && self.seen.lock().unwrap().seen_since(&key, None)
+                    {
+                        patch.seen = Some(true);
+                    }
+                    Self::upsert(&mut st, key, via, patch, ctx)
+                }
+                SessionEvent::End { key } => {
+                    self.seen.lock().unwrap().clear(&key);
+                    st.by_key
+                        .remove(&key)
+                        .and_then(|sid| st.sessions.remove(&sid).map(|_| Update::Gone(sid)))
+                }
             }
         };
         if let Some(u) = update {
@@ -380,8 +409,45 @@ impl Registry {
         }
     }
 
+    /// Keeps the seen marks in `path` from now on, starting from what it holds (seen.rs).
+    pub fn persist_seen(&self, path: PathBuf) {
+        let now = chrono::Utc::now().timestamp_millis();
+        *self.seen.lock().unwrap() = crate::seen::SeenStore::load(path, now);
+    }
+
+    /// Whether the session `key` was seen after its last turn ended at `ended` (unix ms), as kept
+    /// across restarts.
+    pub fn seen_since(&self, key: &str, ended: Option<i64>) -> bool {
+        self.seen.lock().unwrap().seen_since(key, ended)
+    }
+
+    /// Records a change of a session's `seen` in the kept marks.
+    fn keep_seen(&self, sid: u64, seen: bool) {
+        let key = {
+            let st = self.state.lock().unwrap();
+            st.by_key
+                .iter()
+                .find_map(|(k, s)| (*s == sid).then(|| k.clone()))
+        };
+        let Some(key) = key else { return };
+        let mut store = self.seen.lock().unwrap();
+        if seen {
+            store.mark(&key, chrono::Utc::now().timestamp_millis());
+        } else {
+            store.clear(&key);
+        }
+    }
+
     /// Traces and broadcasts one update to every device link.
     pub fn publish(&self, u: Update) {
+        if let Update::Upsert(Session {
+            sid,
+            seen: Some(seen),
+            ..
+        }) = &u
+        {
+            self.keep_seen(*sid, *seen);
+        }
         let (kind, sid, rid, msg) = match &u {
             Update::Upsert(s) => {
                 let mut v = serde_json::to_value(s).unwrap_or_default();
@@ -557,6 +623,9 @@ impl Registry {
         }
         upd!(exit, p.exit);
         upd!(pm, p.pm);
+        if let Some(r) = &p.gauges {
+            changed |= apply_readout(s, &mut d, r);
+        }
         if let Some((q, rp)) = p.ask {
             upd!(q, Some(q));
             upd!(rp, Some(rp));
@@ -586,14 +655,17 @@ impl Registry {
                 }
             }
         }
-        // the done summary (DONE-SUMMARY.md): only from a turn whose prompt this daemon saw
-        if matches!(p.agent, Agent::Claude | Agent::Pi) {
+        // the done summary (DONE-SUMMARY.md): only from a turn whose prompt this daemon saw (Claude
+        // Code, pi) or whose agent logs it itself (Copilot)
+        let tallied = matches!(p.agent, Agent::Claude | Agent::Pi);
+        if tallied || p.agent == Agent::Copilot {
             let now = std::time::Instant::now();
             match &p.turn {
-                Turn::Prompt => {
+                Turn::Prompt if tallied => {
                     rec.tally = Some(crate::turn::Tally::start(now));
                     set_summary(s, &DoneSummary::default());
                 }
+                Turn::Prompt => set_summary(s, &DoneSummary::default()),
                 Turn::Tool(fx) => {
                     if let Some(t) = &mut rec.tally {
                         t.add(fx);
@@ -602,11 +674,14 @@ impl Registry {
                 Turn::None => {}
             }
             if matches!(p.state, Some(SessState::Done | SessState::Error)) {
-                let sum = rec
-                    .tally
-                    .as_ref()
-                    .map(|t| t.summary(now))
-                    .unwrap_or_default();
+                let sum = if tallied {
+                    rec.tally
+                        .as_ref()
+                        .map(|t| t.summary(now))
+                        .unwrap_or_default()
+                } else {
+                    p.done.clone().unwrap_or_default()
+                };
                 let before = summary_keys(s);
                 set_summary(s, &sum);
                 if d.st.is_some() || summary_keys(s) != before {
@@ -646,6 +721,11 @@ impl Registry {
                 (s.er, d.er) = (Some(e.clone()), Some(e));
                 changed = true;
             }
+        }
+        if p.seen == Some(true) && s.seen != Some(true) {
+            s.seen = Some(true);
+            d.seen = Some(true);
+            changed = true;
         }
         if matches!(d.st, Some(SessState::Done | SessState::Error)) {
             s.seen = Some(false);
@@ -699,6 +779,35 @@ impl Registry {
             }
             changed
         })
+    }
+
+    /// The PC shows the user has seen the session (presence: its window focused while they are
+    /// there). Unlike `ack`, an error stays an error.
+    pub fn mark_seen(&self, sid: u64) -> Option<()> {
+        self.edit(sid, |s, d, _| {
+            if s.seen == Some(true) {
+                return false;
+            }
+            s.seen = Some(true);
+            d.seen = Some(true);
+            true
+        })
+    }
+
+    /// The sessions at rest that the user has not seen yet, with where they run (for presence).
+    pub fn unseen(&self) -> Vec<(u64, HostCtx)> {
+        let st = self.state.lock().unwrap();
+        st.sessions
+            .values()
+            .filter(|r| {
+                r.session.seen == Some(false)
+                    && matches!(
+                        r.session.st,
+                        Some(SessState::Done | SessState::Error | SessState::Idle)
+                    )
+            })
+            .map(|r| (r.session.sid, r.ctx.clone()))
+            .collect()
     }
 
     /// The session's last open request ended (answered on a device or the PC, withdrawn or
