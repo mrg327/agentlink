@@ -229,6 +229,17 @@ def check_hello(body: Any) -> list[str]:
     more = caps.get(10, [])
     if not (isinstance(more, list) and all(isinstance(f, int) and f >= 0 for f in more)):
         bad.append("caps.feats_more (key 10) is not a list of unsigned integers")
+    tc = caps.get(12)
+    if tc is not None and not (
+        isinstance(tc, dict)
+        and tc.get(0) in (0, 1)
+        and all(isinstance(k, int) and 1 <= k <= 11 for k in tc if k != 0)
+        and all(isinstance(v, int) and v >= 1 for k, v in tc.items() if k != 0)
+    ):
+        bad.append(
+            "caps.tc (key 12) is not {0: charset 0-1, 1-11: limits of at least 1 byte} "
+            "(PROTOCOL.md §2a)"
+        )
     return bad
 
 

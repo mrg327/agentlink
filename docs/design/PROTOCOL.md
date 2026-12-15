@@ -73,6 +73,40 @@ Not touched: the standing rule (granted by its hash), a transcript (typed as sen
 chunks (offsets into the reader's text, which `broker::detail_text` already escapes). The watch
 copies each string the same way: never half a character, a cut one ends in "…", U+FFFD as the glyph.
 
+**The text capability** (`caps.tc`, key 12, proto 0.33, issue #28). The rules above are the watch's:
+its fonts and its buffers. A device with a larger screen or other fonts says what it draws and how
+long each field may be, and the daemon fits text to that device alone:
+
+```cddl
+text_caps = {
+  0 => charset,     ; cs     0 latin1 (the rules above), 1 unicode
+  ? 1 => 1..160,    ; title  attention.title (40)
+  ? 2 => 1..640,    ; text   attention.text (160)
+  ? 3 => 1..96,     ; opt    each of attention.opts (24)
+  ? 4 => 1..64,     ; ah     ask_q.h (16)
+  ? 5 => 1..640,    ; aq     ask_q.q (160)
+  ? 6 => 1..192,    ; al     ask_opt.l (48)
+  ? 7 => 1..480,    ; ad     ask_opt.d (120)
+  ? 8 => 1..128,    ; repo   session.repo (32)
+  ? 9 => 1..128,    ; br     session.br (32)
+  ? 10 => 1..320,   ; sum    session.sum (80)
+  ? 11 => 1..480    ; sq     session.q (120)
+}
+```
+
+- Each limit is UTF-8 bytes, at most four times its default (in parentheses, `limits::CEILING`); the
+  daemon clamps a larger one. A key left out keeps the default.
+- `cs = unicode`: the attention's title, text and options and the question's parts are tidied
+  (control characters dropped, whitespace collapsed) and cut, nothing else: no stand-ins, no folding,
+  no U+FFFD. The device draws what its fonts have.
+- A longer string is cut on a character boundary and ends in "…", as for the watch.
+- A device that raises its limits raises `max_msg` too. With `tc`, the questions of an attention fit
+  within max(3000, ¾ `max_msg`) bytes, descriptions shortened to half of `ad` and then dropped (§6e).
+- Not covered yet, still watch-sized and Latin-1: `session.lp`, `er`, `qd`, `tool`, `mdl`, `rp`,
+  `attention.note` and `rule`, `detail`. A later key can add them.
+- The daemon reads `tc` only from a device that says minor 33 or later; a daemon before 0.33 skips
+  the key and sends the watch's text. A device without `tc` gets the watch's text exactly as before.
+
 ## 3. Handshake & lifecycle
 
 ```text
@@ -95,7 +129,7 @@ device                                 daemon
 
 ```cddl
 hello = {
-  proto: [uint, uint],             ; [major, minor] = [0, 32]
+  proto: [uint, uint],             ; [major, minor] = [0, 33]
   dev: { class: tstr,              ; "watch" | "desk" | "pad" | "sim" | ...
          board: tstr,              ; "m5stopwatch"
          fw: tstr,                 ; semver
@@ -109,8 +143,10 @@ hello = {
     feats: [* 0..8],               ; feature flags 0-8 only: a daemon before 0.25 reads them as a closed enum
     ? ext: { * tstr => uint },     ; key 9: an extension's own minor, by namespace
     ? feats_more: [* uint],        ; key 10: flags 9 and up (open list); a receiver unions it with feats
-    ? ql: [qn: 1..8, qo: 1..8]     ; key 11 (proto 0.32): the most questions per request and options per
+    ? ql: [qn: 1..8, qo: 1..8],    ; key 11 (proto 0.32): the most questions per request and options per
                                    ; question the device shows; absent = [4, 4] (§6e)
+    ? tc: text_caps                ; key 12 (proto 0.33): the characters the device draws and how much of
+                                   ; each text field it shows; absent = latin1 and the defaults (§2a)
   },
   ? batt: uint                     ; percent
 }
