@@ -309,6 +309,9 @@ fn arguments_exit_before_the_daemon_starts() {
             .env("AGENTLINK_HOME", &home)
             .env("HOME", &home)
             .env("AGENTLINK_WS_ADDR", "127.0.0.1:1")
+            .env("AGENTLINK_BLE", "0") // were the arguments ignored, start no link
+            .env("AGENTLINK_USB", "0")
+            .env("AGENTLINK_KEEP_AWAKE", "off")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
