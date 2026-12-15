@@ -65,6 +65,12 @@ pub struct SessionPatch {
     /// `Some(true)`: the user has seen the session (a prompt they typed, a session found again that
     /// they had seen). Entering done or error makes it unseen all the same.
     pub seen: Option<bool>,
+    /// Context fill and model read from the agent's own log (Copilot's `events.jsonl`, `copilot_log.rs`),
+    /// applied as a status-line run's readouts are.
+    pub gauges: Option<crate::usage::Readout>,
+    /// The turn's done summary as the agent's own log tells it (Copilot; DONE-SUMMARY.md), stored when
+    /// the turn ends (done or error).
+    pub done: Option<DoneSummary>,
 }
 
 /// What an event did to the session's last message.
@@ -122,6 +128,8 @@ impl SessionPatch {
             last: LastMsg::Keep,
             error: None,
             seen: None,
+            gauges: None,
+            done: None,
         }
     }
 }
@@ -262,6 +270,30 @@ fn set_summary(s: &mut Session, sum: &DoneSummary) {
     s.dur = sum.secs;
 }
 
+/// Applies readouts (context fill, model, pull request) to `s`, noting changes in `d`; whether any.
+fn apply_readout(s: &mut Session, d: &mut Session, r: &crate::usage::Readout) -> bool {
+    let mut changed = false;
+    // a context that was never known is not cleared: nothing to say yet
+    if r.ctx.is_some() && !(s.ctx.is_none() && r.ctx == Some(CTX_UNKNOWN)) && set(&mut s.ctx, r.ctx)
+    {
+        d.ctx = s.ctx;
+        changed = true;
+    }
+    if set(&mut s.mdl, r.mdl.clone()) {
+        d.mdl = s.mdl.clone();
+        changed = true;
+    }
+    if let Some((n, state)) = r.pr {
+        let was = (s.pr.unwrap_or(0), s.prs.unwrap_or(PrState::None));
+        if was != (n, state) && !(s.pr.is_none() && n == 0) {
+            (s.pr, s.prs) = (Some(n), Some(state));
+            (d.pr, d.prs) = (s.pr, s.prs);
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub fn now_unix() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -336,30 +368,8 @@ impl Registry {
             let Some(rec) = st.sessions.get_mut(&sid) else {
                 return false;
             };
-            let s = &mut rec.session;
             let mut d = Session::delta(sid);
-            let mut changed = false;
-            // a context that was never known is not cleared: nothing to say yet
-            if r.ctx.is_some()
-                && !(s.ctx.is_none() && r.ctx == Some(CTX_UNKNOWN))
-                && set(&mut s.ctx, r.ctx)
-            {
-                d.ctx = s.ctx;
-                changed = true;
-            }
-            if set(&mut s.mdl, r.mdl.clone()) {
-                d.mdl = s.mdl.clone();
-                changed = true;
-            }
-            if let Some((n, state)) = r.pr {
-                let was = (s.pr.unwrap_or(0), s.prs.unwrap_or(PrState::None));
-                if was != (n, state) && !(s.pr.is_none() && n == 0) {
-                    (s.pr, s.prs) = (Some(n), Some(state));
-                    (d.pr, d.prs) = (s.pr, s.prs);
-                    changed = true;
-                }
-            }
-            changed.then_some(d)
+            apply_readout(&mut rec.session, &mut d, r).then_some(d)
         };
         if let Some(d) = upd {
             self.publish(Update::Upsert(d));
@@ -613,6 +623,9 @@ impl Registry {
         }
         upd!(exit, p.exit);
         upd!(pm, p.pm);
+        if let Some(r) = &p.gauges {
+            changed |= apply_readout(s, &mut d, r);
+        }
         if let Some((q, rp)) = p.ask {
             upd!(q, Some(q));
             upd!(rp, Some(rp));
@@ -642,14 +655,17 @@ impl Registry {
                 }
             }
         }
-        // the done summary (DONE-SUMMARY.md): only from a turn whose prompt this daemon saw
-        if matches!(p.agent, Agent::Claude | Agent::Pi) {
+        // the done summary (DONE-SUMMARY.md): only from a turn whose prompt this daemon saw (Claude
+        // Code, pi) or whose agent logs it itself (Copilot)
+        let tallied = matches!(p.agent, Agent::Claude | Agent::Pi);
+        if tallied || p.agent == Agent::Copilot {
             let now = std::time::Instant::now();
             match &p.turn {
-                Turn::Prompt => {
+                Turn::Prompt if tallied => {
                     rec.tally = Some(crate::turn::Tally::start(now));
                     set_summary(s, &DoneSummary::default());
                 }
+                Turn::Prompt => set_summary(s, &DoneSummary::default()),
                 Turn::Tool(fx) => {
                     if let Some(t) = &mut rec.tally {
                         t.add(fx);
@@ -658,11 +674,14 @@ impl Registry {
                 Turn::None => {}
             }
             if matches!(p.state, Some(SessState::Done | SessState::Error)) {
-                let sum = rec
-                    .tally
-                    .as_ref()
-                    .map(|t| t.summary(now))
-                    .unwrap_or_default();
+                let sum = if tallied {
+                    rec.tally
+                        .as_ref()
+                        .map(|t| t.summary(now))
+                        .unwrap_or_default()
+                } else {
+                    p.done.clone().unwrap_or_default()
+                };
                 let before = summary_keys(s);
                 set_summary(s, &sum);
                 if d.st.is_some() || summary_keys(s) != before {

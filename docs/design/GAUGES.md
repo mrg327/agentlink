@@ -141,7 +141,22 @@ a card) and never lets it answer or cancel a request.
 - Switching the mode or the model from the watch.
 - The PR's check (CI) state: not in the status-line data.
 - The spend limit (`rate_limits.spend_limit`, behind a Claude apps gateway).
-- Copilot CLI usage: it has no status-line equivalent.
+- Copilot plan usage (`usage`, the rate-limit windows) and its pull request: not in its log.
+
+## 6a. Copilot (issue 22)
+
+Copilot (the CLI and the desktop app) has no status line the daemon reads. Each Copilot hook line instead
+makes the daemon read what was appended to the session's own log, `<COPILOT_HOME or ~/.copilot>/session-state/<id>/events.jsonl`
+(`copilot_log.rs`; a session's log is read once, then only from where the last read stopped):
+
+| Key | Source |
+|---|---|
+| `ctx` | The last main-agent `session.usage_record`: `inputTokens` (the whole prompt) × 100 / `maxPromptTokens`. A sub-agent's records (`agentId`) are its own. `CTX_UNKNOWN` after `session.compaction_complete`, until the next record. |
+| `mdl` | That record's `modelDisplayName`, shortened as §2; else the id of the last `session.model_change` / `session.start` / `session.resume` (`claude-opus-5.5` → `Opus 5.5`, another vendor's id as it is). |
+| `pm` | `session.mode_changed` `newMode` and `session.permissions_changed` `allowAllPermissions`: plan → plan; else allow-all → bypass; autopilot → auto; interactive → default. |
+
+`preCompact`, `subagentStart` and `subagentStop` are registered for Copilot only to read the log again at
+those moments; they change no state.
 
 ## 7. Checks
 
@@ -150,6 +165,10 @@ a card) and never lets it answer or cancel a request.
   (`usage.rs`); status lines only for known sessions, rate limits only from this machine, permission mode
   from the hooks (`hook_source.rs`); proto and privacy gating, usage on connect (`device.rs`); the shim's
   trimming and chaining (`agentlink-hook`); the printed setting and its quoting (`agentlink`).
+- Copilot (`copilot_log.rs`): context from the main agent only, compaction, model names and switches,
+  the mode mapping, reading on from a partial last line and again after a rewrite; a Copilot session's
+  gauges and done summary through the registry (`hook_source.rs`). Checked by hand against this machine's
+  real Copilot 1.0.119 logs (read only).
 - `daemon/tools/gauges_e2e.py`: the shim fed a status-line JSON, a scratch daemon, a fake 0.10 device and a
   fake 0.9 device.
 - Simulator: `gauges_model` (unit), `sim_gauges_status`, `sim_gauges_card`, `sim_gauges_face`,
