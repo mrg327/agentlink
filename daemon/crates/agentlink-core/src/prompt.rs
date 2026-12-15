@@ -370,6 +370,13 @@ pub(crate) fn is_text_field(field: &Value) -> bool {
     )
 }
 
+/// Whether the terminal can type an answer to every field of an `ask_user` form ([`ask_requests`]).
+pub fn typed_form(tool_args: &Value) -> bool {
+    ask_requests(0, String::new(), tool_args)
+        .iter()
+        .all(|(r, _)| !r.focus_only)
+}
+
 /// Cards and screen expectations for Copilot's `ask_user` (`toolArgs`: `message` +
 /// `requestedSchema`): one card per field, a field with fixed choices answered by picking one
 /// and a free-text field by dictation (or on the PC); a form with any other kind of field is
@@ -900,6 +907,7 @@ mod tests {
         let (req, expect) = one(&Value::String(multi.to_string()));
         assert!(req.focus_only && !req.dictate && expect.is_none());
         assert_eq!(req.text.as_deref(), Some("m"));
+        assert!(!typed_form(&multi) && typed_form(&single) && typed_form(&text));
     }
 
     #[test]
