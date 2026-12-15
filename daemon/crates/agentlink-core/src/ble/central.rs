@@ -70,6 +70,10 @@ const PAIR_CONNECT_TIMEOUT: Duration = Duration::from_secs(90);
 /// ([`Strikes`]).
 const STRIKES: u32 = 3;
 const LIVENESS_POLL: Duration = Duration::from_secs(2);
+/// Longest one write-without-response may wait. On macOS btleplug resolves it only once
+/// CoreBluetooth can take more, which never happens after the peripheral is dropped; a live link
+/// takes a chunk in milliseconds.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// What the BLE transport looks for: a GATT service, its characteristics and name prefixes.
 ///
@@ -715,9 +719,12 @@ async fn open(
 
     // The reader owns reassembly; dropping `tx` (on disconnect) makes `recv` return `None`.
     let (tx, rx) = mpsc::unbounded_channel();
+    // Dropped when the reader task ends: a `send` blocked on the dead link stops on it.
+    let (alive_tx, alive) = tokio::sync::watch::channel(());
     let reader_p = p.clone();
     let lost = label(&name, &addr);
     tokio::spawn(async move {
+        let _alive = alive_tx;
         let mut asm = frag::Reassembler::new();
         let mut frags = 0usize;
         let mut liveness = tokio::time::interval(LIVENESS_POLL);
@@ -763,6 +770,7 @@ async fn open(
         p,
         rx_char,
         rx,
+        alive,
         name,
         addr,
         write_len: s.write_len,
@@ -781,6 +789,8 @@ struct BleLink {
     p: Peripheral,
     rx_char: btleplug::api::Characteristic,
     rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    /// Closed once the reader task has seen the link lost.
+    alive: tokio::sync::watch::Receiver<()>,
     name: String,
     addr: String,
     write_len: Option<usize>,
@@ -851,16 +861,28 @@ impl Link for BleLink {
         // Flow control: each write is awaited, and on macOS btleplug resolves it only once
         // CoreBluetooth can take it (canSendWriteWithoutResponse, else peripheralIsReadyToSend...),
         // so an OTA window of up to 32 chunks waits here rather than piling up in the stack.
+        // A dead peripheral never takes it: each write is bounded and ends with the link, so
+        // `send` fails into the same link-lost and reconnect path as the reader task.
+        let alive = &self.alive;
         let sent = match send_frame(&frame, chunk, self.write_len.is_none(), |f| async move {
-            p.write(c, &f, WriteType::WithoutResponse)
-                .await
-                .context("ble write")
+            guarded(
+                async move {
+                    p.write(c, &f, WriteType::WithoutResponse)
+                        .await
+                        .context("ble write")
+                },
+                WRITE_TIMEOUT,
+                alive.clone(),
+            )
+            .await
         })
         .await
         {
             Ok(sent) => sent,
             Err(e) => {
-                if is_auth_error(&format!("{e:#}")) {
+                if e.is::<Stalled>() {
+                    tracing::info!("ble link to {} lost: {e}", self.peer());
+                } else if is_auth_error(&format!("{e:#}")) {
                     self.pairing.flag(&self.peer(), "ble", Why::Auth);
                 }
                 return Err(e);
@@ -934,6 +956,41 @@ fn chunk_len(fixed: Option<usize>, degraded: bool, mtu: u16) -> usize {
     }
 }
 
+/// A write that the link will never take: it timed out, or the reader task saw the link lost.
+#[derive(Debug, PartialEq)]
+enum Stalled {
+    Timeout(Duration),
+    Lost,
+}
+
+impl std::fmt::Display for Stalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Timeout(d) => write!(f, "write not taken in {} s", d.as_secs()),
+            Self::Lost => f.write_str("link lost during a write"),
+        }
+    }
+}
+
+impl std::error::Error for Stalled {}
+
+/// Runs one `write`, cut short after `limit` or once `alive`'s sender (the reader task) is gone.
+async fn guarded<F>(
+    write: F,
+    limit: Duration,
+    mut alive: tokio::sync::watch::Receiver<()>,
+) -> anyhow::Result<()>
+where
+    F: Future<Output = anyhow::Result<()>>,
+{
+    let lost = async move { while alive.changed().await.is_ok() {} };
+    tokio::select! {
+        biased;
+        () = lost => Err(Stalled::Lost.into()),
+        r = tokio::time::timeout(limit, write) => r.unwrap_or_else(|_| Err(Stalled::Timeout(limit).into())),
+    }
+}
+
 #[derive(Debug, PartialEq)]
 struct Sent {
     writes: usize,
@@ -967,7 +1024,8 @@ where
         }
         match failed {
             None => return Ok(Sent { writes, chunk }),
-            Some(e) if fallback && chunk > DEFAULT_WRITE_LEN => {
+            // A dead link takes no write of any size: resending smaller would only wait again.
+            Some(e) if fallback && chunk > DEFAULT_WRITE_LEN && !e.is::<Stalled>() => {
                 tracing::warn!(
                     "ble write of {chunk} B failed ({e:#}); falling back to {DEFAULT_WRITE_LEN} B"
                 );
@@ -1333,5 +1391,44 @@ mod tests {
         .await;
         r.unwrap_err();
         assert_eq!(calls, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_write_the_link_never_takes_fails_without_a_fallback() {
+        let (_alive_tx, alive) = tokio::sync::watch::channel(());
+        let frame = vec![1u8; 600];
+        let mut calls = 0;
+        let e = send_frame(&frame, 244, true, |_| {
+            calls += 1;
+            guarded(std::future::pending(), WRITE_TIMEOUT, alive.clone())
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(
+            e.downcast_ref::<Stalled>(),
+            Some(&Stalled::Timeout(WRITE_TIMEOUT))
+        );
+        assert_eq!(calls, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_blocked_write_ends_when_the_reader_sees_the_link_lost() {
+        let (alive_tx, alive) = tokio::sync::watch::channel(());
+        let start = tokio::time::Instant::now();
+        let write = guarded(std::future::pending(), WRITE_TIMEOUT, alive);
+        tokio::spawn(async move {
+            tokio::time::sleep(LIVENESS_POLL).await;
+            drop(alive_tx);
+        });
+        let e = write.await.unwrap_err();
+        assert_eq!(e.downcast_ref::<Stalled>(), Some(&Stalled::Lost));
+        assert!(start.elapsed() < WRITE_TIMEOUT);
+        // and a link already lost fails the next write at once
+        let (gone_tx, gone) = tokio::sync::watch::channel(());
+        drop(gone_tx);
+        let e = guarded(async { Ok(()) }, WRITE_TIMEOUT, gone)
+            .await
+            .unwrap_err();
+        assert_eq!(e.downcast_ref::<Stalled>(), Some(&Stalled::Lost));
     }
 }
