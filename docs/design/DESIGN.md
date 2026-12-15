@@ -303,6 +303,8 @@ All easter eggs are rate-limited and are off in quiet mode.
 | Linux Wayland | GNOME: shell extension D-Bus; KDE: KWin script; sway/Hyprland: IPC; others: notification fallback | Not implemented |
 | Cloud agent | Open the PR URL in the default browser | Not implemented |
 
+Watch scroll (`scroll` command) uses tmux copy mode, else kitty remote control. Terminal.app, iTerm and Windows Terminal have no scroll API, so the daemon posts wheel events to the session's own window, and only while that window is in front (`focus/wheel.rs`). On macOS that is `CGEventPostToPid` at the window centre and needs the Accessibility permission plus Automation for the terminal. On Windows it is `PostMessage WM_MOUSEWHEEL` to the foreground `WindowsTerminal.exe` window, which scrolls its front tab. The pointer never moves, no keys or text are sent, and a missing permission answers `unsupported` with a hint in the log. Status: unit-tested; untested live.
+
 Focus drivers are also a daemon trait (`FocusDriver`) with per-OS/per-terminal impls in `daemon/crates/agentlink-core/src/focus/`.
 
 - **Identity capture:** `agentlink-hook` records, with every event, the terminal identity from the agent's environment (`TERM_PROGRAM`, `KITTY_WINDOW_ID`/`KITTY_LISTEN_ON`/`KITTY_PID`, `TMUX`/`TMUX_PANE`, `WT_SESSION`, `WINDOWID`, and a few more), plus the controlling `tty` and the parent pid chain (`pids`, up to 8).

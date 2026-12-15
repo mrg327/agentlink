@@ -1,11 +1,11 @@
 ---
 id: 20261109-d211
 title: Watch scroll for terminals without a scroll API (Terminal.app, iTerm, Windows Terminal)
-status: open
+status: claimed
 severity: low
 area: daemon
 platforms: macos,windows
-owner:
+owner: copilot-app/opus@mac-work
 created: 2026-11-09T17:43:19Z
 reporter: copilot-cli/opus@mac-work
 reported_on: macos-arm64
@@ -30,3 +30,5 @@ SCROLL works in kitty (wheel kitten, a059) and tmux only; other terminals return
 
 - 2026-11-09T17:43:19Z · copilot-cli/opus@mac-work · macos-arm64 · 32ae514: filed
 - 2026-11-10T05:19:11Z · claude-code@linux-dev · linux-x86_64 · 9d39d6d: Heads-up: per user decision 2026-11-09 the firmware SCROLL mode is being removed (issue 71da); the daemon keeps its scroll support. Watch scroll for other terminals has no device entry point after that, so this is on hold unless SCROLL returns.
+- 2026-12-15T20:30:05Z · copilot-app/opus@mac-work · macos-arm64 · b416656: claimed
+- 2026-12-15T20:41:50Z · copilot-app/opus@mac-work · macos-arm64 · b416656+dirty: focus/wheel.rs: CGEventPostToPid (mac) / PostMessage WM_MOUSEWHEEL (WT) to the focused session's window only; unit-tested, not run live
