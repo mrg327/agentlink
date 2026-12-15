@@ -237,7 +237,9 @@ core's BLE transport links. It asks the daemon which devices its BLE transport s
 `agentlink-core/src/ble/seen.rs`), so the CLI never scans beside it, and picks the only one or the named one. Linux: it registers a BlueZ `Agent1`
 (KeyboardOnly) over the system D-Bus for the pairing (the `dbus` crate btleplug already links), offers to turn
 Bluetooth on or to remove an old bond (`[y/N]`: Enter keeps it), calls `Device1.Pair()`, reads the six digits from the terminal
-(`Enter the 6 digits shown on the device:`, three tries at wrong digits), and sets `Trusted`. Meanwhile it holds a
+(`Enter the 6 digits shown on the device:`, three tries at wrong digits), and sets `Trusted`. An empty
+or invalid entry is not a try at the digits: it is asked again, and after three of them the CLI ends with
+`No digits entered; cancelled` and starts no new `Pair()` (GitHub #29). Meanwhile it holds a
 bonding window (`{"ctl":"ble_pair","bonding":true}`): the daemon starts no connection to the device and drops no link
 to it, so an auto-connect cannot bring the link up before the CLI's agent answers the device's Security Request,
 or cut it (issue 20261206-0b3d). macOS and
