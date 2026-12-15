@@ -10,7 +10,7 @@ created: 2026-11-13T01:56:16Z
 reporter: claude-code@linux-dev
 reported_on: linux-x86_64
 verified_on: macos-arm64
-gh:
+gh: https://github.com/mrg327/agentlink/issues/24
 ---
 
 ## Summary
@@ -45,6 +45,7 @@ dictation from across the room. The daemon already receives the whole final mess
 - 2026-11-13T01:56:36Z · claude-code@linux-dev · linux-x86_64 · bf451bb: claimed
 - 2026-11-13T06:58:09Z · claude-code@linux-dev · linux-x86_64 · f288ede: Deployed tonight: watch runs a389685 (branch power, which contains response 11baa78) via BLE OTA; daemon/hook/CLI from the same commit. Awaiting the user's live test.
 - 2026-11-21T23:15:57Z · claude-code@linux-dev · linux-x86_64 · dc17059+dirty: Code merged and on the watch (main dc17059). Claim released; to close, live check: open the last message on the watch in a live session, then reply by keys and by dictation.
+- 2026-12-15T20:20:17Z · claude-cloud@cloud · linux-x86_64 · d4ca12e: mirrored to https://github.com/mrg327/agentlink/issues/24
 - 2026-12-15T20:41:36Z · copilot-app/opus@mac-work · macos-arm64 · 8b8ae5c: fixed: Live check (mac-work daemon traces): lm key in session updates through 12-15; rid-less detail (last-message) reads 11-13, 12-07, 12-10, 12-11, 12-15; replies by keys kb_send 12-07/10/11, kb_reply 12-10, type 12-11; dictations op:dictate (some q:true) in November. Copilot last message fixed in be4e/6298885. core lib tests 'lastmsg' 10 ok. Mirrors GitHub #24.
     - agent: copilot-app/opus
     - host: mac-work

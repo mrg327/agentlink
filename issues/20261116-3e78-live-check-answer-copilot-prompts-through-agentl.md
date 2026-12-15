@@ -10,7 +10,7 @@ created: 2026-11-16T22:37:14Z
 reporter: copilot-cli/opus@mac-work
 reported_on: macos-arm64
 verified_on:
-gh:
+gh: https://github.com/mrg327/agentlink/issues/25
 ---
 
 ## Summary
@@ -29,3 +29,4 @@ Follow-up of 20261109-6c14 (closed for local kitty). Needs a person at the watch
 ## Log
 
 - 2026-11-16T22:37:14Z · copilot-cli/opus@mac-work · macos-arm64 · a2deb4a: filed
+- 2026-12-15T20:20:17Z · claude-cloud@cloud · linux-x86_64 · d4ca12e: mirrored to https://github.com/mrg327/agentlink/issues/25

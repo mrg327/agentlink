@@ -10,7 +10,7 @@ created: 2026-11-13T01:56:36Z
 reporter: claude-code@linux-dev
 reported_on: linux-x86_64
 verified_on: macos-arm64
-gh:
+gh: https://github.com/mrg327/agentlink/issues/23
 ---
 
 ## Summary
@@ -47,6 +47,7 @@ watch has no way to pick an option.
 - 2026-11-13T01:56:36Z · claude-code@linux-dev · linux-x86_64 · bf451bb: claimed
 - 2026-11-13T06:58:09Z · claude-code@linux-dev · linux-x86_64 · f288ede: Deployed tonight: watch runs a389685 (branch power, which contains response 11baa78) via BLE OTA; daemon/hook/CLI from the same commit. Awaiting the user's live test.
 - 2026-11-21T23:15:57Z · claude-code@linux-dev · linux-x86_64 · dc17059+dirty: Code merged and on the watch (main dc17059). Claim released; to close, live check: answer one live AskUserQuestion from the watch and the agent receives the chosen option.
+- 2026-12-15T20:20:16Z · claude-cloud@cloud · linux-x86_64 · d4ca12e: mirrored to https://github.com/mrg327/agentlink/issues/23
 - 2026-12-15T20:41:36Z · copilot-app/opus@mac-work · macos-arm64 · 8b8ae5c: fixed: Live check (mac-work daemon, X4 over BLE): 2026-12-07 a Claude PermissionRequest AskUserQuestion went out as kind:question with qs, answered on device op:answer picks:[2], cleared answered_dev, audit 'decision allow answers'; caveat: synthetic Claude hook through the real daemon and device. 2026-12-04 a Copilot desktop ask_user answered on the watch (b073). core lib tests 'question' 14 ok. Mirrors GitHub #23.
     - agent: copilot-app/opus
     - host: mac-work

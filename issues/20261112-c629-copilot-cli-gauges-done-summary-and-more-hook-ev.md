@@ -10,7 +10,7 @@ created: 2026-11-12T22:39:01Z
 reporter: copilot-cli/opus@mac-work
 reported_on: macos-arm64
 verified_on:
-gh:
+gh: https://github.com/mrg327/agentlink/issues/22
 ---
 
 ## Summary
@@ -39,5 +39,6 @@ Copilot CLI 1.0.106 has these sources:
 ## Log
 
 - 2026-11-12T22:39:02Z · copilot-cli/opus@mac-work · macos-arm64 · 4143bb0: filed
+- 2026-12-15T20:20:15Z · claude-cloud@cloud · linux-x86_64 · d4ca12e: mirrored to https://github.com/mrg327/agentlink/issues/22
 - 2026-12-15T20:41:56Z · copilot-app/opus@mac-work · macos-arm64 · b416656+dirty: claimed
 - 2026-12-15T20:51:32Z · copilot-app/opus@mac-work · macos-arm64 · b416656+dirty: copilot_log.rs reads session-state/<id>/events.jsonl incrementally: ctx/mdl/pm gauges and the done summary (fc/la/lr/tp/dur) for Copilot CLI and app; hooks add postToolUseFailure, subagentStart/Stop, preCompact. Left open: Copilot statusLine stdin shape, rate-limit windows, pr (not in the log), permissionRequest fast pass-through (7f85). Checks: cargo test -p agentlink-core 505 ok; format, docs, structure, lint, protocol PASS; shell_init + smoke + e2e fail on the base too (live daemon env).

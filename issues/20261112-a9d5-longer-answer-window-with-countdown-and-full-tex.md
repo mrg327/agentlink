@@ -10,7 +10,7 @@ created: 2026-11-12T00:32:54Z
 reporter: claude-code@linux-dev
 reported_on: linux-x86_64
 verified_on: macos-arm64
-gh:
+gh: https://github.com/mrg327/agentlink/issues/21
 ---
 
 ## Summary
@@ -32,6 +32,7 @@ The hook hands the prompt back to the terminal after 15 s by default; make the w
 - 2026-11-12T00:32:54Z · claude-code@linux-dev · linux-x86_64 · 6d098e8: claimed
 - 2026-11-12T02:41:33Z · claude-code@linux-dev · linux-x86_64 · c950d64: Built on branch next (7b5192f..70ecb34): protocol 0.11, answer window default 60 s (5-300 s, setting), countdown on ASK, handed_back clear reason, detail chunks up to 4096 bytes with approve locked until read. answer_window_e2e 30/30, ctest 136/136 at that point. Not verified in a live session.
 - 2026-11-21T23:15:57Z · claude-code@linux-dev · linux-x86_64 · dc17059+dirty: Code merged and on the watch (main dc17059). Claim released; to close, live check: a live permission prompt counts down on ASK and a long request unlocks approve only after reading.
+- 2026-12-15T20:20:14Z · claude-cloud@cloud · linux-x86_64 · d4ca12e: mirrored to https://github.com/mrg327/agentlink/issues/21
 - 2026-12-15T20:41:36Z · copilot-app/opus@mac-work · macos-arm64 · 8b8ae5c: fixed: Live check (mac-work daemon audit/trace, X4 reader): answer_window 60 s; attentions carry left/win countdown; decisions 'from:none why:timeout' hand back after the window; 2026-11-12 sid 4 rids 1625815620-22: rid'd detail reads of a long request, each followed by approve with hold_ms. Mirrors GitHub #21.
     - agent: copilot-app/opus
     - host: mac-work

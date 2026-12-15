@@ -10,7 +10,7 @@ created: 2026-12-05T05:49:00Z
 reporter: claude-code/cloud@cloud
 reported_on: linux-x86_64
 verified_on: macos-arm64
-gh:
+gh: https://github.com/mrg327/agentlink/issues/28
 ---
 
 ## Summary
@@ -29,6 +29,7 @@ Plan: docs/agentlink/PLAN.md in mrg327/crosspoint-agentlink (CrossPoint e-ink re
 ## Log
 
 - 2026-12-05T05:49:01Z · claude-code/cloud@cloud · linux-x86_64 · fccf900: filed
+- 2026-12-15T20:20:20Z · claude-cloud@cloud · linux-x86_64 · d4ca12e: mirrored to https://github.com/mrg327/agentlink/issues/28
 - 2026-12-15T20:52:23Z · copilot-opus@work-mac · macos-arm64 · b416656+dirty: claimed
 - 2026-12-15T20:52:23Z · copilot-opus@work-mac · macos-arm64 · b416656+dirty: caps.tc (base key 12), proto 0.33: charset + per-field UTF-8 byte limits, clamped to 4x default; GitHub #28
 - 2026-12-15T20:52:23Z · copilot-opus@work-mac · macos-arm64 · b416656+dirty: fixed: branch matthew-ghere-vwusa-text-capability-28; checks: cargo test (core 502 ok; shell_init + 2 smoke fail same on base), fmt, format lint protocol
