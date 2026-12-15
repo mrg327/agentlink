@@ -362,6 +362,8 @@ struct Raw {
     title: Option<String>,
     text: Option<String>,
     opts: Vec<String>,
+    /// The agent's note on the call (`review::note_of`), uncut.
+    note: Option<String>,
     /// Bytes of the full text as the reader shows it (`att.len` when the preview is not all of it).
     full_len: Option<u64>,
 }
@@ -567,6 +569,7 @@ impl Broker {
             title: req.title.as_deref().map(tidy),
             text: req.text.as_deref().map(tidy),
             opts: req.opts.iter().map(|(o, _)| tidy(o)).collect(),
+            note: req.note.clone(),
             full_len: None,
         };
         let text = raw.text.as_deref().map(|t| fit(t, limits::TEXT));
@@ -604,7 +607,10 @@ impl Broker {
             qs: None,
             rv: req.review.as_ref().map(|r| u64::from(r.kind)),
             rl: req.review.as_ref().map(|r| r.body.len() as u64),
-            note: req.note,
+            note: req
+                .note
+                .as_deref()
+                .map(|n| fit_note(n, &TextProfile::DEFAULT)),
             la: diff.map(|r| r.added),
             lr: diff.map(|r| r.removed),
         };
@@ -950,6 +956,9 @@ impl Broker {
         att.text = raw.text.as_deref().map(|t| p.fit(t, Field::Text));
         if att.opts.is_some() {
             att.opts = Some(raw.opts.iter().map(|o| p.fit(o, Field::Opt)).collect());
+        }
+        if att.note.is_some() {
+            att.note = raw.note.as_deref().map(|n| fit_note(n, p));
         }
         // `len`: the reader's text is not all in the preview
         if att.len.is_some() || raw.full_len.is_some() {
@@ -1467,6 +1476,19 @@ fn ask_qs(questions: &[Question], desc: usize, p: &TextProfile) -> Vec<AskQ> {
         .collect()
 }
 
+/// The agent's note `n` (`review::note_of`) as a device with profile `p` shows it: [`NOTE_MAX`]
+/// bytes, drawable for latin1, only tidied for unicode. Its length is not in `caps.tc`.
+///
+/// [`NOTE_MAX`]: crate::review::NOTE_MAX
+fn fit_note(n: &str, p: &TextProfile) -> String {
+    use crate::review::NOTE_MAX;
+    if p.unicode() {
+        limits::cut(&tidy(n), NOTE_MAX)
+    } else {
+        fit(n, NOTE_MAX)
+    }
+}
+
 /// `s` cut to at most `max` bytes on a character boundary.
 fn clip(s: &str, max: usize) -> String {
     let mut end = s.len().min(max);
@@ -1498,7 +1520,10 @@ fn qs_fit(req: &Request, qs: &[AskQ]) -> bool {
         qs: Some(qs.to_vec()),
         rv: None,
         rl: None,
-        note: req.note.clone(),
+        note: req
+            .note
+            .as_deref()
+            .map(|n| fit_note(n, &TextProfile::DEFAULT)),
         la: None,
         lr: None,
     };
@@ -2137,6 +2162,45 @@ mod tests {
             "Выбор",
             "the watch's copy is folded"
         );
+    }
+
+    #[test]
+    fn refit_sends_a_unicode_device_the_note_unfolded() {
+        use agentlink_proto::{Charset, TextCaps};
+        let (b, _rx) = broker();
+        let desc = format!("Проверка длинного заголовка: {}", "очень ".repeat(30));
+        b.open(claude_req(
+            "Bash",
+            &json!({"command": "echo hi", "description": desc}),
+        ));
+        let watch = b.pending().pop().unwrap();
+        let note = watch.note.clone().unwrap();
+        assert!(
+            note.len() <= crate::review::NOTE_MAX && !note.contains("Пров"),
+            "{note}"
+        );
+        assert_eq!(b.refit(watch.clone(), &TextProfile::DEFAULT, 8192), watch);
+        let tc = TextCaps {
+            cs: Charset::Unicode,
+            title: None,
+            text: None,
+            opt: None,
+            ah: None,
+            aq: None,
+            al: None,
+            ad: None,
+            repo: None,
+            br: None,
+            sum: None,
+            sq: None,
+        };
+        let n = b.refit(watch, &TextProfile::of(&tc), 8192).note.unwrap();
+        assert!(n.starts_with("Проверка длинного заголовка: очень"), "{n}");
+        assert!(
+            n.len() <= crate::review::NOTE_MAX && n.ends_with('…'),
+            "{n}"
+        );
+        assert!(!n.contains('\u{fffd}'), "{n}");
     }
 
     #[test]

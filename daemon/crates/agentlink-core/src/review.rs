@@ -10,6 +10,8 @@ use serde_json::Value;
 pub const BODY_CAP: usize = crate::broker::DETAIL_CAP;
 /// Longest note in bytes.
 pub const NOTE_MAX: usize = 120;
+/// The most of a note kept uncut, for devices that fit it again (`caps.tc`).
+pub const NOTE_RAW: usize = 4096;
 /// Longest line of a diff in bytes, its mark not counted; a longer one is cut with an ellipsis.
 const LINE_MAX: usize = 200;
 /// Unchanged lines kept on each side of a change; a longer run inside a hunk is left out.
@@ -84,8 +86,9 @@ pub fn of(tool: &str, input: &Value) -> Option<Review> {
 }
 
 /// The agent's own one-line description of a tool call: its `description` field (a shell command's,
-/// a sub-agent task's), or for a web fetch its `prompt`. Control characters become spaces and it is
-/// cut to [`NOTE_MAX`] bytes on a character boundary with an ellipsis; `None` when there is none.
+/// a sub-agent task's), or for a web fetch its `prompt`. Control characters become spaces; `None`
+/// when there is none. Uncut but for a bound of [`NOTE_RAW`] bytes: the broker fits it to
+/// [`NOTE_MAX`] bytes for each device's charset (`broker::fit_note`).
 pub fn note_of(tool: &str, input: &Value) -> Option<String> {
     let raw = match tool {
         "WebFetch" | "web_fetch" => input["description"]
@@ -98,8 +101,13 @@ pub fn note_of(tool: &str, input: &Value) -> Option<String> {
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let flat = flat.trim();
-    // drawable like every string a device gets (PROTOCOL.md §2a)
-    (!flat.is_empty()).then(|| crate::text::fit(flat, NOTE_MAX))
+    (!flat.is_empty()).then(|| {
+        let mut end = flat.len().min(NOTE_RAW);
+        while !flat.is_char_boundary(end) {
+            end -= 1;
+        }
+        flat[..end].to_owned()
+    })
 }
 
 /// One step of the edit script.
@@ -467,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn a_note_is_the_description_flattened_and_cut() {
+    fn a_note_is_the_description_flattened() {
         assert_eq!(
             note_of(
                 "Bash",
@@ -478,15 +486,11 @@ mod tests {
         assert_eq!(note_of("Bash", &json!({"command": "ls"})), None);
         assert_eq!(note_of("Bash", &json!({"description": "  "})), None);
         assert_eq!(note_of("Bash", &json!({"description": 7})), None);
+        // uncut, as the agent wrote it: the broker fits it per device
         let long = "ü".repeat(100); // 200 bytes
-        let n = note_of("Task", &json!({"description": long})).unwrap();
-        assert!(n.len() <= NOTE_MAX && n.ends_with('…'), "{n}");
-        assert_eq!(n, format!("{}…", "ü".repeat(58)));
-        // only what a device can draw
-        assert_eq!(
-            note_of("Bash", &json!({"description": "✨ Build → test"})),
-            Some("Build -> test".into())
-        );
+        assert_eq!(note_of("Task", &json!({"description": long})), Some(long));
+        let huge = note_of("Task", &json!({"description": "ü".repeat(NOTE_RAW)})).unwrap();
+        assert_eq!(huge, "ü".repeat(NOTE_RAW / 2));
         // a web fetch's prompt
         assert_eq!(
             note_of(

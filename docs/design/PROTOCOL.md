@@ -96,14 +96,15 @@ text_caps = {
 
 - Each limit is UTF-8 bytes, at most four times its default (in parentheses, `limits::CEILING`); the
   daemon clamps a larger one. A key left out keeps the default.
-- `cs = unicode`: the attention's title, text and options and the question's parts are tidied
+- `cs = unicode`: the attention's title, text, options and `note` and the question's parts are tidied
   (control characters dropped, whitespace collapsed) and cut, nothing else: no stand-ins, no folding,
   no U+FFFD. The device draws what its fonts have.
 - A longer string is cut on a character boundary and ends in "…", as for the watch.
 - A device that raises its limits raises `max_msg` too. With `tc`, the questions of an attention fit
   within max(3000, ¾ `max_msg`) bytes, descriptions shortened to half of `ad` and then dropped (§6e).
+- `attention.note` stays at most 120 bytes; only its charset follows `cs`.
 - Not covered yet, still watch-sized and Latin-1: `session.lp`, `er`, `qd`, `tool`, `mdl`, `rp`,
-  `attention.note` and `rule`, `detail`. A later key can add them.
+  `attention.rule`, `detail`. A later key can add them.
 - The daemon reads `tc` only from a device that says minor 33 or later; a daemon before 0.33 skips
   the key and sends the watch's text. A device without `tc` gets the watch's text exactly as before.
 
