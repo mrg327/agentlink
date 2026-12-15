@@ -293,3 +293,46 @@ async fn a_shell_job_reaches_the_registry_but_its_command_never_the_logs() {
     let audit = std::fs::read_to_string(home.join("audit.jsonl")).unwrap_or_default();
     assert!(!audit.contains("hunter2"));
 }
+
+/// `--version`, `--help` and a typo print and exit before anything starts: no home, no trace.
+#[test]
+fn arguments_exit_before_the_daemon_starts() {
+    let home = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("args-home");
+    let _ = std::fs::remove_dir_all(&home);
+    for (args, code, out) in [
+        (&["--version"][..], 0, "agentlinkd "),
+        (&["help"], 0, "Usage: agentlinkd"),
+        (&["--bogus"], 2, ""),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_agentlinkd"))
+            .args(args)
+            .env("AGENTLINK_HOME", &home)
+            .env("HOME", &home)
+            .env("AGENTLINK_WS_ADDR", "127.0.0.1:1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let start = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(10) {
+                let _ = child.kill();
+                panic!("{args:?} started the daemon");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let o = child.wait_with_output().unwrap();
+        let (stdout, stderr) = (
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr),
+        );
+        assert_eq!(o.status.code(), Some(code), "{args:?}: {stderr}");
+        assert!(stdout.contains(out), "{args:?}: {stdout}");
+        if code == 0 {
+            assert!(stderr.is_empty(), "{args:?}: {stderr}");
+        } else {
+            assert!(stderr.contains("unknown argument `--bogus`"), "{stderr}");
+        }
+        assert!(!home.exists(), "{args:?} made {}", home.display());
+    }
+}

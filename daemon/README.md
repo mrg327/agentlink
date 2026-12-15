@@ -36,6 +36,7 @@ cargo clippy --workspace -- -D warnings
 
 ```sh
 cargo run -p agentlinkd                      # ws://127.0.0.1:7878, hook socket ~/.agentlink/hook.sock
+cargo run -p agentlinkd -- --version         # also --help; any other argument is refused (exit 2)
 cargo run -p agentlink -- status
 cargo run -p agentlink -- trace --follow
 cargo run -p agentlink -- decode a30008010503a200000102
