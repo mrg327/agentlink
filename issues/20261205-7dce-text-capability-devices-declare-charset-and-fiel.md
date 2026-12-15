@@ -10,7 +10,7 @@ created: 2026-12-05T05:49:00Z
 reporter: claude-code/cloud@cloud
 reported_on: linux-x86_64
 verified_on:
-gh:
+gh: https://github.com/mrg327/agentlink/issues/28
 ---
 
 ## Summary
@@ -29,3 +29,4 @@ Plan: docs/agentlink/PLAN.md in mrg327/crosspoint-agentlink (CrossPoint e-ink re
 ## Log
 
 - 2026-12-05T05:49:01Z · claude-code/cloud@cloud · linux-x86_64 · fccf900: filed
+- 2026-12-15T20:20:20Z · claude-cloud@cloud · linux-x86_64 · d4ca12e: mirrored to https://github.com/mrg327/agentlink/issues/28

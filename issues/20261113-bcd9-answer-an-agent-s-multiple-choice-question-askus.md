@@ -10,7 +10,7 @@ created: 2026-11-13T01:56:36Z
 reporter: claude-code@linux-dev
 reported_on: linux-x86_64
 verified_on:
-gh:
+gh: https://github.com/mrg327/agentlink/issues/23
 ---
 
 ## Summary
@@ -47,3 +47,4 @@ watch has no way to pick an option.
 - 2026-11-13T01:56:36Z · claude-code@linux-dev · linux-x86_64 · bf451bb: claimed
 - 2026-11-13T06:58:09Z · claude-code@linux-dev · linux-x86_64 · f288ede: Deployed tonight: watch runs a389685 (branch power, which contains response 11baa78) via BLE OTA; daemon/hook/CLI from the same commit. Awaiting the user's live test.
 - 2026-11-21T23:15:57Z · claude-code@linux-dev · linux-x86_64 · dc17059+dirty: Code merged and on the watch (main dc17059). Claim released; to close, live check: answer one live AskUserQuestion from the watch and the agent receives the chosen option.
+- 2026-12-15T20:20:16Z · claude-cloud@cloud · linux-x86_64 · d4ca12e: mirrored to https://github.com/mrg327/agentlink/issues/23
