@@ -1,0 +1,56 @@
+{
+  "desc": "Proto 0.33: an 800x480 reader with Unicode fonts declares its charset and longer text (caps.tc)",
+  "symbolic": {
+    "t": "hello",
+    "id": 1,
+    "b": {
+      "proto": [
+        0,
+        33
+      ],
+      "dev": {
+        "class": "sim",
+        "board": "sim",
+        "fw": "0.1.0",
+        "uid": "0102030405060708"
+      },
+      "caps": {
+        "disp": {
+          "shape": "rect",
+          "w": 800,
+          "h": 480,
+          "color": false
+        },
+        "input": [
+          "touch",
+          "btn"
+        ],
+        "nbtn": 2,
+        "haptic": false,
+        "spk": false,
+        "mic": false,
+        "batt": true,
+        "max_msg": 8192,
+        "feats": [
+          "focus",
+          "ack",
+          "approve",
+          "reply"
+        ],
+        "tc": {
+          "cs": "unicode",
+          "title": 120,
+          "text": 640,
+          "opt": 64,
+          "aq": 480,
+          "ad": 240,
+          "repo": 64,
+          "br": 64,
+          "sum": 240,
+          "sq": 360
+        }
+      }
+    }
+  },
+  "cbor_hex": "a30001010103a3008200182101a40003016373696d0265302e312e300348010203040506070802aa00a4000101190320021901e003f401820001020203f404f405f406f5071920000884000102030caa000101187802190280031840051901e00718f00818400918400a18f00b190168"
+}

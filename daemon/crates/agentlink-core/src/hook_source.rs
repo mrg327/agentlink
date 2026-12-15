@@ -1096,7 +1096,9 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
         // A remote path means nothing on this machine: trust the hook's own branch instead.
         p.branch = match via {
             Via::Local => branch_of(c),
-            Via::Remote { .. } => v["branch"].as_str().map(|b| clip(b, 32)),
+            Via::Remote { .. } => v["branch"]
+                .as_str()
+                .map(|b| clip(b, crate::text::Field::Branch.ceiling())),
         };
     }
     let mut ctx = host_ctx(v, cwd);
@@ -1167,9 +1169,11 @@ fn first_line(s: &str) -> Option<&str> {
     s.lines().map(str::trim).find(|l| !l.is_empty())
 }
 
-/// `"<tool> · <argument>"` (≤ 80 chars): the command's first line, a file's last two path
+/// `"<tool> · <argument>"` (≤ 320 chars): the command's first line, a file's last two path
 /// components, a URL or a pattern; the bare tool name when there is none.
 fn step_summary(tool: &str, payload: &Value) -> String {
+    // as long as a device may show it (proto 0.33 `caps.tc`); device.rs cuts it per device
+    const SUMMARY: usize = crate::text::Field::Summary.ceiling();
     let args = tool_args(payload);
     let text = |k: &str| args[k].as_str();
     let arg = text("command")
@@ -1191,8 +1195,8 @@ fn step_summary(tool: &str, payload: &Value) -> String {
         .or_else(|| text("description").and_then(first_line).map(str::to_owned))
         .or_else(|| text("prompt").and_then(first_line).map(str::to_owned));
     match arg {
-        Some(a) => clip(&format!("{tool} · {a}"), 80),
-        None => clip(tool, 80),
+        Some(a) => clip(&format!("{tool} · {a}"), SUMMARY),
+        None => clip(tool, SUMMARY),
     }
 }
 

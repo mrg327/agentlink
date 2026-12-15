@@ -32,6 +32,8 @@ macro_rules! uint_enum {
 
 // CDDL `device_class`.
 uint_enum!(DeviceClass { Watch = 0, Desk = 1, Pad = 2, Sim = 3, Other = 15 });
+// CDDL `charset`.
+uint_enum!(Charset { Latin1 = 0, Unicode = 1 });
 // CDDL `input_kind`.
 uint_enum!(InputKind { Touch = 0, Btn = 1, Rotary = 2, Imu = 3 });
 // CDDL `feature`.

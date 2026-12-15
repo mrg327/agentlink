@@ -17,7 +17,7 @@
 //! assert_eq!(fit("Привет мир!", 40), format!("{HIDDEN}!"));
 //! ```
 
-use agentlink_proto::limits;
+use agentlink_proto::{limits, Charset, TextCaps};
 
 /// Stands for a run of text the watch cannot draw: U+FFFD on the wire, drawn by the watch as a glyph.
 pub const HIDDEN: char = '\u{fffd}';
@@ -111,6 +111,139 @@ pub fn fit(s: &str, max: usize) -> String {
     limits::cut(&d, max)
 }
 
+/// A text field a device sizes with `caps.tc` (proto 0.33), in `text_caps` key order (1..=11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    /// `attention.title` (`tc.title`).
+    Title,
+    /// `attention.text`, the preview (`tc.text`).
+    Text,
+    /// Each of `attention.opts` (`tc.opt`).
+    Opt,
+    /// `ask_q.h` (`tc.ah`).
+    AskHeader,
+    /// `ask_q.q` (`tc.aq`).
+    AskQuestion,
+    /// `ask_opt.l` (`tc.al`).
+    AskLabel,
+    /// `ask_opt.d` (`tc.ad`).
+    AskDesc,
+    /// `session.repo` (`tc.repo`).
+    Repo,
+    /// `session.br` (`tc.br`).
+    Branch,
+    /// `session.sum` (`tc.sum`).
+    Summary,
+    /// `session.q`, the closing question (`tc.sq`).
+    Question,
+}
+
+impl Field {
+    /// The field's limit for a device that does not size it: UTF-8 bytes for an attention field,
+    /// characters for a session one (the registry clips those by character, as before 0.33).
+    pub const fn default(self) -> usize {
+        match self {
+            Field::Title => limits::TITLE,
+            Field::Text => limits::TEXT,
+            Field::Opt => limits::OPTION,
+            Field::AskHeader => limits::ASK_HEADER,
+            Field::AskQuestion => limits::ASK_QUESTION,
+            Field::AskLabel => limits::ASK_LABEL,
+            Field::AskDesc => limits::ASK_DESC,
+            Field::Repo => limits::REPO,
+            Field::Branch => limits::BRANCH,
+            Field::Summary => limits::SUMMARY,
+            Field::Question => limits::QUESTION,
+        }
+    }
+
+    /// The most a device may raise the field to (`text_caps` ranges).
+    pub const fn ceiling(self) -> usize {
+        self.default() * limits::CEILING
+    }
+}
+
+/// How a device shows text: its charset and the limits it declared (`caps.tc`, proto 0.33).
+/// [`TextProfile::DEFAULT`] is every device before 0.33, and one without `tc`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextProfile {
+    unicode: bool,
+    lim: [Option<usize>; 11],
+}
+
+impl Default for TextProfile {
+    fn default() -> Self {
+        TextProfile::DEFAULT
+    }
+}
+
+impl TextProfile {
+    /// Latin-1 and every default limit.
+    pub const DEFAULT: TextProfile = TextProfile {
+        unicode: false,
+        lim: [None; 11],
+    };
+
+    /// The profile `tc` declares; each limit is clamped to 1..=its ceiling.
+    pub fn of(tc: &TextCaps) -> Self {
+        let keys = [
+            (Field::Title, tc.title),
+            (Field::Text, tc.text),
+            (Field::Opt, tc.opt),
+            (Field::AskHeader, tc.ah),
+            (Field::AskQuestion, tc.aq),
+            (Field::AskLabel, tc.al),
+            (Field::AskDesc, tc.ad),
+            (Field::Repo, tc.repo),
+            (Field::Branch, tc.br),
+            (Field::Summary, tc.sum),
+            (Field::Question, tc.sq),
+        ];
+        let mut lim = [None; 11];
+        for (f, v) in keys {
+            lim[f as usize] = v.map(|n| (n.max(1) as usize).min(f.ceiling()));
+        }
+        TextProfile {
+            unicode: tc.cs == Charset::Unicode,
+            lim,
+        }
+    }
+
+    /// Text as before 0.33: nothing to redo.
+    pub fn is_default(&self) -> bool {
+        *self == TextProfile::DEFAULT
+    }
+
+    /// The device draws any Unicode text (`cs = unicode`).
+    pub fn unicode(&self) -> bool {
+        self.unicode
+    }
+
+    /// The field's limit in bytes: declared, or its default.
+    pub fn limit(&self, f: Field) -> usize {
+        self.lim[f as usize].unwrap_or(f.default())
+    }
+
+    /// `s` (already tidied) as this device shows it in field `f` of an attention or question: as
+    /// [`fit`] for latin1, or only cut for unicode.
+    pub fn fit(&self, s: &str, f: Field) -> String {
+        if self.unicode {
+            limits::cut(s, self.limit(f))
+        } else {
+            fit(s, self.limit(f))
+        }
+    }
+
+    /// A session's `repo` / `br` / `sum` / `q` as the registry keeps it (up to the ceiling), cut to
+    /// what this device shows: its declared bytes, or by character as before 0.33.
+    pub fn session(&self, s: String, f: Field) -> String {
+        match self.lim[f as usize] {
+            Some(n) => limits::cut(&s, n),
+            None => crate::registry::clip(&s, f.default()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,5 +299,64 @@ mod tests {
             let once = fit(s, 16);
             assert_eq!(fit(&once, 16), once, "{s}");
         }
+    }
+
+    fn caps(cs: Charset) -> TextCaps {
+        TextCaps {
+            cs,
+            title: None,
+            text: None,
+            opt: None,
+            ah: None,
+            aq: None,
+            al: None,
+            ad: None,
+            repo: None,
+            br: None,
+            sum: None,
+            sq: None,
+        }
+    }
+
+    #[test]
+    fn a_profile_clamps_its_limits_and_keeps_the_rest_default() {
+        let mut tc = caps(Charset::Latin1);
+        (tc.title, tc.text, tc.repo) = (Some(10_000), Some(0), Some(64));
+        let p = TextProfile::of(&tc);
+        assert_eq!(p.limit(Field::Title), 160);
+        assert_eq!(p.limit(Field::Text), 1);
+        assert_eq!(p.limit(Field::Opt), limits::OPTION);
+        assert!(!p.is_default());
+        assert!(TextProfile::of(&caps(Charset::Latin1)).is_default());
+    }
+
+    #[test]
+    fn unicode_text_is_cut_but_not_folded() {
+        let p = TextProfile::of(&caps(Charset::Unicode));
+        assert_eq!(p.fit("Привет мир → 🎉", Field::Title), "Привет мир → 🎉");
+        assert_eq!(
+            TextProfile::DEFAULT.fit("Привет мир", Field::Title),
+            "\u{fffd}"
+        );
+        let long = "я".repeat(100);
+        let f = p.fit(&long, Field::Title);
+        assert!(f.len() <= limits::TITLE && f.ends_with('…'), "{f}");
+    }
+
+    #[test]
+    fn a_session_field_is_clipped_by_character_unless_declared() {
+        let repo = "r".repeat(100);
+        assert_eq!(
+            TextProfile::DEFAULT
+                .session(repo.clone(), Field::Repo)
+                .chars()
+                .count(),
+            32
+        );
+        let mut tc = caps(Charset::Unicode);
+        tc.repo = Some(64);
+        let r = TextProfile::of(&tc).session(repo, Field::Repo);
+        assert_eq!(r.len(), 64);
+        assert!(r.ends_with('…'));
     }
 }

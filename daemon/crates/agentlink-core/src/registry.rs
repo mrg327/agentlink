@@ -1,6 +1,7 @@
 //! Session registry: merges events from all `AgentSource`s into the device-visible
 //! session list and broadcasts deltas.
 
+use crate::text::Field;
 use crate::trace::{Dir, Trace};
 use crate::turn::DoneSummary;
 use agentlink_proto::{
@@ -598,10 +599,11 @@ impl Registry {
             }
         }
         upd!(sub, p.sub);
-        upd!(repo, p.repo.map(|v| clip(&v, 32)));
-        upd!(br, p.branch.map(|v| clip(&v, 32)));
+        // kept up to the most a device may show (proto 0.33 `caps.tc`); device.rs cuts per device
+        upd!(repo, p.repo.map(|v| clip(&v, Field::Repo.ceiling())));
+        upd!(br, p.branch.map(|v| clip(&v, Field::Branch.ceiling())));
         upd!(tool, p.tool);
-        upd!(sum, p.summary.map(|v| clip(&v, 80)));
+        upd!(sum, p.summary.map(|v| clip(&v, Field::Summary.ceiling())));
         if d.st == Some(SessState::Work) && p.exit.is_none() {
             s.exit = None; // a new run: the last one's status must not reach a new device
         }

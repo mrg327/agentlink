@@ -1,4 +1,4 @@
-; agentlink protocol 0.32, the base. Normative together with the extensions in ext/*.cddl
+; agentlink protocol 0.33, the base. Normative together with the extensions in ext/*.cddl
 ; (protocol/README.md): a codec is generated from this file plus the extensions its device claims.
 ; The version is [major, minor] in hello and welcome; its history is the comment above
 ; hello_major_l_minor in the StopWatch firmware's link_tx.c (its components/core/src).
@@ -67,7 +67,7 @@ empty = {}
 
 ; ───────────────────────── handshake ─────────────────────────
 hello = {
-  0 => [major: uint, minor: uint],   ; proto  [0, 30] today; the daemon gates on the peer's minor
+  0 => [major: uint, minor: uint],   ; proto  [0, 33] today; the daemon gates on the peer's minor
   1 => device_info,                  ; dev
   2 => caps,                         ; caps
   ? 3 => uint                       ; batt_pct
@@ -102,12 +102,33 @@ caps = {
                          ;        extension at the protocol minor (issue 20261204-ff51)
   ? 10 => [0*16 uint],   ; feats_more  the flags 9 and up. An open list: a receiver ignores a value it does
                          ;        not know. A receiver takes feats and feats_more as one set (PROTO-13b)
-  ? 11 => ask_limits     ; ql    the most questions per request and options per question the device shows
+  ? 11 => ask_limits,    ; ql    the most questions per request and options per question the device shows
                          ;        (proto 0.32); absent = [4, 4]
+  ? 12 => text_caps      ; tc    the characters the device draws and how much of each text field it shows
+                         ;        (proto 0.33, PROTOCOL.md §2a); absent = latin1 and every default
                          ; proto 0.26: the daemon serves an optional group only to a device that claims
                          ;        its flag; below 0.26 the minor alone gates it (issue 20261204-ff51)
 }
 ask_limits = [qn: 1..8, qo: 1..8]
+; caps.tc: text limits in UTF-8 bytes, each at most 4x its default (in parentheses); a key left
+; out keeps its default. The daemon clamps a larger value to the ceiling.
+text_caps = {
+  0 => charset,     ; cs     the characters the device draws
+  ? 1 => 1..160,    ; title  attention.title (40)
+  ? 2 => 1..640,    ; text   attention.text (160)
+  ? 3 => 1..96,     ; opt    each of attention.opts (24)
+  ? 4 => 1..64,     ; ah     ask_q.h (16)
+  ? 5 => 1..640,    ; aq     ask_q.q (160)
+  ? 6 => 1..192,    ; al     ask_opt.l (48)
+  ? 7 => 1..480,    ; ad     ask_opt.d (120)
+  ? 8 => 1..128,    ; repo   session.repo (32)
+  ? 9 => 1..128,    ; br     session.br (32)
+  ? 10 => 1..320,   ; sum    session.sum (80)
+  ? 11 => 1..480    ; sq     session.q (120)
+}
+charset = charset_latin1 / charset_unicode
+charset_latin1 = 0    ; the watch's glyph set: ASCII, Latin-1, a few marks and U+FFFD (PROTOCOL.md §2a)
+charset_unicode = 1   ; any Unicode scalar value, sent as the agent wrote it; the device draws what it can
 ; caps.ext: extension namespace (an ext/*.cddl file name, e.g. "voice") to its own minor.
 ext_minors = { 0*8 tstr => uint }
 display_caps = {
