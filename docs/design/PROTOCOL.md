@@ -191,8 +191,17 @@ session = {
 - `sum` is the current step: `"<tool> · <argument>"` (the shell command's first line, a file's last two
   path components, a URL or a search pattern), ≤ 80 chars. The daemon sends it only when the device's
   privacy is not `meta`; otherwise the device sees `tool` alone.
-- `seen` is the daemon's: it becomes `false` when the session enters `done` or `error` and `true` on
-  `ack`, and every device gets the change.
+- `seen` is the daemon's: it becomes `false` when the session enters `done` or `error`, and every
+  device gets the change. It becomes `true` when:
+  - a device sends `ack`;
+  - the user types a prompt into the session (a Copilot app prompt that is another session's message,
+    a notification or a reminder does not count);
+  - presence ([PRESENCE.md](PRESENCE.md)) finds the session's terminal focused while the user is there,
+    when its turn ends or at a check every 5 s. On macOS only kitty reports focus, and a Copilot app
+    chat cannot be told apart, so app sessions become seen by `ack` or a prompt only.
+
+  The daemon keeps `true` across restarts (`~/.agentlink/seen.json`, for 30 days). A Copilot app session
+  it finds again is seen only if its log shows no turn that ended after the mark.
 - `n` counts `pretooluse` events since the last prompt; `ok` arrives with the matching `posttooluse`
   (false for a failed, denied or rejected tool). The device builds its step timeline (UI-V2 §4.5) from
   these two keys and `sum`.
@@ -304,7 +313,7 @@ scroll_pos = { lines_above: uint, at_bottom: bool, ? total: uint, ? preview: tst
 - `focus`: the daemon runs the FocusDriver for that session. On `no_window`, the device shows "Open terminal not found".
   With a `rid` (proto 0.11) it also hands that open request back to the terminal at once: the hook returns no
   decision, the terminal prompt appears, and devices get `clear` `handed_back`. It answers nothing.
-- `scroll` (UI-V2 §6): the daemon moves the session's terminal scrollback (tmux copy mode first, else kitty remote control; other terminals answer `unsupported` and the device hides the item for that session). The daemon sums a burst into one move while the previous one runs, answers at most one `result` per 250 ms and only when the position changed or the move failed, and clamps `delta` to ±500 lines / ±20 pages. `pos.preview` is the terminal's top visible line, ≤ 48 chars, sent only when the device's privacy is `preview` or `full`; it is never written to the audit log or the trace. Scroll is read-only on the PC and is not audited.
+- `scroll` (UI-V2 §6): the daemon moves the session's terminal scrollback (tmux copy mode first, else kitty remote control, else wheel events posted to the session's own Terminal.app, iTerm or Windows Terminal window while it is in front (`no_window` when it is not; no `pos.preview`, the position is an estimate); other terminals, or macOS without the Accessibility permission, answer `unsupported` and the device hides the item for that session). The daemon sums a burst into one move while the previous one runs, answers at most one `result` per 250 ms and only when the position changed or the move failed, and clamps `delta` to ±500 lines / ±20 pages. `pos.preview` is the terminal's top visible line, ≤ 48 chars, sent only when the device's privacy is `preview` or `full`; it is never written to the audit log or the trace. Scroll is read-only on the PC and is not audited.
 - `type` (proto 0.4, issue b150): `arg` is an index into `welcome.replies`, or, from 100 up, into the session's own answers `session.rp` (proto 0.5: `arg` 101 = `rp[1]`); the daemon types that reply and Enter into the session's terminal (kitty only today, else `unsupported`). The device never sends text. Refused with `denied` while the session has an open request, while it is `input` with `sub` approval or question, or while a numbered selection list is on screen: Enter there would pick the dialog's highlighted option. Audited with the index, not the text.
 - `cancel` (proto 0.4): interrupts the session's running turn by sending Esc to its terminal. It needs a hold like `approve` (`hold_ms` ≥ 1000, else `denied`). The daemon checks the state when the command arrives and answers `stale` ("not working") unless the session is `start` or `work` with no open request: after the turn ends Esc lands on the idle prompt, and in a permission or question dialog it picks "No", which is Deny's job (issue 20261126-9ecf). Audited.
 - `cancel` on a job (`ag: "shell"`) sends SIGINT to the foreground process group of the shell's tty instead of
@@ -419,7 +428,7 @@ usage { at, h5?, h5r?, h5o?, wk?, wkr?, wko? }      daemon → device (type 23)
 fw_begin { size, sha: bstr(32), ver?, patch? }   daemon → device (type 24); size 0 stops
 fw_patch { psize, base: bstr(32), bsize }        proto 0.21: the chunks carry a patch, not the image
 fw_chunk { off, data: bstr(≤ 2048) }             daemon → device (type 25)
-fw_ack   { st, next, msg? }                      device → daemon (type 26)
+fw_ack   { st, next, msg?, win? }                device → daemon (type 26)
 st: go 0 | done 1 | busy 2 | bad 3 | fail 4 | stopped 5
 ```
 
@@ -431,9 +440,14 @@ st: go 0 | done 1 | busy 2 | bad 3 | fail 4 | stopped 5
   with `next` = 0, or with the offset it already holds when a transfer of the same `sha` and `size` is open
   (resume after a dropped link). It answers `busy` (recording, low battery and not charging, another link
   updating it) or `bad` (does not fit, or this board cannot update itself) with a short `msg`.
-- The daemon then sends `fw_chunk`s in order from `next`, at most 4 unanswered. The device writes each chunk
-  whose `off` equals its `next` and acks `go` with the new `next`; a chunk at any other offset is not written,
-  and its ack carries the expected `next`, from which the daemon resends.
+- The daemon then sends `fw_chunk`s in order from `next`, at most `win` unanswered. The device sets `win` in the
+  `go` that answers `fw_begin` (new or resumed); without it the window is 4, and the daemon clamps it to 1..32
+  (the X4 reader asks for 16 over BLE, 4 over USB). No proto gate: an older daemon ignores the key and keeps 4.
+  The device writes each chunk whose `off` equals its `next` and acks `go` with the new `next`; one `go` may
+  answer several chunks (cumulative). A chunk at any other offset is not written, and its ack carries the
+  expected `next`, from which the daemon resends.
+- While the link stays up, the daemon waits up to 5 min for an answer (a BLE link can stall for minutes in a
+  bulk transfer without dropping) and then goes on from the device's next `go`; past that it stops the transfer.
 - After the last byte the device verifies the image (an app for this chip, the SHA-256, and a signature by
   the key the running firmware was signed with) and acks `done`, then restarts about a second later into
   the new image; or acks `bad` (refused) / `fail` (flash error) and keeps running the old one.
@@ -506,7 +520,8 @@ Until 2026-11-13 the daemon also held it through `start`/`work` until the turn e
   or label) or `dt` (text and number, ≤ 48 bytes). Choices also allow a typed "Other" (`ot`). A form with any
   other field type, more than 8 options on a question, or two fields with one question text, is left to the app.
   - *Typed drafts.* `kb_start { kid, sid, keys, rid, qi }` opens an answer keyboard for question `qi` of request
-    `rid`, starting from the question's draft, else `dt`, else empty. It types nothing into the terminal.
+    `rid`, starting from the question's draft, else `dt`, else empty, and sends the device that text as one
+    `kb_cands` (`seq` 0, `line` and `tl`, no `cands`). It types nothing into the terminal.
     `kb_send` is Done (no hold): the text becomes the draft and the keyboard closes; `kb_end` keeps the draft
     too, except with `arg` 1 (the earlier draft is left as it was). A `kb_start` for a request that is not open,
     or that belongs to another session, gets a `kb_cands` with `err: stale`; one for a question with no typed
