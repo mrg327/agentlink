@@ -21,7 +21,7 @@ step passed, 1 when any failed, 2 on bad usage.
 
 | Step | Passes when |
 |---|---|
-| `hello` | The first message is a well-formed `hello`: `proto` is `[0, minor]`, `dev` has class, board, fw and an 8-byte uid, `caps` has the required keys, `feats` (key 8) holds only flags 0-8, which a daemon before 0.25 can read, and `feats_more` (key 10), if sent, is a list of unsigned integers (unknown numbers are fine) |
+| `hello` | The first message is a well-formed `hello`: `proto` is `[0, minor]`, `dev` has class, board, fw and an 8-byte uid, `caps` has the required keys, `feats` (key 8) holds only flags 0-8, which a daemon before 0.25 can read, `feats_more` (key 10), if sent, is a list of unsigned integers (unknown numbers are fine), and `tc` (key 12, proto 0.33), if sent, is a charset 0-1 and limits of at least one byte |
 | `welcome` | After `welcome` the device still answers `ping` with `pong` |
 | `snapshot` | Same, after the `snapshot_two` vector |
 | `delta` | Same, after the `session_delta_done` vector |

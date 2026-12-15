@@ -8,7 +8,9 @@
 
 use crate::registry::clip;
 
-pub const MAX_QUESTION: usize = 120;
+/// Characters of the question the registry keeps: as many as a device may show (proto 0.33
+/// `caps.tc`); device.rs cuts it per device (120 by default).
+pub const MAX_QUESTION: usize = crate::text::Field::Question.ceiling();
 pub const MAX_CHOICES: usize = 3;
 pub const MAX_CHOICE: usize = 24;
 
@@ -178,7 +180,7 @@ mod tests {
 
     #[test]
     fn bounded() {
-        let long = format!("Should I {}?", "really ".repeat(40));
+        let long = format!("Should I {}?", "really ".repeat(100));
         let (q, a) = ask_of(&long);
         assert!(q.chars().count() <= MAX_QUESTION);
         assert!(a.iter().all(|c| c.chars().count() <= MAX_CHOICE) && a.len() <= MAX_CHOICES);

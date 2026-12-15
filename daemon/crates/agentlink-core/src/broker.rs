@@ -11,7 +11,7 @@
 use crate::registry::{now_unix, Registry, Update};
 use crate::review::Review;
 use crate::standing::Standing;
-use crate::text::fit;
+use crate::text::{fit, Field, TextProfile};
 use agentlink_proto::{
     limits, Action, AskOpt, AskQ, AttKind, Attention, Clear, ClearWhy, Envelope, Message, QKind,
     ResultErr, ReviewKind, RuleScope,
@@ -32,11 +32,8 @@ pub const DETAIL_CHUNK: usize = 1024;
 /// Bytes an attention with questions may take encoded (LAST-MESSAGE.md §3.2): descriptions are
 /// shortened, then dropped, to stay well inside the watch's 4096-byte message limit.
 const QS_BUDGET: usize = 3000;
-/// Byte limits of a question's parts as the watch shows them (`attention.qs`).
-const QS_HEADER: usize = limits::ASK_HEADER;
-const QS_QUESTION: usize = limits::ASK_QUESTION;
-const QS_LABEL: usize = limits::ASK_LABEL;
-const QS_DESC: usize = limits::ASK_DESC;
+/// Bytes of a question's descriptions once shortened for the watch (`ask_opt.d`, half of
+/// [`limits::ASK_DESC`]); the other parts are the `limits::ASK_*` (`text::Field`).
 const QS_DESC_SHORT: usize = 60;
 /// Bytes of a question's default text as the device pre-loads it (`ask_q.dt`, proto 0.32).
 const QS_DEFAULT: usize = 48;
@@ -356,6 +353,19 @@ struct Pending {
     review: Option<Review>,
     /// Typed answers composed on a device so far, by question (proto 0.32). Never logged.
     drafts: HashMap<usize, String>,
+    /// The title, text and options tidied but not cut, for a device that sizes them (proto 0.33).
+    raw: Raw,
+}
+
+/// An attention's text before it is fit to a device ([`Broker::refit`]).
+struct Raw {
+    title: Option<String>,
+    text: Option<String>,
+    opts: Vec<String>,
+    /// The agent's note on the call (`review::note_of`), uncut.
+    note: Option<String>,
+    /// Bytes of the full text as the reader shows it (`att.len` when the preview is not all of it).
+    full_len: Option<u64>,
 }
 
 #[derive(Default)]
@@ -507,7 +517,7 @@ impl Broker {
         if req.questions.is_empty() {
             return true;
         }
-        let qs = ask_qs(&req.questions, 0);
+        let qs = ask_qs(&req.questions, 0, &TextProfile::DEFAULT);
         let l = self
             .linked
             .lock()
@@ -555,7 +565,14 @@ impl Broker {
         } else {
             rid + 1
         };
-        let text = req.text.as_deref().map(|t| fit(&tidy(t), limits::TEXT));
+        let raw = Raw {
+            title: req.title.as_deref().map(tidy),
+            text: req.text.as_deref().map(tidy),
+            opts: req.opts.iter().map(|(o, _)| tidy(o)).collect(),
+            note: req.note.clone(),
+            full_len: None,
+        };
+        let text = raw.text.as_deref().map(|t| fit(t, limits::TEXT));
         let full = req.text.as_deref().map(detail_text);
         // `len` says the preview is not the whole text (cut, or tidied): the device fetches it
         let len = full
@@ -573,14 +590,10 @@ impl Broker {
             rid,
             sid: req.sid,
             kind: req.kind,
-            title: req.title.map(|t| fit(&tidy(&t), limits::TITLE)),
+            title: raw.title.as_deref().map(|t| fit(t, limits::TITLE)),
             text,
-            opts: (!req.opts.is_empty() && !req.focus_only).then(|| {
-                req.opts
-                    .iter()
-                    .map(|(o, _)| fit(&tidy(o), limits::OPTION))
-                    .collect()
-            }),
+            opts: (!req.opts.is_empty() && !req.focus_only)
+                .then(|| raw.opts.iter().map(|o| fit(o, limits::OPTION)).collect()),
             acts,
             exp: Some(now_unix() + req.ttl.as_secs().max(1)),
             grant_mask: (!req.opts.is_empty() && !req.focus_only).then_some(grant_mask),
@@ -594,13 +607,20 @@ impl Broker {
             qs: None,
             rv: req.review.as_ref().map(|r| u64::from(r.kind)),
             rl: req.review.as_ref().map(|r| r.body.len() as u64),
-            note: req.note,
+            note: req
+                .note
+                .as_deref()
+                .map(|n| fit_note(n, &TextProfile::DEFAULT)),
             la: diff.map(|r| r.added),
             lr: diff.map(|r| r.removed),
         };
         if !req.questions.is_empty() {
-            fit_qs(&mut att, &req.questions);
+            fit_qs(&mut att, &req.questions, &TextProfile::DEFAULT, QS_BUDGET);
         }
+        let raw = Raw {
+            full_len: full.as_ref().map(|f| f.len() as u64),
+            ..raw
+        };
         g.pending.insert(
             rid,
             Pending {
@@ -615,6 +635,7 @@ impl Broker {
                 questions: req.questions,
                 review: req.review,
                 drafts: HashMap::new(),
+                raw,
             },
         );
         drop(g);
@@ -916,6 +937,42 @@ impl Broker {
     pub fn open_for(&self, sid: u64) -> bool {
         let g = self.inner.lock().unwrap();
         g.pending.values().any(|p| p.att.sid == sid)
+    }
+
+    /// `att` as a device with text profile `p` shows it (proto 0.33 `caps.tc`): its title, text,
+    /// options and questions fit again from the uncut text, and the questions' budget raised to
+    /// three quarters of the device's `max_msg`. Unchanged for a default profile or a request no
+    /// longer pending.
+    pub fn refit(&self, mut att: Attention, p: &TextProfile, max_msg: u64) -> Attention {
+        if p.is_default() {
+            return att;
+        }
+        let g = self.inner.lock().unwrap();
+        let Some(pe) = g.pending.get(&att.rid) else {
+            return att;
+        };
+        let raw = &pe.raw;
+        att.title = raw.title.as_deref().map(|t| p.fit(t, Field::Title));
+        att.text = raw.text.as_deref().map(|t| p.fit(t, Field::Text));
+        if att.opts.is_some() {
+            att.opts = Some(raw.opts.iter().map(|o| p.fit(o, Field::Opt)).collect());
+        }
+        if att.note.is_some() {
+            att.note = raw.note.as_deref().map(|n| fit_note(n, p));
+        }
+        // `len`: the reader's text is not all in the preview
+        if att.len.is_some() || raw.full_len.is_some() {
+            let whole = match (&pe.full, &att.text) {
+                (Some(f), Some(t)) => f == t,
+                _ => false,
+            };
+            att.len = raw.full_len.filter(|_| !whole);
+        }
+        if att.qs.is_some() && !pe.questions.is_empty() {
+            let budget = QS_BUDGET.max(usize::try_from(max_msg / 4 * 3).unwrap_or(usize::MAX));
+            fit_qs(&mut att, &pe.questions, p, budget);
+        }
+        att
     }
 
     /// Open requests, for a device that connects while they are pending: `left` is what remains of
@@ -1386,20 +1443,23 @@ fn answer_of(q: &Question, answer: Value) -> Map<String, Value> {
 
 /// `qs` as the watch shows it: each part tidied and clipped to its byte limit, descriptions at most
 /// `desc` bytes (0 = none).
-fn ask_qs(questions: &[Question], desc: usize) -> Vec<AskQ> {
-    let fit = |s: &str, max: usize| fit(&tidy(s), max);
+fn ask_qs(questions: &[Question], desc: usize, p: &TextProfile) -> Vec<AskQ> {
+    let fit = |s: &str, f: Field| p.fit(&tidy(s), f);
     questions
         .iter()
         .map(|q| AskQ {
-            h: fit(&q.header, QS_HEADER),
-            q: fit(&q.question, QS_QUESTION),
+            h: fit(&q.header, Field::AskHeader),
+            q: fit(&q.question, Field::AskQuestion),
             o: q.options
                 .iter()
                 .map(|(l, d)| AskOpt {
-                    l: fit(l, QS_LABEL),
+                    l: fit(l, Field::AskLabel),
                     d: d.as_deref()
                         .filter(|_| desc > 0)
-                        .map(|d| fit(d, desc))
+                        .map(|d| match p.unicode() {
+                            true => limits::cut(&tidy(d), desc),
+                            false => crate::text::fit(&tidy(d), desc),
+                        })
                         .filter(|d| !d.is_empty()),
                 })
                 .collect(),
@@ -1414,6 +1474,19 @@ fn ask_qs(questions: &[Question], desc: usize) -> Vec<AskQ> {
             ot: (q.other && !q.typed()).then_some(true),
         })
         .collect()
+}
+
+/// The agent's note `n` (`review::note_of`) as a device with profile `p` shows it: [`NOTE_MAX`]
+/// bytes, drawable for latin1, only tidied for unicode. Its length is not in `caps.tc`.
+///
+/// [`NOTE_MAX`]: crate::review::NOTE_MAX
+fn fit_note(n: &str, p: &TextProfile) -> String {
+    use crate::review::NOTE_MAX;
+    if p.unicode() {
+        limits::cut(&tidy(n), NOTE_MAX)
+    } else {
+        fit(n, NOTE_MAX)
+    }
 }
 
 /// `s` cut to at most `max` bytes on a character boundary.
@@ -1447,7 +1520,10 @@ fn qs_fit(req: &Request, qs: &[AskQ]) -> bool {
         qs: Some(qs.to_vec()),
         rv: None,
         rl: None,
-        note: req.note.clone(),
+        note: req
+            .note
+            .as_deref()
+            .map(|n| fit_note(n, &TextProfile::DEFAULT)),
         la: None,
         lr: None,
     };
@@ -1456,15 +1532,22 @@ fn qs_fit(req: &Request, qs: &[AskQ]) -> bool {
         .is_ok_and(|b| b.len() <= QS_BUDGET)
 }
 
-/// Sets `att.qs`, shortening and then dropping the descriptions until the encoded attention fits
-/// [`QS_BUDGET`].
-fn fit_qs(att: &mut Attention, questions: &[Question]) {
-    for desc in [QS_DESC, QS_DESC_SHORT, 0] {
-        att.qs = Some(ask_qs(questions, desc));
+/// Sets `att.qs` as a device with profile `p` shows it, shortening and then dropping the
+/// descriptions until the encoded attention fits `budget` ([`QS_BUDGET`] for the watch).
+fn fit_qs(att: &mut Attention, questions: &[Question], p: &TextProfile, budget: usize) {
+    let desc = p.limit(Field::AskDesc);
+    // the watch's steps: 120, 60, none
+    let short = if p.is_default() {
+        QS_DESC_SHORT
+    } else {
+        desc / 2
+    };
+    for desc in [desc, short, 0] {
+        att.qs = Some(ask_qs(questions, desc, p));
         let len = Envelope::new(u64::from(u32::MAX), Message::Attention(att.clone()))
             .to_bytes()
             .map_or(usize::MAX, |b| b.len());
-        if len <= QS_BUDGET {
+        if len <= budget {
             return;
         }
     }
@@ -2028,6 +2111,98 @@ mod tests {
         );
     }
 
+    /// A device that declares `caps.tc` (proto 0.33) gets the questions unfolded, as long as it
+    /// says and within three quarters of its `max_msg`; the watch's copy is unchanged.
+    #[test]
+    fn refit_fits_questions_to_the_device_text_caps() {
+        use agentlink_proto::{Charset, TextCaps};
+        let (b, _rx) = broker();
+        let q = format!("Какой {}?", "вариант ".repeat(30));
+        let qs: Vec<Value> = (0..4)
+            .map(|i| json!({"question": format!("{i} {q}"), "header": "Выбор",
+                "options": (0..4).map(|j| json!({"label": format!("{j} Вариант"), "description": "описание ".repeat(20)}))
+                    .collect::<Vec<_>>()}))
+            .collect();
+        b.open(ask(json!(qs)).unwrap());
+        let watch = b.pending().pop().unwrap();
+        let tc = TextCaps {
+            cs: Charset::Unicode,
+            title: None,
+            text: None,
+            opt: None,
+            ah: None,
+            aq: Some(640),
+            al: None,
+            ad: Some(240),
+            repo: None,
+            br: None,
+            sum: None,
+            sq: None,
+        };
+        let p = TextProfile::of(&tc);
+        assert_eq!(b.refit(watch.clone(), &TextProfile::DEFAULT, 8192), watch);
+        let big = b.refit(watch.clone(), &p, 8192);
+        let shown = big.qs.clone().unwrap();
+        assert_eq!(shown[0].q, format!("0 {}", tidy(&q)));
+        assert_eq!(shown[0].h, "Выбор");
+        assert!(shown[0].o[0]
+            .d
+            .as_deref()
+            .is_some_and(|d| d.len() > QS_DESC_SHORT));
+        let bytes = Envelope::new(1, Message::Attention(big))
+            .to_bytes()
+            .unwrap();
+        assert!(
+            bytes.len() > QS_BUDGET && bytes.len() <= 8192 / 4 * 3,
+            "{}",
+            bytes.len()
+        );
+        assert_ne!(
+            watch.qs.unwrap()[0].h,
+            "Выбор",
+            "the watch's copy is folded"
+        );
+    }
+
+    #[test]
+    fn refit_sends_a_unicode_device_the_note_unfolded() {
+        use agentlink_proto::{Charset, TextCaps};
+        let (b, _rx) = broker();
+        let desc = format!("Проверка длинного заголовка: {}", "очень ".repeat(30));
+        b.open(claude_req(
+            "Bash",
+            &json!({"command": "echo hi", "description": desc}),
+        ));
+        let watch = b.pending().pop().unwrap();
+        let note = watch.note.clone().unwrap();
+        assert!(
+            note.len() <= crate::review::NOTE_MAX && !note.contains("Пров"),
+            "{note}"
+        );
+        assert_eq!(b.refit(watch.clone(), &TextProfile::DEFAULT, 8192), watch);
+        let tc = TextCaps {
+            cs: Charset::Unicode,
+            title: None,
+            text: None,
+            opt: None,
+            ah: None,
+            aq: None,
+            al: None,
+            ad: None,
+            repo: None,
+            br: None,
+            sum: None,
+            sq: None,
+        };
+        let n = b.refit(watch, &TextProfile::of(&tc), 8192).note.unwrap();
+        assert!(n.starts_with("Проверка длинного заголовка: очень"), "{n}");
+        assert!(
+            n.len() <= crate::review::NOTE_MAX && n.ends_with('…'),
+            "{n}"
+        );
+        assert!(!n.contains('\u{fffd}'), "{n}");
+    }
+
     #[test]
     fn long_questions_are_clipped_for_the_watch_and_kept_whole_for_the_agent() {
         let (b, _rx) = broker();
@@ -2042,10 +2217,10 @@ mod tests {
         let shown = att.qs.clone().unwrap();
         assert_eq!(shown.len(), 4);
         for q in &shown {
-            assert!(q.h.len() <= QS_HEADER && q.h.ends_with('…'));
-            assert!(q.q.len() <= QS_QUESTION && q.q.ends_with('…'));
+            assert!(q.h.len() <= limits::ASK_HEADER && q.h.ends_with('…'));
+            assert!(q.q.len() <= limits::ASK_QUESTION && q.q.ends_with('…'));
             for o in &q.o {
-                assert!(o.l.len() <= QS_LABEL && o.l.ends_with('…'));
+                assert!(o.l.len() <= limits::ASK_LABEL && o.l.ends_with('…'));
             }
         }
         let bytes = Envelope::new(1, Message::Attention(att))

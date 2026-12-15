@@ -73,6 +73,41 @@ Not touched: the standing rule (granted by its hash), a transcript (typed as sen
 chunks (offsets into the reader's text, which `broker::detail_text` already escapes). The watch
 copies each string the same way: never half a character, a cut one ends in "…", U+FFFD as the glyph.
 
+**The text capability** (`caps.tc`, key 12, proto 0.33, issue #28). The rules above are the watch's:
+its fonts and its buffers. A device with a larger screen or other fonts says what it draws and how
+long each field may be, and the daemon fits text to that device alone:
+
+```cddl
+text_caps = {
+  0 => charset,     ; cs     0 latin1 (the rules above), 1 unicode
+  ? 1 => 1..160,    ; title  attention.title (40)
+  ? 2 => 1..640,    ; text   attention.text (160)
+  ? 3 => 1..96,     ; opt    each of attention.opts (24)
+  ? 4 => 1..64,     ; ah     ask_q.h (16)
+  ? 5 => 1..640,    ; aq     ask_q.q (160)
+  ? 6 => 1..192,    ; al     ask_opt.l (48)
+  ? 7 => 1..480,    ; ad     ask_opt.d (120)
+  ? 8 => 1..128,    ; repo   session.repo (32)
+  ? 9 => 1..128,    ; br     session.br (32)
+  ? 10 => 1..320,   ; sum    session.sum (80)
+  ? 11 => 1..480    ; sq     session.q (120)
+}
+```
+
+- Each limit is UTF-8 bytes, at most four times its default (in parentheses, `limits::CEILING`); the
+  daemon clamps a larger one. A key left out keeps the default.
+- `cs = unicode`: the attention's title, text, options and `note` and the question's parts are tidied
+  (control characters dropped, whitespace collapsed) and cut, nothing else: no stand-ins, no folding,
+  no U+FFFD. The device draws what its fonts have.
+- A longer string is cut on a character boundary and ends in "…", as for the watch.
+- A device that raises its limits raises `max_msg` too. With `tc`, the questions of an attention fit
+  within max(3000, ¾ `max_msg`) bytes, descriptions shortened to half of `ad` and then dropped (§6e).
+- `attention.note` stays at most 120 bytes; only its charset follows `cs`.
+- Not covered yet, still watch-sized and Latin-1: `session.lp`, `er`, `qd`, `tool`, `mdl`, `rp`,
+  `attention.rule`, `detail`. A later key can add them.
+- The daemon reads `tc` only from a device that says minor 33 or later; a daemon before 0.33 skips
+  the key and sends the watch's text. A device without `tc` gets the watch's text exactly as before.
+
 ## 3. Handshake & lifecycle
 
 ```text
@@ -95,7 +130,7 @@ device                                 daemon
 
 ```cddl
 hello = {
-  proto: [uint, uint],             ; [major, minor] = [0, 32]
+  proto: [uint, uint],             ; [major, minor] = [0, 33]
   dev: { class: tstr,              ; "watch" | "desk" | "pad" | "sim" | ...
          board: tstr,              ; "m5stopwatch"
          fw: tstr,                 ; semver
@@ -109,8 +144,10 @@ hello = {
     feats: [* 0..8],               ; feature flags 0-8 only: a daemon before 0.25 reads them as a closed enum
     ? ext: { * tstr => uint },     ; key 9: an extension's own minor, by namespace
     ? feats_more: [* uint],        ; key 10: flags 9 and up (open list); a receiver unions it with feats
-    ? ql: [qn: 1..8, qo: 1..8]     ; key 11 (proto 0.32): the most questions per request and options per
+    ? ql: [qn: 1..8, qo: 1..8],    ; key 11 (proto 0.32): the most questions per request and options per
                                    ; question the device shows; absent = [4, 4] (§6e)
+    ? tc: text_caps                ; key 12 (proto 0.33): the characters the device draws and how much of
+                                   ; each text field it shows; absent = latin1 and the defaults (§2a)
   },
   ? batt: uint                     ; percent
 }
@@ -191,8 +228,17 @@ session = {
 - `sum` is the current step: `"<tool> · <argument>"` (the shell command's first line, a file's last two
   path components, a URL or a search pattern), ≤ 80 chars. The daemon sends it only when the device's
   privacy is not `meta`; otherwise the device sees `tool` alone.
-- `seen` is the daemon's: it becomes `false` when the session enters `done` or `error` and `true` on
-  `ack`, and every device gets the change.
+- `seen` is the daemon's: it becomes `false` when the session enters `done` or `error`, and every
+  device gets the change. It becomes `true` when:
+  - a device sends `ack`;
+  - the user types a prompt into the session (a Copilot app prompt that is another session's message,
+    a notification or a reminder does not count);
+  - presence ([PRESENCE.md](PRESENCE.md)) finds the session's terminal focused while the user is there,
+    when its turn ends or at a check every 5 s. On macOS only kitty reports focus, and a Copilot app
+    chat cannot be told apart, so app sessions become seen by `ack` or a prompt only.
+
+  The daemon keeps `true` across restarts (`~/.agentlink/seen.json`, for 30 days). A Copilot app session
+  it finds again is seen only if its log shows no turn that ended after the mark.
 - `n` counts `pretooluse` events since the last prompt; `ok` arrives with the matching `posttooluse`
   (false for a failed, denied or rejected tool). The device builds its step timeline (UI-V2 §4.5) from
   these two keys and `sum`.
@@ -419,7 +465,7 @@ usage { at, h5?, h5r?, h5o?, wk?, wkr?, wko? }      daemon → device (type 23)
 fw_begin { size, sha: bstr(32), ver?, patch? }   daemon → device (type 24); size 0 stops
 fw_patch { psize, base: bstr(32), bsize }        proto 0.21: the chunks carry a patch, not the image
 fw_chunk { off, data: bstr(≤ 2048) }             daemon → device (type 25)
-fw_ack   { st, next, msg? }                      device → daemon (type 26)
+fw_ack   { st, next, msg?, win? }                device → daemon (type 26)
 st: go 0 | done 1 | busy 2 | bad 3 | fail 4 | stopped 5
 ```
 
@@ -431,9 +477,14 @@ st: go 0 | done 1 | busy 2 | bad 3 | fail 4 | stopped 5
   with `next` = 0, or with the offset it already holds when a transfer of the same `sha` and `size` is open
   (resume after a dropped link). It answers `busy` (recording, low battery and not charging, another link
   updating it) or `bad` (does not fit, or this board cannot update itself) with a short `msg`.
-- The daemon then sends `fw_chunk`s in order from `next`, at most 4 unanswered. The device writes each chunk
-  whose `off` equals its `next` and acks `go` with the new `next`; a chunk at any other offset is not written,
-  and its ack carries the expected `next`, from which the daemon resends.
+- The daemon then sends `fw_chunk`s in order from `next`, at most `win` unanswered. The device sets `win` in the
+  `go` that answers `fw_begin` (new or resumed); without it the window is 4, and the daemon clamps it to 1..32
+  (the X4 reader asks for 16 over BLE, 4 over USB). No proto gate: an older daemon ignores the key and keeps 4.
+  The device writes each chunk whose `off` equals its `next` and acks `go` with the new `next`; one `go` may
+  answer several chunks (cumulative). A chunk at any other offset is not written, and its ack carries the
+  expected `next`, from which the daemon resends.
+- While the link stays up, the daemon waits up to 5 min for an answer (a BLE link can stall for minutes in a
+  bulk transfer without dropping) and then goes on from the device's next `go`; past that it stops the transfer.
 - After the last byte the device verifies the image (an app for this chip, the SHA-256, and a signature by
   the key the running firmware was signed with) and acks `done`, then restarts about a second later into
   the new image; or acks `bad` (refused) / `fail` (flash error) and keeps running the old one.
@@ -506,7 +557,8 @@ Until 2026-11-13 the daemon also held it through `start`/`work` until the turn e
   or label) or `dt` (text and number, ≤ 48 bytes). Choices also allow a typed "Other" (`ot`). A form with any
   other field type, more than 8 options on a question, or two fields with one question text, is left to the app.
   - *Typed drafts.* `kb_start { kid, sid, keys, rid, qi }` opens an answer keyboard for question `qi` of request
-    `rid`, starting from the question's draft, else `dt`, else empty. It types nothing into the terminal.
+    `rid`, starting from the question's draft, else `dt`, else empty, and sends the device that text as one
+    `kb_cands` (`seq` 0, `line` and `tl`, no `cands`). It types nothing into the terminal.
     `kb_send` is Done (no hold): the text becomes the draft and the keyboard closes; `kb_end` keeps the draft
     too, except with `arg` 1 (the earlier draft is left as it was). A `kb_start` for a request that is not open,
     or that belongs to another session, gets a `kb_cands` with `err: stale`; one for a question with no typed

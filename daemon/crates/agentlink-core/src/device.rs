@@ -8,6 +8,7 @@ use crate::focus::{FocusError, FocusTarget};
 use crate::module::{claims, Admit, Device, LinkInfo, PreHello, ToLink};
 use crate::registry::{now_unix, Route, Update};
 use crate::scroll::{Batch, Coalescer, RESULT_MIN_GAP};
+use crate::text::Field;
 use crate::trace::{Dir, Trace};
 use crate::transport::Link;
 use agentlink_proto::*;
@@ -49,6 +50,8 @@ struct Conn {
     linked: Option<crate::broker::Linked>,
     /// What this device shows of a request's questions (proto 0.32 `caps.ql`).
     shows: crate::broker::Shows,
+    /// How this device shows text (proto 0.33 `caps.tc`).
+    text: crate::text::TextProfile,
     /// The device modules, for the hooks before a hello (no module owns the link yet).
     modules: Modules,
     /// Who serves the link once its hello came, and what its hooks are told.
@@ -183,6 +186,12 @@ impl Conn {
                 s.er.take()
                     .map(|e| if e.is_empty() { e } else { "…".into() });
         }
+        // repo, branch, summary and question as long as this device shows them (proto 0.33 `caps.tc`)
+        let t = &self.text;
+        s.repo = s.repo.map(|v| t.session(v, Field::Repo));
+        s.br = s.br.map(|v| t.session(v, Field::Branch));
+        s.sum = s.sum.map(|v| t.session(v, Field::Summary));
+        s.q = s.q.map(|v| t.session(v, Field::Question));
         if self.privacy == Privacy::Meta {
             s.sum = None;
             // which pull request a session works on says what it works on
@@ -244,6 +253,12 @@ impl Conn {
             self.hidden.insert(s.sid);
         }
         self.hidden.contains(&s.sid)
+    }
+
+    /// `att` fit to this device's text profile (proto 0.33 `caps.tc`, [`crate::broker::Broker::refit`]).
+    fn refit(&self, shared: &CoreCtx, att: Attention) -> Attention {
+        let max_msg = self.hello.as_ref().map_or(0, |h| h.caps.max_msg);
+        shared.broker.refit(att, &self.text, max_msg)
     }
 
     /// Sends `msg`, after the held deltas so the device sees everything in order.
@@ -443,6 +458,8 @@ const KEYS_SEL_MINOR: u64 = 32;
 /// Question kinds, defaults and "Other" (`ask_q` keys 4-7), `caps.ql`, answer keyboards
 /// (`kb_start.rid` / `qi`), typed answers (`cmd answer.tx`) and `result.qi`: proto 0.32.
 const QUESTIONS_MINOR: u64 = 32;
+/// The device's charset and text limits (`caps.tc`, PROTOCOL.md §2a).
+const TEXT_MINOR: u64 = 33;
 
 /// `action_dictate` on an attention, and `dictate` naming its `rid`, need proto 0.8.
 const DICTATE_MINOR: u64 = 8;
@@ -546,6 +563,7 @@ pub async fn run_link(
         rids: HashSet::new(),
         linked: None,
         shows: crate::broker::Shows::OLD,
+        text: crate::text::TextProfile::DEFAULT,
         modules: shared.modules(),
         served: Served {
             info: info.clone(),
@@ -740,6 +758,10 @@ async fn handshake(
         None => c.linked = Some(shared.broker.link_as(shows)),
     }
     c.shows = shows;
+    c.text = match &hello.1.caps.tc {
+        Some(tc) if c.peer_minor >= TEXT_MINOR => crate::text::TextProfile::of(tc),
+        _ => crate::text::TextProfile::DEFAULT,
+    };
     c.deltas.clear(); // the snapshot below carries them
     c.hidden.clear();
     c.rids.clear(); // the welcome drops the device's cards; the pending ones are re-sent below
@@ -784,6 +806,7 @@ async fn handshake(
     .await?;
     // Requests still waiting for an answer: a device that connects now can still give it.
     for att in shared.broker.pending() {
+        let att = c.refit(shared, att);
         c.send(None, Message::Attention(att)).await?;
     }
     c.send_usage(shared.registry.usage()).await?;
@@ -927,7 +950,10 @@ async fn serve(
                         c.send(None, Message::Gone(Gone { sid })).await?
                     }
                 }
-                Ok(Update::Attention(a)) => c.send(None, Message::Attention(a)).await?,
+                Ok(Update::Attention(a)) => {
+                    let a = c.refit(shared, a);
+                    c.send(None, Message::Attention(a)).await?
+                }
                 Ok(Update::Clear(cl)) => c.send(None, Message::Clear(cl)).await?,
                 Ok(Update::Usage(u)) => c.send_usage(Some(u)).await?,
                 // Missed updates: the device has drifted, so send a full replacement.
@@ -976,6 +1002,7 @@ async fn resync(shared: &CoreCtx, c: &mut Conn) -> Result<()> {
         .await?;
     }
     for att in pending {
+        let att = c.refit(shared, att);
         c.send(None, Message::Attention(att)).await?;
     }
     c.send_usage(shared.registry.usage()).await
@@ -1158,15 +1185,25 @@ async fn handle(
                 Vec::new()
             };
             let started = vs.keys.start(&shared.term, &t, &kb, tiles).await;
-            if let (Some((rid, qi, text)), crate::keys::Started::Opened(_)) = (&answer, &started) {
-                vs.keys.answer(kb.kid, *rid, *qi, text);
-            }
-            match started {
-                // no list, or a device below 0.28: no message it cannot decode
-                crate::keys::Started::Opened(r) if !r.tiles.is_empty() => {
-                    c.send(None, Message::KbReplies(r)).await
+            let seeded = match (&answer, &started) {
+                (Some((rid, qi, text)), crate::keys::Started::Opened(_)) => {
+                    vs.keys.answer(kb.kid, *rid, *qi, text)
                 }
-                _ => Ok(()),
+                _ => None,
+            };
+            if let crate::keys::Started::Opened(r) = started {
+                // no list, or a device below 0.28: no message it cannot decode
+                if !r.tiles.is_empty() {
+                    c.send(None, Message::KbReplies(r)).await?;
+                }
+            }
+            // an answer keyboard shows the draft (or default) it starts from (spec 0.32 §2.3)
+            match seeded {
+                Some(mut k) => {
+                    keys_for_peer(c.peer_minor, &mut k);
+                    c.send(None, Message::KbCands(k)).await
+                }
+                None => Ok(()),
             }
         }
         Message::KbStroke(kb) => {
@@ -2423,6 +2460,7 @@ mod tests {
                 rids: HashSet::new(),
                 linked: None,
                 shows: crate::broker::Shows::OLD,
+                text: crate::text::TextProfile::DEFAULT,
                 modules: Modules::default(),
                 served: Served::default(),
                 hello: None,
@@ -2669,6 +2707,7 @@ mod tests {
                 rids: HashSet::new(),
                 linked: None,
                 shows: crate::broker::Shows::OLD,
+                text: crate::text::TextProfile::DEFAULT,
                 modules: Modules::default(),
                 served: Served::default(),
                 hello: None,
@@ -2692,6 +2731,7 @@ mod tests {
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
+            text: crate::text::TextProfile::DEFAULT,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -3072,6 +3112,127 @@ mod tests {
         d
     }
 
+    /// A hello at proto 0.`minor` that declares `tc` (proto 0.33).
+    fn hello_tc(minor: u64, tc: agentlink_proto::TextCaps) -> Vec<u8> {
+        let mut env = Envelope::from_bytes(&hello_with_minor("1.0.0", minor)).unwrap();
+        if let Message::Hello(h) = &mut env.msg {
+            h.caps.tc = Some(tc);
+            h.caps.max_msg = 8192;
+        }
+        env.to_bytes().unwrap()
+    }
+
+    fn unicode_tc() -> agentlink_proto::TextCaps {
+        agentlink_proto::TextCaps {
+            cs: agentlink_proto::Charset::Unicode,
+            title: Some(120),
+            text: Some(640),
+            opt: Some(96),
+            ah: None,
+            aq: None,
+            al: None,
+            ad: None,
+            repo: Some(64),
+            br: None,
+            sum: None,
+            sq: None,
+        }
+    }
+
+    /// A device that declares `caps.tc` (proto 0.33) gets the title, text and options as the agent
+    /// wrote them and as long as it says; one below 0.33, or without `tc`, gets them as before.
+    #[tokio::test]
+    async fn a_device_gets_text_as_its_caps_tc_says() {
+        use crate::broker::{Meaning, Request};
+        use crate::text::HIDDEN;
+        use std::time::Duration;
+        let shared = shared();
+        let title = "Запустить команду в репозитории agentlink".to_owned();
+        let text = format!("✨ {}", "x".repeat(300));
+        let opt = "Да, и не спрашивать снова для этой команды".to_owned();
+        let req = |sid| Request {
+            sid,
+            key: format!("claude:{sid}"),
+            tool: Some("Bash".into()),
+            kind: AttKind::Approval,
+            title: Some(title.clone()),
+            text: Some(text.clone()),
+            opts: vec![(opt.clone(), Meaning::Allow)],
+            ttl: Duration::from_secs(15),
+            focus_only: false,
+            dictate: false,
+            notice: false,
+            standing: None,
+            questions: Vec::new(),
+            review: None,
+            note: None,
+        };
+        let connect = |hello: Vec<u8>| {
+            let mut d = spawn_link(&shared);
+            d.to_daemon.send(hello).unwrap();
+            d
+        };
+        let mut big = connect(hello_tc(33, unicode_tc()));
+        let mut old = connect(hello_tc(32, unicode_tc()));
+        let mut plain = connect(hello_with_minor("1.0.0", 33));
+        for d in [&mut big, &mut old, &mut plain] {
+            d.next().await; // welcome
+            d.next().await; // snapshot
+        }
+        let (_rid, _wait) = shared.broker.open(req(1));
+        let att = |m: Message| match m {
+            Message::Attention(a) => a,
+            m => panic!("expected attention, got {m:?}"),
+        };
+        let a = att(big.next().await.msg);
+        assert_eq!(a.title.as_deref(), Some(title.as_str()));
+        assert_eq!(a.opts, Some(vec![opt.clone()]));
+        assert_eq!(
+            a.text.as_deref(),
+            Some(text.as_str()),
+            "640 bytes hold it all"
+        );
+        let full = crate::broker::detail_text(&text);
+        assert_eq!(
+            a.len,
+            Some(full.len() as u64),
+            "the reader's text spells out ✨"
+        );
+        for d in [&mut old, &mut plain] {
+            let a = att(d.next().await.msg);
+            assert_eq!(a.title, Some(format!("{HIDDEN} agentlink")));
+            assert!(a.text.as_ref().unwrap().len() <= agentlink_proto::limits::TEXT);
+            assert!(a.opts.as_ref().unwrap()[0].len() <= agentlink_proto::limits::OPTION);
+        }
+        // a device that links while it is open gets it fit too
+        let mut late = connect(hello_tc(33, unicode_tc()));
+        let a = loop {
+            if let Message::Attention(a) = late.next().await.msg {
+                break a;
+            }
+        };
+        assert_eq!(a.title.as_deref(), Some(title.as_str()));
+    }
+
+    #[test]
+    fn a_session_is_cut_as_its_device_says() {
+        let mut c = test_conn(33);
+        let mut s = Session::delta(1);
+        s.repo = Some("r".repeat(100));
+        s.sum = Some("s".repeat(300));
+        let out = c.for_peer(s.clone());
+        assert_eq!(out.repo.as_deref().map(|r| r.chars().count()), Some(32));
+        assert_eq!(out.sum.as_deref().map(|r| r.chars().count()), Some(80));
+        c.text = crate::text::TextProfile::of(&unicode_tc());
+        let out = c.for_peer(s);
+        assert_eq!(out.repo.as_deref().map(str::len), Some(64));
+        assert_eq!(
+            out.sum.as_deref().map(|r| r.chars().count()),
+            Some(80),
+            "sum not declared"
+        );
+    }
+
     fn rule_req() -> crate::broker::Request {
         let payload = json!({"tool_name": "Bash", "tool_input": {"command": "npm test"},
             "permission_suggestions": [
@@ -3375,6 +3536,7 @@ mod tests {
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
+            text: crate::text::TextProfile::DEFAULT,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -4111,6 +4273,7 @@ mod tests {
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
+            text: crate::text::TextProfile::DEFAULT,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -4151,6 +4314,7 @@ mod tests {
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
+            text: crate::text::TextProfile::DEFAULT,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -4266,6 +4430,72 @@ mod tests {
         assert_eq!(
             serde_json::to_value(wait.await.unwrap()).unwrap()["answers"],
             json!({"Env": "dev", "Note": "after lunch"})
+        );
+    }
+
+    /// Proto 0.32 §2.3: an answer keyboard opens on the question's stored draft, and the device is
+    /// sent it (`kb_cands` seq 0 with `line` and `tl`), whether or not it reuses its kid.
+    #[tokio::test]
+    async fn an_answer_keyboard_is_shown_the_draft_it_starts_from() {
+        let term = Arc::new(FakeTerm::default());
+        let shared = shared_typing(Arc::clone(&term));
+        let sid = add_session(&shared);
+        let (rid, _wait) = shared.broker.open(copilot_form(sid));
+        shared.broker.set_draft(rid, 1, "after lunch".into());
+        let keys = agentlink_keys::Layout::stopwatch_qwerty().to_packed();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (otx, mut out) = mpsc::unbounded_channel();
+        let mut c = Conn {
+            link: Box::new(ChanLink { rx, tx: otx }),
+            ..test_conn(QUESTIONS_MINOR)
+        };
+        let (vtx, _vrx) = mpsc::unbounded_channel();
+        let mut vs = VoiceState {
+            recs: HashMap::new(),
+            done: vtx,
+            keys: crate::keys::KeysLink::default(),
+        };
+        let (mut sc, mut inflight) = (ScrollState::default(), None);
+        for kid in [5, 5, 6] {
+            let start = Envelope::new(
+                1,
+                Message::KbStart(KbStart {
+                    kid,
+                    sid,
+                    keys: keys.clone(),
+                    rid: Some(rid),
+                    qi: Some(1),
+                }),
+            );
+            handle(&shared, &mut c, start, &mut sc, &mut inflight, &mut vs)
+                .await
+                .unwrap();
+            let mut shown = vec![];
+            while let Ok(b) = out.try_recv() {
+                if let Message::KbCands(k) = Envelope::from_bytes(&b).unwrap().msg {
+                    shown.push(k);
+                }
+            }
+            let [k] = shown.as_slice() else {
+                panic!("one kb_cands for kid {kid}, got {shown:?}")
+            };
+            assert_eq!(
+                (k.kid, k.seq, k.err, k.line.as_deref(), k.tl),
+                (kid, 0, None, Some("after lunch"), Some(11))
+            );
+            // the device closes it keeping the draft, then opens it again
+            let end = Envelope::new(
+                2,
+                Message::Cmd(type_cmd_of(CmdOp::KbEnd, sid, Some(0), None)),
+            );
+            handle(&shared, &mut c, end, &mut sc, &mut inflight, &mut vs)
+                .await
+                .unwrap();
+            while out.try_recv().is_ok() {}
+        }
+        assert!(
+            term.sent.lock().unwrap().is_empty(),
+            "an answer types nothing"
         );
     }
 
@@ -4768,6 +4998,7 @@ mod tests {
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
+            text: crate::text::TextProfile::DEFAULT,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -4800,6 +5031,7 @@ mod tests {
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
+            text: crate::text::TextProfile::DEFAULT,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -4843,6 +5075,7 @@ mod tests {
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
+            text: crate::text::TextProfile::DEFAULT,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,

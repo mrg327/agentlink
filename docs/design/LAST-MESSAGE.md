@@ -188,7 +188,10 @@ runs `copilot --server` with no terminal, and its hooks have no field for a tool
   (`{"Which color?":"Blue"}`, or `{"answer": …}` for dictated text). The tool never runs, so the app shows no
   question. Checked live: the agent read the reason as the answer and went on.
 - **Held only with no terminal and a watch linked.** Otherwise the daemon answers "no decision" at once and the
-  terminal path runs as before. The answer window applies (ANSWER-WINDOW.md); silence prints nothing and the
+  terminal path runs as before. One exception: in a terminal, a form with a field that cannot be typed in (a
+  multi-select) is held too when a linked device can show it (proto 0.32), since the terminal path could only show
+  "answer on the PC". The terminal draws the form only after the hold ends, so it waits at most the answer window;
+  if nobody answers on the device, the terminal asks and the device shows a card that points there. The answer window applies (ANSWER-WINDOW.md); silence prints nothing and the
   app asks as usual. `agentlink hooks install copilot` gives `preToolUse` `timeoutSec` 330, as for
   `permissionRequest`; Copilot lets a timed-out hook through, so an older install only shortens the wait.
 - **What the watch can answer.** One to four fields, each with one to four choices (`enum`, `oneOf` titles,

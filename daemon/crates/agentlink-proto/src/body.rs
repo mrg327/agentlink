@@ -76,6 +76,8 @@ pub struct Caps {
     pub ext: Option<std::collections::BTreeMap<String, u64>>,
     /// The most questions per request and options per question the device shows (proto 0.32).
     pub ql: Option<[u64; 2]>,
+    /// The characters the device draws and its text limits (proto 0.33).
+    pub tc: Option<TextCaps>,
 }
 
 /// `caps` as it is on the wire, with the flags in their two keys.
@@ -115,6 +117,9 @@ struct CapsWire {
     #[n(11)]
     #[serde(skip_serializing_if = "Option::is_none")]
     ql: Option<[u64; 2]>,
+    #[n(12)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tc: Option<TextCaps>,
 }
 
 impl From<&Caps> for CapsWire {
@@ -132,6 +137,7 @@ impl From<&Caps> for CapsWire {
             ext: c.ext.clone(),
             feats_more: c.feats.more.clone().map(FeatList),
             ql: c.ql,
+            tc: c.tc.clone(),
         }
     }
 }
@@ -150,6 +156,7 @@ impl From<CapsWire> for Caps {
             feats: Feats::from_wire(w.feats.0, w.feats_more.map(|l| l.0)),
             ext: w.ext,
             ql: w.ql,
+            tc: w.tc,
         }
     }
 }
@@ -273,6 +280,25 @@ impl<'b, C> Decode<'b, C> for FeatList {
             .map(FeatList)
     }
 }
+body!(
+    /// `caps.tc` (proto 0.33): the characters the device draws and, per text field, the most UTF-8
+    /// bytes it shows. A field left out keeps its default (`limits`); each is at most
+    /// [`crate::limits::CEILING`] times it.
+    TextCaps {
+        #[n(0)] cs: Charset,
+        #[n(1)] #[serde(skip_serializing_if = "Option::is_none")] title: Option<u64>,
+        #[n(2)] #[serde(skip_serializing_if = "Option::is_none")] text: Option<u64>,
+        #[n(3)] #[serde(skip_serializing_if = "Option::is_none")] opt: Option<u64>,
+        #[n(4)] #[serde(skip_serializing_if = "Option::is_none")] ah: Option<u64>,
+        #[n(5)] #[serde(skip_serializing_if = "Option::is_none")] aq: Option<u64>,
+        #[n(6)] #[serde(skip_serializing_if = "Option::is_none")] al: Option<u64>,
+        #[n(7)] #[serde(skip_serializing_if = "Option::is_none")] ad: Option<u64>,
+        #[n(8)] #[serde(skip_serializing_if = "Option::is_none")] repo: Option<u64>,
+        #[n(9)] #[serde(skip_serializing_if = "Option::is_none")] br: Option<u64>,
+        #[n(10)] #[serde(skip_serializing_if = "Option::is_none")] sum: Option<u64>,
+        #[n(11)] #[serde(skip_serializing_if = "Option::is_none")] sq: Option<u64>,
+    }
+);
 body!(DisplayCaps {
     #[n(0)]
     shape: DispShape,
@@ -806,6 +832,9 @@ body!(FwAck {
     /// Bytes received and written so far: the offset the device wants next.
     #[n(1)] next: u64,
     #[n(2)] #[serde(skip_serializing_if = "Option::is_none")] msg: Option<String>,
+    /// Only in the `go` that answers `fw_begin`: at most this many chunks may be sent past `next`
+    /// (absent: 4).
+    #[n(3)] #[serde(skip_serializing_if = "Option::is_none")] win: Option<u64>,
 });
 
 // ── agent graph (proto 0.22, GRAPH.md) ──
