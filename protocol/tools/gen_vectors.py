@@ -1503,6 +1503,11 @@ VECTORS = {
         {"t": "fw_ack", "id": 40, "re": 31, "b": {"st": "go", "next": 6144}},
         env("fw_ack", 40, {0: 0, 1: 6144}, re_=31),
     ),
+    "fw_ack_go_win": (
+        "Device answers fw_begin: start at 0, and keep up to 16 chunks unanswered",
+        {"t": "fw_ack", "id": 42, "re": 30, "b": {"st": "go", "next": 0, "win": 16}},
+        env("fw_ack", 42, {0: 0, 1: 0, 3: 16}, re_=30),
+    ),
     "fw_ack_bad": (
         "Device refuses the finished image: its signature does not match the running firmware's key",
         {
