@@ -232,7 +232,9 @@ keys to `inbox.rs` instead: they build a line there, and Enter sends it. Copilot
 - **Final message.** Copilot can start `agentStop` before the turn's last events reach `events.jsonl`.
   The hook therefore reads the transcript again for up to 1 s. Before this, a desktop turn often had no
   last message, and the done banner opened an empty one.
-- **Limits.** Copilot ends a turn anyway after 8 blocks in a row. Remote sessions are not covered.
+- **Limits.** Copilot ends a turn after 8 `agentStop` blocks in a row. The daemon hands a reply to at most
+  `inbox::STOP_BLOCKS` (7) in a row, counted until a stop without `stop_hook_active`. Past that it lets the turn end
+  (`skipped`, `block cap`), and the reply wakes the idle session through the app. Remote sessions are not covered.
   Sessions that started before `agentlink hooks install copilot` keep their old hook timeouts until
   they restart.
 
