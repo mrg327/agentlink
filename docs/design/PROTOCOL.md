@@ -191,8 +191,17 @@ session = {
 - `sum` is the current step: `"<tool> · <argument>"` (the shell command's first line, a file's last two
   path components, a URL or a search pattern), ≤ 80 chars. The daemon sends it only when the device's
   privacy is not `meta`; otherwise the device sees `tool` alone.
-- `seen` is the daemon's: it becomes `false` when the session enters `done` or `error` and `true` on
-  `ack`, and every device gets the change.
+- `seen` is the daemon's: it becomes `false` when the session enters `done` or `error`, and every
+  device gets the change. It becomes `true` when:
+  - a device sends `ack`;
+  - the user types a prompt into the session (a Copilot app prompt that is another session's message,
+    a notification or a reminder does not count);
+  - presence ([PRESENCE.md](PRESENCE.md)) finds the session's terminal focused while the user is there,
+    when its turn ends or at a check every 5 s. On macOS only kitty reports focus, and a Copilot app
+    chat cannot be told apart, so app sessions become seen by `ack` or a prompt only.
+
+  The daemon keeps `true` across restarts (`~/.agentlink/seen.json`, for 30 days). A Copilot app session
+  it finds again is seen only if its log shows no turn that ended after the mark.
 - `n` counts `pretooluse` events since the last prompt; `ok` arrives with the matching `posttooluse`
   (false for a failed, denied or rejected tool). The device builds its step timeline (UI-V2 §4.5) from
   these two keys and `sum`.

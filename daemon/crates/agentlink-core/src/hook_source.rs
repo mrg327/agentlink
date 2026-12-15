@@ -88,6 +88,9 @@ pub(crate) fn rediscover(registry: &Registry, root: &std::path::Path, alive: imp
             p.summary = Some(step_summary(&tool, &json!({ "toolArgs": a.args })));
             p.tool = Some(tool);
         }
+        // seen since its last turn ended, as kept across the restart (a later turn is unread)
+        p.seen =
+            Some(a.doing == copilot_state::Doing::Resting && registry.seen_since(&key, a.ended_ms));
         let fallback = o.cwd.as_deref().and_then(repo_of);
         p.repo = o.ws.name.or_else(|| o.ws.repo.clone()).or(fallback);
         p.branch = o.ws.repo;
@@ -105,6 +108,38 @@ pub(crate) fn rediscover(registry: &Registry, root: &std::path::Path, alive: imp
             ctx,
         });
     }
+}
+
+/// How often sessions not yet seen are checked against the window the user is looking at.
+const SEEN_EVERY: Duration = Duration::from_secs(5);
+
+/// Marks session `sid` seen when presence says its window is in front of the user (presence.rs:
+/// on macOS that is a kitty terminal only; a Copilot app chat cannot be told apart).
+async fn mark_if_focused(registry: Arc<Registry>, sid: u64) {
+    let Some(ctx) = registry.host_ctx(sid) else {
+        return;
+    };
+    let (here, ..) = crate::presence::global().here_async(Some(ctx)).await;
+    if here == crate::presence::Here::Focused {
+        registry.mark_seen(sid);
+    }
+}
+
+/// Whether a prompt is the user's own: the Copilot app also submits messages from other sessions,
+/// notifications and reminders as prompts. A hook without the prompt text counts as the user's.
+fn typed_by_user(payload: &Value) -> bool {
+    let Some(text) = payload["prompt"].as_str() else {
+        return true;
+    };
+    let text = text.trim_start();
+    let text = text.strip_prefix("[[PLAN]]").unwrap_or(text).trim_start();
+    ![
+        "<cross_session_message",
+        "<system_notification",
+        "<system_reminder",
+    ]
+    .iter()
+    .any(|tag| text.starts_with(tag))
 }
 
 pub struct HookSource {
@@ -172,6 +207,16 @@ impl AgentSource for HookSource {
             rediscover(&env.registry, &root, copilot_state::pid_alive);
         }
         remote::spawn_remote_socket(&self.remote_socket, env.clone());
+        let reg = Arc::clone(&env.registry);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(SEEN_EVERY);
+            loop {
+                tick.tick().await;
+                for (sid, _) in reg.unseen() {
+                    mark_if_focused(Arc::clone(&reg), sid).await;
+                }
+            }
+        });
         let reg = Arc::clone(&env.registry);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(PRUNE_EVERY);
@@ -354,7 +399,20 @@ where
             to_session_event(&v, &via)
         };
         if let Some(ev) = ev {
+            let finished = match &ev {
+                SessionEvent::Update { key, patch, .. }
+                    if via == Via::Local
+                        && matches!(patch.state, Some(SessState::Done | SessState::Error)) =>
+                {
+                    Some(key.clone())
+                }
+                _ => None,
+            };
             registry.apply(ev);
+            // a turn that ends in front of the user is read as it ends
+            if let Some(sid) = finished.and_then(|k| registry.sid_of(&k)) {
+                tokio::spawn(mark_if_focused(Arc::clone(registry), sid));
+            }
         }
         if let Some(crate::copilot_desktop::Verdict::Pass(_)) = verdict {
             if v["await"]["wait_ms"].as_u64().is_some() {
@@ -931,6 +989,9 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
             p.turn = Turn::Prompt;
             p.last = LastMsg::Clear; /* it described a turn that is over */
             p.error = Some(String::new()); /* so did the last turn's error */
+            if typed_by_user(payload) {
+                p.seen = Some(true); /* they were there to type it */
+            }
         }
         "posttooluse" | "posttoolusefailure" => {
             p.state = Some(SessState::Work);
@@ -1502,6 +1563,108 @@ mod tests {
         assert_eq!(reg.sid_of("copilot:app3"), None);
         assert_eq!(reg.snapshot().len(), 2);
         std::fs::remove_dir_all(state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn seen_follows_the_users_prompts_and_outlives_a_restart() {
+        let home = std::env::temp_dir().join(format!("agentlink-seen-{}", std::process::id()));
+        let state = home.join("session-state");
+        let file = home.join("seen.json");
+        std::fs::create_dir_all(&home).unwrap();
+        let me = std::process::id();
+        let hook = |id: &str, event: &str, prompt: Option<&str>| {
+            let mut payload = json!({"sessionId": id, "cwd": "/w"});
+            if let Some(p) = prompt {
+                payload["prompt"] = json!(p);
+            }
+            to_session_event(
+                &json!({"agent": "copilot", "event": event, "payload": payload}),
+                &Via::Local,
+            )
+            .unwrap()
+        };
+        let seen = |reg: &Registry, key: &str| {
+            let sid = reg.sid_of(key).unwrap();
+            reg.snapshot()
+                .into_iter()
+                .find(|s| s.sid == sid)
+                .unwrap()
+                .seen
+        };
+
+        let reg = Registry::new(Trace::null());
+        reg.persist_seen(file.clone());
+        reg.apply(hook(
+            "typed",
+            "userPromptSubmitted",
+            Some("[[PLAN]] fix it"),
+        ));
+        assert_eq!(seen(&reg, "copilot:typed"), Some(true), "they typed it");
+        let relayed = "\n<cross_session_message>\nfrom_session_id: x";
+        reg.apply(hook("relayed", "userPromptSubmitted", Some(relayed)));
+        assert_eq!(
+            seen(&reg, "copilot:relayed"),
+            Some(false),
+            "another session sent it"
+        );
+        reg.apply(hook("typed", "agentStop", None));
+        assert_eq!(
+            seen(&reg, "copilot:typed"),
+            Some(false),
+            "the reply is unread"
+        );
+        reg.mark_seen(reg.sid_of("copilot:typed").unwrap()).unwrap();
+        assert_eq!(seen(&reg, "copilot:typed"), Some(true));
+        reg.apply(hook("relayed", "agentStop", None));
+        let unseen: Vec<u64> = reg.unseen().into_iter().map(|(sid, _)| sid).collect();
+        assert_eq!(unseen, [reg.sid_of("copilot:relayed").unwrap()]);
+
+        // the daemon restarts: "typed" rests after the turn its mark covers, "relayed" was never
+        // seen, and "later" was seen before a turn that ended after the mark
+        reg.apply(hook("later", "userPromptSubmitted", Some("go")));
+        drop(reg);
+        let end = |at: &str| {
+            format!("{{\"type\":\"assistant.turn_end\",\"data\":{{}},\"timestamp\":\"{at}\"}}\n")
+        };
+        for (id, at) in [
+            ("typed", "2020-01-01T00:00:00Z"),
+            ("relayed", "2020-01-01T00:00:00Z"),
+            ("later", "2999-01-01T00:00:00Z"),
+        ] {
+            let d = state.join(id);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("events.jsonl"), end(at)).unwrap();
+            std::fs::write(
+                d.join("workspace.yaml"),
+                "cwd: /w\nlast_client_name: github/autopilot\n",
+            )
+            .unwrap();
+            std::fs::write(d.join(format!("inuse.{me}.lock")), "").unwrap();
+        }
+        let reg = Registry::new(Trace::null());
+        reg.persist_seen(file.clone());
+        rediscover(&reg, &state, |pid| pid == me);
+        assert_eq!(seen(&reg, "copilot:typed"), Some(true), "still read");
+        assert_eq!(seen(&reg, "copilot:relayed"), Some(false));
+        assert_eq!(
+            seen(&reg, "copilot:later"),
+            Some(false),
+            "a later turn is unread"
+        );
+
+        // a session not found again takes its mark at its first hook
+        let reg = Registry::new(Trace::null());
+        reg.persist_seen(file);
+        reg.apply(hook("typed", "preToolUse", None));
+        assert_eq!(seen(&reg, "copilot:typed"), Some(true));
+        reg.apply(hook("typed", "sessionEnd", None));
+        reg.apply(hook("typed", "preToolUse", None));
+        assert_eq!(
+            seen(&reg, "copilot:typed"),
+            Some(false),
+            "an ended session forgets it"
+        );
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

@@ -160,6 +160,8 @@ pub(crate) struct Activity {
     pub doing: Doing,
     pub tool: Option<String>,
     pub args: serde_json::Value,
+    /// When the last turn ended (unix ms), if the tail ends at rest after one.
+    pub ended_ms: Option<i64>,
 }
 
 /// How much of the end of `events.jsonl` is read: the log can run to many MB.
@@ -227,7 +229,15 @@ fn activity_of(log: &str) -> Activity {
             | "session.task_complete"
             | "abort"
             | "session.shutdown"
-            | "session.error" => return Activity::default(),
+            | "session.error" => {
+                return Activity {
+                    ended_ms: e["timestamp"]
+                        .as_str()
+                        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                        .map(|t| t.timestamp_millis()),
+                    ..Activity::default()
+                };
+            }
             _ => continue,
         };
         decided = true;
@@ -502,6 +512,14 @@ mod tests {
         let ask = ev("tool.execution_start", r#"{"toolName":"ask_user"}"#);
         assert_eq!(doing(&format!("{start}{ask}")), Doing::Question);
         assert_eq!(doing(&hook), Doing::Resting, "no turn in the tail");
+        assert_eq!(activity_of(&end).ended_ms, None, "no readable time");
+        let timed =
+            r#"{"type":"assistant.turn_end","data":{},"timestamp":"2026-12-07T19:40:08.622Z"}"#;
+        assert_eq!(
+            activity_of(&format!("{start}{timed}\n{hook}")).ended_ms,
+            Some(1_796_672_408_622)
+        );
+        assert_eq!(activity_of(&format!("{timed}\n{start}")).ended_ms, None);
         assert_eq!(doing("{}\nnot json"), Doing::Resting);
     }
 
