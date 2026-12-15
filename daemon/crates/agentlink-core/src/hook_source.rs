@@ -94,6 +94,7 @@ pub(crate) fn rediscover(registry: &Registry, root: &std::path::Path, alive: imp
         let fallback = o.cwd.as_deref().and_then(repo_of);
         p.repo = o.ws.name.or_else(|| o.ws.repo.clone()).or(fallback);
         p.branch = o.ws.repo;
+        copilot_gauges(&mut p, &o.dir, chrono::Utc::now().timestamp_millis());
         let ctx = HostCtx {
             cwd: o.cwd,
             inbox: Some(key.clone()),
@@ -981,6 +982,15 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
         return None;
     }
     if event == "sessionend" {
+        if agent_name == "copilot" && *via == Via::Local {
+            let ctx = host_ctx(v, cwd);
+            let sid = payload["sessionId"].as_str();
+            if let Some(dir) =
+                sid.and_then(|sid| copilot_state::dir(&copilot_state::root(&ctx.env)?, sid))
+            {
+                crate::copilot_log::forget(&dir);
+            }
+        }
         return Some(SessionEvent::End { key });
     }
 
@@ -1089,6 +1099,9 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
                 _ => return None,
             }
         }
+        // Copilot's own log moves the gauges on (copilot_log.rs): a compaction empties the context,
+        // a sub-agent's run fills it
+        "precompact" | "subagentstart" | "subagentstop" if agent_name == "copilot" => {}
         _ => return None,
     }
     if let Some(name) = sub_agent {
@@ -1117,10 +1130,17 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
     if agent_name == "copilot" && *via == Via::Local {
         let sid = parent_of(v).or_else(|| payload["sessionId"].as_str());
         let dir = sid.and_then(|sid| copilot_state::dir(&copilot_state::root(&ctx.env)?, sid));
-        if let Some((dir, ws)) = dir.and_then(|d| Some((d.clone(), copilot_state::read(&d)?))) {
+        if let Some((dir, ws)) = dir
+            .as_ref()
+            .and_then(|d| Some((d.clone(), copilot_state::read(d)?)))
+        {
             p.repo = ws.name.or_else(|| ws.repo.clone()).or(p.repo);
             p.branch = ws.repo.or(p.branch);
             ctx.state = Some(dir);
+        }
+        // the gauges and the done summary, from Copilot's own log (issue 22)
+        if let Some(dir) = &dir {
+            copilot_gauges(&mut p, dir, chrono::Utc::now().timestamp_millis());
         }
     }
     if agent_name == "copilot" && *via == Via::Local && v["tty"].is_null() {
@@ -1132,6 +1152,19 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
         patch: p,
         ctx,
     })
+}
+
+/// Fills a Copilot session's permission mode, context fill and model from its `events.jsonl`
+/// (`copilot_log.rs`), and a turn that ends (done, error) with its done summary as of `now_ms`.
+fn copilot_gauges(p: &mut SessionPatch, dir: &std::path::Path, now_ms: i64) {
+    let Some(g) = crate::copilot_log::gauges(dir) else {
+        return;
+    };
+    p.pm = p.pm.or(g.pm);
+    p.gauges = Some(g.readout);
+    if matches!(p.state, Some(SessState::Done | SessState::Error)) {
+        p.done = crate::copilot_log::summary(dir, now_ms);
+    }
 }
 
 /// The text of the error that ended a turn: Claude Code's `StopFailure` carries the API error string
@@ -1676,6 +1709,62 @@ mod tests {
             Some(false),
             "an ended session forgets it"
         );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_copilot_session_fills_its_gauges_and_done_summary_from_its_log() {
+        let home = std::env::temp_dir().join(format!("agentlink-hs-log-{}", std::process::id()));
+        let dir = home.join("session-state/cs1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("events.jsonl");
+        let lines = [
+            json!({"type": "session.start", "data": {"selectedModel": "claude-opus-5.5"}}),
+            json!({"type": "session.permissions_changed", "data": {"allowAllPermissions": true}}),
+            json!({"type": "user.message", "data": {"content": "go"},
+                "timestamp": "2026-12-15T20:00:00.000Z"}),
+            json!({"type": "session.usage_record", "data": {"usage": {"model": "claude-opus-5.5",
+                "modelDisplayName": "Claude Opus 5.5", "inputTokens": 50_000,
+                "maxPromptTokens": 200_000, "interactionType": "conversation-agent"}}}),
+            json!({"type": "tool.execution_complete", "data": {"toolCallId": "t1",
+                "success": true, "fileEdits": [{"path": "/r/a.rs", "kind": "edit"}],
+                "result": {"detailedContent": "--- a\n+++ b\n@@ -1,2 +1,3 @@\n+x\n-y\n+z\n w\n"}}}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&log, text).unwrap();
+        let env = json!({"COPILOT_HOME": home.to_str().unwrap()});
+        let line = |event: &str| {
+            json!({"agent": "copilot", "event": event, "env": env, "tty": "/dev/ttys001",
+                "payload": {"sessionId": "cs1", "cwd": "/nonexistent/r"}})
+        };
+        let reg = Registry::new(Trace::null());
+        let apply = |event: &str| reg.apply(to_session_event(&line(event), &Via::Local).unwrap());
+        apply("userPromptSubmitted");
+        let s = &reg.snapshot()[0];
+        assert_eq!((s.ctx, s.mdl.as_deref()), (Some(25), Some("Opus 5.5")));
+        assert_eq!(
+            s.pm,
+            Some(agentlink_proto::PermMode::Bypass),
+            "allow-all asks for nothing"
+        );
+        assert_eq!(s.fc, None, "no summary while the turn runs");
+        // a compaction hook reads the emptied context
+        let mut more = std::fs::read_to_string(&log).unwrap();
+        more += &format!(
+            "{}\n",
+            json!({"type": "session.compaction_complete", "data": {"success": true}})
+        );
+        std::fs::write(&log, &more).unwrap();
+        apply("preCompact");
+        assert_eq!(reg.snapshot()[0].ctx, Some(agentlink_proto::CTX_UNKNOWN));
+        apply("agentStop");
+        let s = &reg.snapshot()[0];
+        assert_eq!(s.st, Some(SessState::Done));
+        assert_eq!((s.fc, s.la, s.lr), (Some(1), Some(2), Some(1)));
+        assert!(s.dur.is_some());
+        // the next prompt clears it
+        apply("userPromptSubmitted");
+        assert_eq!(reg.snapshot()[0].fc, None);
         std::fs::remove_dir_all(home).unwrap();
     }
 
