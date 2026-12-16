@@ -111,6 +111,8 @@ hello = {
     ? feats_more: [* uint],        ; key 10: flags 9 and up (open list); a receiver unions it with feats
     ? ql: [qn: 1..8, qo: 1..8]     ; key 11 (proto 0.32): the most questions per request and options per
                                    ; question the device shows; absent = [4, 4] (§6e)
+    ? rich: rich_caps              ; key 13 (proto 0.35): the last message as markdown with images (§6l);
+                                   ; key 12 is caps.tc (0.33)
   },
   ? batt: uint                     ; percent
 }
@@ -283,7 +285,7 @@ The device must show approve/deny **only if** they are in `acts`. The daemon inc
 
 ```cddl
 cmd = {
-  op: "focus"/"ack"/"snooze"/"approve"/"deny"/"reply"/"cancel"/"detail"/"notify_done"/"quiet"/"scroll"/"type"/"dictate"/"kb_pick"/"kb_del"/"kb_send"/"kb_end"/"rerun"/"unqueue"/"answer"/"pointer"/"graph"/"review"/"view",
+  op: "focus"/"ack"/"snooze"/"approve"/"deny"/"reply"/"cancel"/"detail"/"notify_done"/"quiet"/"scroll"/"type"/"dictate"/"kb_pick"/"kb_del"/"kb_send"/"kb_end"/"rerun"/"unqueue"/"answer"/"pointer"/"graph"/"review"/"view"/"blob",
   ? sid: uint,
   ? rid: uint,               ; required for approve/deny/reply
   ? arg: uint / tstr / scroll_arg,  ; snooze minutes (the watch sends 30), reply option index,
@@ -295,6 +297,7 @@ cmd = {
   ? picks: [1*4 uint],       ; with answer (proto 0.18, key 7): per question, the options picked (bit mask)  ┐ §6e
   ? aids: [1*4 uint],        ; with answer (key 8): per question, the recording of a free answer, 0 = none  ┘
   ? ptr: pointer_arg         ; with pointer (proto 0.20, key 9): move / click / scroll (§6g)
+  ? bl: blob_arg             ; with blob (proto 0.35, key 11): which image of the last message (§6l)
 }
 scroll_arg = { unit: "lines"/"pages"/"to_end", delta: int, ? seq: uint }   ; delta < 0 = up (older); to_end: sign = top / bottom
 result = { ok: bool, ? err: "stale"/"denied"/"unsupported"/"no_window"/"timeout", ? msg: tstr, ? pos: scroll_pos }
@@ -336,6 +339,8 @@ scroll_pos = { lines_above: uint, at_bottom: bool, ? total: uint, ? preview: tst
   below 0.30.
 - `view` (proto 0.34, §6k): `{sid}`, the user selected or opened session `sid` on this device; the other
   devices follow it. `ok`, or `stale` for a session that is gone.
+- `blob` (proto 0.35, §6l): `{sid, bl: {lm, id, ?off}}` asks for image `id` of session `sid`'s last message
+  `lm` from byte `off`; answered with `blob` chunks, then a `result`.
 - `graph` (proto 0.22, §6h): `{sid}` asks for session `sid`'s agent graph. The daemon answers with one `graph`
   message (`re` = the cmd's id); `stale` for a session that is gone, `unsupported` from a device below 0.22.
 - `approve` with `rh` (proto 0.13, [STANDING-RULES.md](STANDING-RULES.md)): approve, and have the hook pass the
@@ -680,6 +685,62 @@ sel (29) { 0: sid, ?1: by, ?2: uid: bstr .size 8 }   daemon → device   sid 0 =
 - **State.** The daemon keeps one selection in memory, not on disk; a restart forgets it. `agentlink status`
   prints it (`selected: #sid by class uid`, JSON key `selected`). A device below 0.34 never gets `sel` and
   behaves as before. 0.33 is the text capability (`caps.tc`, key 12).
+
+## 6l. Rich last messages (proto 0.35, [LAST-MESSAGE.md](LAST-MESSAGE.md) §5)
+
+A device with room to draw (the SmartiPi reader) takes the agent's last message as markdown, with the images the
+turn showed. It opts in with `caps.rich`; every other device (the StopWatch) gets what it got at 0.34, byte for
+byte: the cleaned plain text of §6e.
+
+```text
+hello caps  ? 13 => rich_caps
+rich_caps = { 0 md_max: uint,            ; markdown bytes; 0 = 16384, clamped to 65536
+              ? 1 att_max: uint,         ; bytes per image; absent = 262144, clamped to 1048576
+              ? 2 att_n: uint,           ; images per message; absent = 4, clamped to 8
+              ? 3 types: [0*8 tstr] }    ; mime types drawn; absent = png, jpeg, gif, webp (svg only if listed)
+session     ? 40 lf: uint                ; with lm: 0 plain, 1 markdown
+            ? 41 lx: [0*8 att]           ; with lm: the images this device takes; [] = none
+att       = { 0 id: tstr, 1 type: tstr, 2 size: uint, ? 3 alt: tstr, ? 4 w: uint, ? 5 h: uint }
+cmd         { 0: 24 (blob), 1: sid, 11 bl: { 0 lm: uint, 1 id: tstr, ? 2 off: uint } }   device → daemon
+blob (30) { 0 sid, 1 lm, 2 id: tstr, 3 off, 4 total, 5 type: tstr, 6 data: bstr }       daemon → device
+```
+
+| Example (CBOR diagnostic, vectors in `protocol/vectors/base/`) | |
+|---|---|
+| `hello_rich` | `caps` … `13: {0: 16384, 1: 262144, 2: 4, 3: ["image/png", "image/jpeg", "image/webp", "image/svg+xml"]}` |
+| `session_last_message_rich` | `{…, 36: 8, 37: 412, 38: "…", 40: 1, 41: [{0: "a1", 1: "image/png", 2: 48213, 3: "Stage diagram", 4: 640, 5: 360}]}` |
+| `cmd_blob` | `{0: 8, 1: 32, 3: {0: 24, 1: 3, 11: {0: 8, 1: "a1"}}}` |
+| `blob` | `{0: 30, 1: 66, 3: {0: 3, 1: 8, 2: "a1", 3: 0, 4: 48213, 5: "image/png", 6: h'89504e470d0a1a0a'}}` |
+
+- **Gate.** Keys 40-41 go only to a device with proto ≥ 0.35 **and** `caps.rich`; `cmd blob` from any other device
+  is `unsupported`. Send `caps.rich` only to a daemon ≥ 0.35: an older one rejects the unknown key. Raise `max_msg`
+  with it (the Pi sends 16384).
+- **Session keys.** `lf` and `lx` ride with `lm`: on the delta that enters done, and on the snapshot. A new
+  prompt clears them with `lf` 0, `lx` []. `lx` lists only what the device takes: a type in its `types`, within
+  `att_max`, the first `att_n`. Ids are the same for every device (`a1`, `a2`, … in the order the message shows
+  them), so a filtered list may skip one. `w`/`h` are pixels, when the daemon could read them from the header.
+- **Markdown.** `cmd detail {sid, arg: off}` without a rid (§6e) answers the raw markdown instead of the cleaned
+  text, in the same `detail` chunks (≤ 1024 bytes, UTF-8 boundaries, `lm` set, `total` = the markdown's length),
+  cut at `md_max` with "…". An image the device takes is written `![alt](al:<id>)`; any other image, and a
+  reference the daemon refused, is its alt text only. No path ever reaches the device. Images the turn published
+  without referring to them in the text are added at the end, each in its own paragraph. Code fences, Mermaid and
+  chart fences included, are left as text for the device to draw.
+- **Images.** `cmd blob` answers `blob` chunks of `data` ≤ `max_msg` − 256 bytes (at least 256), in order from `off`
+  to `total`, then a `result` (`re` = the cmd's id). Chunks carry no `re`, like `detail` chunks; keep one only for
+  the `sid`, `lm` and `id` asked, at the offset reached. `type` is repeated in every chunk. Errors:
+  - `stale`: no last message, `lm` is not the current message ("message moved on"), or the file changed or
+    went since ("gone");
+  - `denied`: privacy `meta`, an id the device does not take or does not exist, `off` past `total`, no `sid` or `bl`;
+  - `unsupported`: below 0.35 or no `caps.rich`.
+- **Sources.** A `![alt](path)` in the agent's text, relative to the session's directory; for Copilot also the
+  turn's `session.binary_asset` images (inline bytes) and `publish_chat_update` image attachments. Claude Code
+  and pi: markdown and `![](path)` only. URLs are not fetched (they stay text).
+- **Security.** A file must resolve, after symlinks, inside the session's directory (not `/` or the home
+  directory itself) or its Copilot `~/.copilot/session-state/<sid>/files`; a remote session's files are never
+  read. Its type is read from its magic bytes (png, jpeg, gif, webp, svg), never its name; anything else, or a file
+  over 1 MiB, is refused. Each fetch checks the file again (same path, size and type). Under privacy `meta`: `lf`
+  0, no `lx`, no markdown (detail is `denied` as at 0.18) and `blob` `denied`. Image bytes, alt text and the
+  markdown never reach the trace or the audit log: a traced `blob` keeps its id, type, offset and total only.
 
 ## 7. Misc
 

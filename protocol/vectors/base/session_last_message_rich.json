@@ -1,0 +1,26 @@
+{
+  "desc": "Delta to a caps.rich device (proto 0.35): last message 8 is markdown with one image",
+  "symbolic": {
+    "t": "session_upd",
+    "id": 41,
+    "b": {
+      "sid": 3,
+      "st": "done",
+      "lm": 8,
+      "ll": 412,
+      "lp": "The flow now has three stages.",
+      "lf": 1,
+      "lx": [
+        {
+          "id": "a1",
+          "type": "image/png",
+          "size": 48213,
+          "alt": "Stage diagram",
+          "w": 640,
+          "h": 360
+        }
+      ]
+    }
+  },
+  "cbor_hex": "a3000401182903a700030204182408182519019c1826781e54686520666c6f77206e6f7720686173207468726565207374616765732e182801182981a6006261310169696d6167652f706e670219bc55036d5374616765206469616772616d0419028005190168"
+}

@@ -1,0 +1,17 @@
+{
+  "desc": "Daemon: the first chunk of attachment a1, a 48213-byte PNG (proto 0.35)",
+  "symbolic": {
+    "t": "blob",
+    "id": 66,
+    "b": {
+      "sid": 3,
+      "lm": 8,
+      "id": "a1",
+      "off": 0,
+      "total": 48213,
+      "type": "image/png",
+      "data": "89504e470d0a1a0a"
+    }
+  },
+  "cbor_hex": "a300181e01184203a7000301080262613103000419bc550569696d6167652f706e67064889504e470d0a1a0a"
+}

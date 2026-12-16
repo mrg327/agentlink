@@ -115,6 +115,8 @@ pub struct Caps {
     pub ext: Option<std::collections::BTreeMap<String, u64>>,
     /// The most questions per request and options per question the device shows (proto 0.32).
     pub ql: Option<[u64; 2]>,
+    /// The device takes the last message as markdown with attachments (proto 0.35).
+    pub rich: Option<RichCaps>,
 }
 
 /// `caps` as it is on the wire, with the flags in their two keys.
@@ -154,6 +156,9 @@ struct CapsWire {
     #[n(11)]
     #[serde(skip_serializing_if = "Option::is_none")]
     ql: Option<[u64; 2]>,
+    #[n(13)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rich: Option<RichCaps>,
 }
 
 impl From<&Caps> for CapsWire {
@@ -171,6 +176,7 @@ impl From<&Caps> for CapsWire {
             ext: c.ext.clone(),
             feats_more: c.feats.more.clone().map(FeatList),
             ql: c.ql,
+            rich: c.rich.clone(),
         }
     }
 }
@@ -189,6 +195,7 @@ impl From<CapsWire> for Caps {
             feats: Feats::from_wire(w.feats.0, w.feats_more.map(|l| l.0)),
             ext: w.ext,
             ql: w.ql,
+            rich: w.rich,
         }
     }
 }
@@ -312,6 +319,18 @@ impl<'b, C> Decode<'b, C> for FeatList {
             .map(FeatList)
     }
 }
+body!(
+    /// `caps.rich` (proto 0.35, LAST-MESSAGE.md §5): the limits of a device that takes the last
+    /// message as markdown with attachments. The daemon clamps each to its ceiling.
+    RichCaps {
+        /// Markdown bytes the device takes; 0 = the default.
+        #[n(0)] md_max: u64,
+        #[n(1)] #[serde(skip_serializing_if = "Option::is_none")] att_max: Option<u64>,
+        #[n(2)] #[serde(skip_serializing_if = "Option::is_none")] att_n: Option<u64>,
+        /// The mime types the device draws.
+        #[n(3)] #[serde(skip_serializing_if = "Option::is_none")] types: Option<Vec<String>>,
+    }
+);
 body!(DisplayCaps {
     #[n(0)]
     shape: DispShape,
@@ -452,6 +471,10 @@ body!(
         /// The error that ended the turn (proto 0.31): its text, <= 120 bytes, from the delta that enters
         /// error until the next prompt; "" clears it, "…" under privacy meta.
         #[n(39)] #[serde(skip_serializing_if = "Option::is_none")] er: Option<String>,
+        /// The last message's format (proto 0.35): 0 plain, 1 markdown.
+        #[n(40)] #[serde(skip_serializing_if = "Option::is_none")] lf: Option<u64>,
+        /// The last message's attachments (proto 0.35); empty = none.
+        #[n(41)] #[serde(skip_serializing_if = "Option::is_none")] lx: Option<Vec<Att>>,
     }
 );
 impl Session {
@@ -495,6 +518,8 @@ impl Session {
             ll: None,
             lp: None,
             er: None,
+            lf: None,
+            lx: None,
         }
     }
 
@@ -503,10 +528,21 @@ impl Session {
         macro_rules! m { ($($f:ident),*) => { $(if d.$f.is_some() { self.$f = d.$f.clone(); })* }; }
         m!(
             ag, st, sub, repo, br, tool, t0, tst, sum, seen, host, hn, snz, ntf, n, ok, eta, exit,
-            ctx, mdl, pm, pr, prs, hush, fc, la, lr, tp, dur, qd, lm, ll, lp, er
+            ctx, mdl, pm, pr, prs, hush, fc, la, lr, tp, dur, qd, lm, ll, lp, er, lf, lx
         );
     }
 }
+body!(
+    /// A last message's attachment (proto 0.35), referred to from its markdown as `al:<id>`.
+    Att {
+        #[n(0)] id: String,
+        #[n(1)] r#type: String,
+        #[n(2)] size: u64,
+        #[n(3)] #[serde(skip_serializing_if = "Option::is_none")] alt: Option<String>,
+        #[n(4)] #[serde(skip_serializing_if = "Option::is_none")] w: Option<u64>,
+        #[n(5)] #[serde(skip_serializing_if = "Option::is_none")] h: Option<u64>,
+    }
+);
 /// `session.ctx` value that clears the context fill (a delta cannot remove a key).
 pub const CTX_UNKNOWN: u64 = 255;
 
@@ -732,6 +768,13 @@ body!(Cmd {
     #[n(9)] #[serde(skip_serializing_if = "Option::is_none")] ptr: Option<PointerArg>,
     /// With `answer` (proto 0.32): bit i = question i is answered by its typed draft.
     #[n(10)] #[serde(skip_serializing_if = "Option::is_none")] tx: Option<u64>,
+    /// With `blob` (proto 0.35): which attachment of the last message, and from where.
+    #[n(11)] #[serde(skip_serializing_if = "Option::is_none")] bl: Option<BlobArg>,
+});
+body!(BlobArg {
+    #[n(0)] lm: u64,
+    #[n(1)] id: String,
+    #[n(2)] #[serde(skip_serializing_if = "Option::is_none")] off: Option<u64>,
 });
 body!(CmdResult {
     #[n(0)] ok: bool,
@@ -791,6 +834,18 @@ body!(
         #[cbor(with = "opt_uid", has_nil)]
         #[serde(skip_serializing_if = "Option::is_none", serialize_with = "ser_opt_hex")]
         uid: Option<[u8; 8]>,
+    }
+);
+body!(
+    /// A chunk of a last message's attachment (proto 0.35), the answer to `cmd blob`.
+    Blob {
+        #[n(0)] sid: u64,
+        #[n(1)] lm: u64,
+        #[n(2)] id: String,
+        #[n(3)] off: u64,
+        #[n(4)] total: u64,
+        #[n(5)] r#type: String,
+        #[n(6)] #[cbor(with = "minicbor::bytes")] #[serde(serialize_with = "hex_ser")] data: Vec<u8>,
     }
 );
 body!(Batt {

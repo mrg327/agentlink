@@ -60,6 +60,7 @@ mod queue;
 mod registry;
 mod remote;
 mod review;
+mod rich;
 mod scroll;
 mod sel;
 mod source;

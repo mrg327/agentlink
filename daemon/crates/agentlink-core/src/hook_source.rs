@@ -35,7 +35,7 @@ use crate::trace::{Dir, Trace};
 use agentlink_proto::{Agent, ClearWhy, InputSub, SessState};
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -197,7 +197,10 @@ where
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             // a malformed shell line may still hold the command line, a Stop line the agent's message
-            let line = if line.contains("\"shell\"") || line.contains("last_assistant_message") {
+            let line = if line.contains("\"shell\"")
+                || line.contains("last_assistant_message")
+                || line.contains("agentlink_atts")
+            {
                 "<private>".into()
             } else {
                 line
@@ -1023,12 +1026,53 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
     if agent_name == "copilot" && *via == Via::Local && v["tty"].is_null() {
         ctx.inbox = Some(key.clone());
     }
+    if let (LastMsg::Set(_), Some(text)) = (&p.last, payload["last_assistant_message"].as_str()) {
+        p.rich = Some(std::sync::Arc::new(rich_of(text, payload, via, &ctx)));
+    }
     Some(SessionEvent::Update {
         key,
         via: via.clone(),
         patch: p,
         ctx,
     })
+}
+
+/// The last message as markdown with its images (rich.rs, LAST-MESSAGE.md §5). A local session's
+/// files may come from its directory and its Copilot files folder; a remote one's paths mean
+/// nothing here, so only the images its hook sent inline stay.
+fn rich_of(text: &str, payload: &Value, via: &Via, ctx: &HostCtx) -> crate::rich::Rich {
+    use crate::rich::{PubSrc, Published};
+    let local = *via == Via::Local;
+    let cwd = ctx.cwd.as_deref().map(Path::new).filter(|_| local);
+    let state = ctx.state.as_deref().filter(|_| local);
+    let roots = crate::rich::roots(cwd, state);
+    // agentlink-hook's: the turn's images Copilot published beside the message
+    let published = payload["agentlink_atts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            let alt = a["alt"].as_str().unwrap_or("").to_owned();
+            let src = if let Some(b) = a["b64"].as_str() {
+                PubSrc::Bytes(crate::rich::base64(b)?)
+            } else {
+                let path = Path::new(a["path"].as_str()?);
+                let dir = match a["loc"].as_str()? {
+                    "session" => state?.join("files"),
+                    "workspace" => cwd?.to_path_buf(),
+                    _ => return None,
+                };
+                PubSrc::Path(if path.is_absolute() {
+                    path.to_path_buf()
+                } else {
+                    dir.join(path)
+                })
+            };
+            Some(Published { alt, src })
+        })
+        .take(crate::rich::N_CEIL)
+        .collect();
+    crate::rich::Rich::build(text, cwd, &roots, published)
 }
 
 /// The text of the error that ended a turn: Claude Code's `StopFailure` carries the API error string
@@ -1557,6 +1601,47 @@ mod tests {
             panic!()
         };
         patch
+    }
+
+    /// LAST-MESSAGE.md §5: the images agentlink-hook found in a Copilot turn; files only from the
+    /// session's own folders, and none for a remote session (its paths mean nothing here).
+    #[test]
+    fn a_copilot_turns_published_images_join_its_rich_message() {
+        use crate::rich::tests::PNG_1X1;
+        let root = std::env::temp_dir().join(format!("al-hs-rich-{}", std::process::id()));
+        let (cwd, state) = (root.join("ws"), root.join("state"));
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(state.join("files")).unwrap();
+        std::fs::write(state.join("files/plot.png"), PNG_1X1).unwrap();
+        std::fs::write(cwd.join("w.png"), PNG_1X1).unwrap();
+        std::fs::write(root.join("out.png"), PNG_1X1).unwrap();
+        let payload = json!({"agentlink_atts": [
+            {"b64": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAYAAAA=", "alt": "inline"},
+            {"loc": "session", "path": "plot.png", "alt": "plot"},
+            {"loc": "workspace", "path": "w.png", "alt": "ws"},
+            {"loc": "workspace", "path": "../out.png", "alt": "escape"},
+            {"loc": "elsewhere", "path": "w.png"},
+        ]});
+        let ctx = HostCtx {
+            cwd: Some(cwd.to_string_lossy().into_owned()),
+            state: Some(state.clone()),
+            ..HostCtx::default()
+        };
+        let alts = |r: crate::rich::Rich| {
+            r.atts()
+                .into_iter()
+                .map(|a| a.alt.unwrap_or_default())
+                .collect::<Vec<_>>()
+        };
+        let local = rich_of("Done.", &payload, &Via::Local, &ctx);
+        assert_eq!(alts(local), ["inline", "plot", "ws"]);
+        let remote = Via::Remote {
+            host: "h".into(),
+            os: "linux".into(),
+            attach: None,
+        };
+        assert_eq!(alts(rich_of("Done.", &payload, &remote, &ctx)), ["inline"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

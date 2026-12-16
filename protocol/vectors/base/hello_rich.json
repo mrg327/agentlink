@@ -1,0 +1,53 @@
+{
+  "desc": "Proto 0.35: a reader that takes the last message as markdown with images (caps.rich)",
+  "symbolic": {
+    "t": "hello",
+    "id": 1,
+    "b": {
+      "proto": [
+        0,
+        35
+      ],
+      "dev": {
+        "class": "desk",
+        "board": "smartipi",
+        "fw": "0.4.0",
+        "uid": "a1b2c3d4e5f60718"
+      },
+      "caps": {
+        "disp": {
+          "shape": "rect",
+          "w": 800,
+          "h": 480,
+          "color": true
+        },
+        "input": [
+          "touch"
+        ],
+        "haptic": false,
+        "spk": false,
+        "mic": false,
+        "batt": false,
+        "max_msg": 16384,
+        "feats": [
+          "focus",
+          "ack",
+          "approve",
+          "reply"
+        ],
+        "rich": {
+          "md_max": 16384,
+          "att_max": 262144,
+          "att_n": 4,
+          "types": [
+            "image/png",
+            "image/jpeg",
+            "image/webp",
+            "image/svg+xml"
+          ]
+        }
+      }
+    }
+  },
+  "cbor_hex": "a30001010103a3008200182301a400010168736d6172746970690265302e342e300348a1b2c3d4e5f6071802a900a4000101190320021901e003f501810003f404f405f406f4071940000884000102030da400194000011a000400000204038469696d6167652f706e676a696d6167652f6a7065676a696d6167652f776562706d696d6167652f7376672b786d6c"
+}

@@ -499,18 +499,24 @@ fn process_identity(_ppid: u32) -> (Vec<u32>, Option<String>) {
     (Vec::new(), None)
 }
 
-/// How much of a Copilot CLI transcript's end is read for the turn's final message. The message and
-/// the few events after it (turn end, the hook's own start) are a small part of this; one event line
-/// is at most a few tens of KB.
-const TRANSCRIPT_TAIL: u64 = 512 * 1024;
+/// How much of a Copilot CLI transcript's end is read for the turn's final message and its images.
+/// The message and the few events after it (turn end, the hook's own start) are a small part of
+/// this; an inline image's line is at most [`ATT_BYTES`] in base64.
+const TRANSCRIPT_TAIL: u64 = 4 * 1024 * 1024;
+
+/// The largest image the hook passes on (the daemon's ceiling, rich.rs), and how many.
+const ATT_BYTES: u64 = 1 << 20;
+const ATT_N: usize = 8;
 
 /// The final message of the turn that just ended, from a Copilot CLI session transcript
 /// (`agentStop`'s `transcriptPath`, the session's `events.jsonl`): Copilot's stop hook carries no
 /// message, unlike Claude Code's `Stop` (`last_assistant_message`, docs/design/LAST-MESSAGE.md).
 /// The newest `assistant.message` with text and no tool call, or `session.task_complete` summary
 /// (autopilot ends with the task_complete tool), since the last `user.message`; a sub-agent's
-/// (`parentToolCallId`) is skipped.
-fn copilot_last_message(path: &std::path::Path) -> Option<String> {
+/// (`parentToolCallId`) is skipped. With it, the images the turn published (LAST-MESSAGE.md §5), in
+/// order: `session.binary_asset` images inline (`{b64, alt}`), `publish_chat_update` image
+/// attachments as files (`{loc, path, alt}`) that the daemon checks before it reads them.
+fn copilot_last_message(path: &std::path::Path) -> Option<(String, Vec<Value>)> {
     use std::io::{Seek, SeekFrom};
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
@@ -522,12 +528,26 @@ fn copilot_last_message(path: &std::path::Path) -> Option<String> {
     if start > 0 && !lines.is_empty() {
         lines.remove(0); /* begins mid-line */
     }
+    let mut found = None;
+    let mut atts = Vec::new();
+    // the transcript is `<session-state>/<session id>/events.jsonl`
+    let own = path
+        .parent()
+        .and_then(|d| d.file_name())
+        .and_then(|n| n.to_str());
     for line in lines.into_iter().rev() {
         let Ok(e) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
         let d = &e["data"];
         if !d["parentToolCallId"].is_null() {
+            continue;
+        }
+        turn_atts(&e, own, &mut atts);
+        if found.is_some() {
+            if e["type"].as_str() == Some("user.message") {
+                break;
+            }
             continue;
         }
         let text = match e["type"].as_str() {
@@ -542,15 +562,55 @@ fn copilot_last_message(path: &std::path::Path) -> Option<String> {
             _ => None,
         };
         if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
-            return Some(t.to_owned());
+            found = Some(t.to_owned());
         }
     }
-    None
+    atts.reverse();
+    atts.truncate(ATT_N);
+    found.map(|t| (t, atts))
+}
+
+/// A transcript event's images, newest first (read backwards). Another session's file is skipped.
+fn turn_atts(e: &Value, own: Option<&str>, out: &mut Vec<Value>) {
+    let d = &e["data"];
+    match e["type"].as_str() {
+        Some("session.binary_asset") if d["type"].as_str() == Some("image") => {
+            let small = d["byteLength"].as_u64().is_some_and(|n| n <= ATT_BYTES);
+            if let (true, Some(b64)) = (small, d["data"].as_str()) {
+                out.push(json!({"b64": b64, "alt": d["description"].as_str().unwrap_or("")}));
+            }
+        }
+        Some("assistant.message") => {
+            for r in d["toolRequests"].as_array().into_iter().flatten().rev() {
+                if r["name"].as_str() != Some("publish_chat_update") {
+                    continue;
+                }
+                // the arguments are an object or a JSON string
+                let args = match &r["arguments"] {
+                    Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
+                    v => v.clone(),
+                };
+                for a in args["attachments"].as_array().into_iter().flatten().rev() {
+                    let f = &a["file"];
+                    let other = f["source_session_id"]
+                        .as_str()
+                        .is_some_and(|s| own.is_none_or(|o| o != s));
+                    if a["kind"].as_str() != Some("image") || other {
+                        continue;
+                    }
+                    if let (Some(loc), Some(p)) = (f["location"].as_str(), f["path"].as_str()) {
+                        out.push(json!({"loc": loc, "path": p, "alt": f["title"].as_str().unwrap_or("")}));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// [`copilot_last_message`], retried for a moment: Copilot can start `agentStop` before the turn's
 /// final events reach `events.jsonl`, and the reader then opens an empty message (agentlink#13).
-fn copilot_last_message_settled(path: &std::path::Path) -> Option<String> {
+fn copilot_last_message_settled(path: &std::path::Path) -> Option<(String, Vec<Value>)> {
     const TRIES: u32 = 10;
     for i in 0..TRIES {
         if let Some(t) = copilot_last_message(path) {
@@ -602,7 +662,10 @@ fn build_line(agent: &str, event: &str, stdin: &str, remote: bool) -> (String, S
             .as_str()
             .and_then(|p| copilot_last_message_settled(std::path::Path::new(p)))
         {
-            payload["last_assistant_message"] = json!(text);
+            payload["last_assistant_message"] = json!(text.0);
+            if !text.1.is_empty() {
+                payload["agentlink_atts"] = Value::Array(text.1);
+            }
         }
     }
     let (mut wait, pinned) = if blocks_for_watch(agent, event, &payload) {
@@ -1697,7 +1760,10 @@ mod tests {
         // autopilot: the task_complete summary is the final word
         lines.push(ev("session.task_complete", json!({"summary": "All done."})));
         std::fs::write(&t, lines.join("\n")).unwrap();
-        assert_eq!(copilot_last_message(&t).as_deref(), Some("All done."));
+        assert_eq!(
+            copilot_last_message(&t).map(|m| m.0).as_deref(),
+            Some("All done.")
+        );
         // a new prompt and nothing said since: no message, not the previous turn's
         lines.push(ev(
             "user.message",
@@ -1715,7 +1781,10 @@ mod tests {
             format!("{{\"type\":\"user.message\",\"p\":\"{pad}\"}}\n{msg}\n"),
         )
         .unwrap();
-        assert_eq!(copilot_last_message(&t).as_deref(), Some("Tail."));
+        assert_eq!(
+            copilot_last_message(&t).map(|m| m.0).as_deref(),
+            Some("Tail.")
+        );
         // other events, other agents, a missing file: the payload is left as it came
         assert!(
             line(&json!({"transcriptPath": d.join("none")}).to_string())["payload"]
@@ -1741,11 +1810,61 @@ mod tests {
             })
         };
         assert_eq!(
-            copilot_last_message_settled(&late).as_deref(),
+            copilot_last_message_settled(&late).map(|m| m.0).as_deref(),
             Some("Late.")
         );
         writer.join().unwrap();
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// LAST-MESSAGE.md §5: the turn's published images ride with its message, oldest first; an
+    /// earlier turn's, another session's, a too large one and a non-image are left out.
+    #[test]
+    fn copilot_stop_carries_the_turns_published_images() {
+        let d = scratch("transcript-atts").join("sess-1");
+        std::fs::create_dir_all(&d).unwrap();
+        let t = d.join("events.jsonl");
+        let ev = |ty: &str, data: Value| json!({"type": ty, "data": data}).to_string();
+        let asset = |b64: &str, n: u64| {
+            ev(
+                "session.binary_asset",
+                json!({"type": "image", "mimeType": "image/png", "byteLength": n, "data": b64, "description": "chart"}),
+            )
+        };
+        let publish = json!({"attachments": [
+            {"kind": "image", "file": {"location": "session", "path": "plot.png", "title": "plot"}},
+            {"kind": "image", "file": {"location": "workspace", "path": "x.png", "source_session_id": "other"}},
+            {"kind": "pr", "url": "u"},
+        ], "message": "m"});
+        let lines = [
+            asset("b2xk", 3),
+            ev("user.message", json!({"content": "go"})),
+            asset("bmV3", 3),
+            asset("YmlnZ2Vy", ATT_BYTES + 1),
+            ev(
+                "assistant.message",
+                json!({"content": "", "toolRequests": [{"name": "publish_chat_update", "arguments": publish.to_string()}]}),
+            ),
+            ev("assistant.message", json!({"content": "Here."})),
+        ];
+        std::fs::write(&t, lines.join("\n") + "\n").unwrap();
+        let (text, atts) = copilot_last_message(&t).unwrap();
+        assert_eq!(text, "Here.");
+        assert_eq!(
+            atts,
+            vec![
+                json!({"b64": "bmV3", "alt": "chart"}),
+                json!({"loc": "session", "path": "plot.png", "alt": "plot"}),
+            ]
+        );
+        let stop = json!({"sessionId": "sess-1", "transcriptPath": t}).to_string();
+        let v: Value =
+            serde_json::from_str(&build_line("copilot", "agentStop", &stop, false).0).unwrap();
+        assert_eq!(
+            v["payload"]["agentlink_atts"].as_array().map(Vec::len),
+            Some(2)
+        );
+        let _ = std::fs::remove_dir_all(d.parent().unwrap());
     }
 
     #[test]
