@@ -54,6 +54,16 @@ pub enum Focus {
     Unknown,
 }
 
+impl From<Option<bool>> for Focus {
+    fn from(f: Option<bool>) -> Self {
+        match f {
+            Some(true) => Focus::Yes,
+            Some(false) => Focus::No,
+            None => Focus::Unknown,
+        }
+    }
+}
+
 impl Focus {
     pub fn name(self) -> &'static str {
         match self {
@@ -86,7 +96,8 @@ impl Reading {
 /// Where the user is, as far as the rules care.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Here {
-    /// At the keyboard with this session's terminal focused: they can see it.
+    /// At the keyboard with this session in the front window (its terminal tab, or its chat in the
+    /// Copilot app): they can see it.
     Focused,
     /// At the keyboard, but not looking at that terminal (or the daemon cannot tell).
     AtKeyboard,
@@ -123,22 +134,22 @@ pub enum Cell {
     Full,
     /// A window of at most this long.
     Short(Duration),
+    /// No hold at all, whatever the answer window setting: the session is in front of the user, so
+    /// its agent asks there at once and the devices are not offered the request.
+    Release,
     /// Buzz as usual.
     Buzz,
     /// No buzz, glow or nag. The card is shown all the same.
     Hush,
 }
 
-/// With the terminal in front of them the prompt should come at once; the watch still gets the card for
-/// this long, so a card is never hidden.
-pub const FOCUSED_WINDOW: Duration = Duration::from_secs(2);
 /// At the keyboard elsewhere: long enough to notice the watch, short enough not to hold the terminal.
 pub const KEYBOARD_WINDOW: Duration = Duration::from_secs(10);
 
 /// THE TABLE (PRESENCE.md section 2). Nothing else in the daemon decides these.
 pub fn cell(event: Event, here: Here) -> Cell {
     match (event, here) {
-        (Event::Window, Here::Focused) => Cell::Short(FOCUSED_WINDOW),
+        (Event::Window, Here::Focused) => Cell::Release,
         (Event::Window, Here::AtKeyboard) => Cell::Short(KEYBOARD_WINDOW),
         (Event::Window, Here::Away) => Cell::Full,
         (Event::Finished, Here::Focused) => Cell::Hush,
@@ -421,13 +432,11 @@ impl Probe for SystemProbe {
         {
             linux_focus(ctx)
         }
-        // kitty knows its own focus; other macOS terminals are not asked yet
+        // the front app, then the session it shows (focus/front.rs)
         #[cfg(target_os = "macos")]
         {
-            match crate::focus::kitty_focused(ctx) {
-                Some(f) => (if f { Focus::Yes } else { Focus::No }, "kitty"),
-                None => (Focus::Unknown, "none"),
-            }
+            let (f, how) = crate::focus::front::focused(ctx, &crate::focus::front::System);
+            (Focus::from(f), how)
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
@@ -699,10 +708,7 @@ mod tests {
     fn the_table_every_cell() {
         use Cell::*;
         let want = [
-            (
-                Event::Window,
-                [Short(FOCUSED_WINDOW), Short(KEYBOARD_WINDOW), Full],
-            ),
+            (Event::Window, [Release, Short(KEYBOARD_WINDOW), Full]),
             (Event::Finished, [Hush, Buzz, Buzz]),
             (Event::Needs, [Hush, Buzz, Buzz]),
         ];
@@ -714,9 +720,12 @@ mod tests {
         assert!(hush(Event::Finished, Here::Focused));
         assert!(!hush(Event::Needs, Here::AtKeyboard));
         assert!(!hush(Event::Needs, Here::Away));
-        // a hush is the only thing presence takes away, and only with the terminal in front of the user
-        assert!(FOCUSED_WINDOW < KEYBOARD_WINDOW);
-        assert!(!FOCUSED_WINDOW.is_zero(), "a card is never hidden");
+        // the hold is taken away only with the session in front of the user
+        assert_eq!(
+            cell(Event::Window, Here::AtKeyboard),
+            Short(KEYBOARD_WINDOW)
+        );
+        assert!(!KEYBOARD_WINDOW.is_zero());
     }
 
     #[test]

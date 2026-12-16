@@ -55,8 +55,10 @@ denies) and makes the window a setting.
 - **One decision point.** `window::answer_window(&Ask)` in `daemon/crates/agentlink-core/src/window.rs` decides the
   window for each request, from the event, the agent's working directory, whether the hook is remote, the hook's
   own pinned wait and the number of linked devices. Presence detection lives here and nowhere else
-  ([PRESENCE.md](PRESENCE.md)): with the user at the keyboard and that terminal focused the default window is 2 s, at the
-  keyboard elsewhere 10 s, away or unknown the full window below. An explicit setting is never shortened.
+  ([PRESENCE.md](PRESENCE.md)): with the user at the keyboard and that session in front (its terminal tab, or its
+  chat in the Copilot app) the window is 0 whatever the setting, so the session you are looking at asks you
+  there and the watch is not offered it; at the keyboard elsewhere 10 s, away or unknown the full window below.
+  Otherwise an explicit setting is never shortened.
 - **Setting.** `AGENTLINK_ANSWER_WINDOW_S` in the daemon's environment, else the first number in
   `~/.agentlink/answer_window` (seconds; `#` comments allowed; read per request, so an edit applies to the next
   request without a restart). Clamped to 5-300 s; `0` means never hold (the terminal asks at once and the watch
@@ -96,9 +98,11 @@ The hook blocks the terminal prompt, so no key in Claude Code can bring it forwa
 interrupting a running `PermissionRequest` hook; not tried). The watch is the way out: **Open on PC** (button A
 on ASK, or the row) now sends `focus` with the request's `rid`, and a 0.11 daemon hands the request back at once
 (`clear` `handed_back`): the hook returns no decision and the prompt appears immediately. It answers nothing, so
-it is a press, not a hold. A watch that is off or out of range leaves the user waiting for the window; presence shortens it to 2 s when
-that terminal is the focused window and 10 s when the user is at the keyboard elsewhere (PRESENCE.md), where the
-daemon can tell.
+it is a press, not a hold. Bringing the held session to the front does the same: the hold loop asks presence
+at each 1 s keepalive tick and, once that session is in front, hands the request back (`clear` `handed_back`;
+the Copilot app's agentStop inbox hold just stops waiting). A watch that is off or out of range leaves the user
+waiting for the window; presence shortens it to 10 s when the user is at the keyboard elsewhere (PRESENCE.md),
+where the daemon can tell.
 
 ## 4. The full text (`detail`)
 
