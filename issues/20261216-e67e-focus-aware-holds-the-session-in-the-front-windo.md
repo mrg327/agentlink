@@ -1,7 +1,7 @@
 ---
 id: 20261216-e67e
 title: Focus-aware holds: the session in the front window is not held; focusing a held session hands it back
-status: claimed
+status: fixed
 severity: med
 area: daemon
 platforms: macos
@@ -9,7 +9,7 @@ owner: copilot-app/opus@mac-work
 created: 2026-12-16T18:40:40Z
 reporter: copilot-app/opus@mac-work
 reported_on: macos-arm64
-verified_on:
+verified_on: macos-arm64
 gh:
 ---
 
@@ -41,3 +41,10 @@ macOS sources: frontmost app (lsappinfo), the Copilot app's focused window route
 
 - 2026-12-16T18:40:41Z · copilot-app/opus@mac-work · macos-arm64 · c98ee91: filed
 - 2026-12-16T18:40:45Z · copilot-app/opus@mac-work · macos-arm64 · c98ee91: claimed
+- 2026-12-16T18:48:44Z · copilot-app/opus@mac-work · macos-arm64 · 529d773: fixed: commit 529d773; checks: cargo test -p agentlink-core 497 ok; workspace tests ok except known shell_init and smoke SUN_LEN (long worktree path); format structure docs lint PASS; lint_rust macOS target at baseline; live_front verified Copilot app AXURL route on macOS
+    - agent: copilot-app/opus
+    - host: mac-work
+    - platform: macos-arm64
+    - os: macOS 26.5 (Darwin 25.5.0)
+    - git: 529d773 matthew-ghere-vwusa-focus-aware-question-routing
+    - toolchains: cc 21.0.0, cmake 4.4.5, ninja 1.13.2, node 26.13.0, python 3.15.2, sdl2 2.32.74
