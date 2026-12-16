@@ -21,6 +21,38 @@ fn ser_opt_hex<S: Serializer>(v: &Option<[u8; 8]>, s: S) -> Result<S::Ok, S::Err
     }
 }
 
+/// An optional 8-byte id as CBOR bytes, left out when absent (minicbor's `bytes` cannot name the
+/// context type of its `nil`).
+mod opt_uid {
+    use minicbor::{
+        decode::Error as DecodeError, encode::Error as EncodeError, encode::Write, Decoder, Encoder,
+    };
+
+    /// Encodes the id as bytes.
+    pub fn encode<C, W: Write>(
+        v: &Option<[u8; 8]>,
+        e: &mut Encoder<W>,
+        ctx: &mut C,
+    ) -> Result<(), EncodeError<W::Error>> {
+        minicbor::bytes::encode(v, e, ctx)
+    }
+
+    /// Decodes the id from bytes.
+    pub fn decode<C>(d: &mut Decoder<'_>, ctx: &mut C) -> Result<Option<[u8; 8]>, DecodeError> {
+        minicbor::bytes::decode(d, ctx)
+    }
+
+    /// A missing key reads as no id.
+    pub fn nil() -> Option<Option<[u8; 8]>> {
+        Some(None)
+    }
+
+    /// No id: the key is left out.
+    pub fn is_nil(v: &Option<[u8; 8]>) -> bool {
+        v.is_none()
+    }
+}
+
 /// `[major, minor]`
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Encode, Decode)]
 #[cbor(array)]
@@ -756,7 +788,7 @@ body!(
         #[n(0)] sid: u64,
         #[n(1)] #[serde(skip_serializing_if = "Option::is_none")] by: Option<DeviceClass>,
         #[n(2)]
-        #[cbor(with = "minicbor::bytes")]
+        #[cbor(with = "opt_uid", has_nil)]
         #[serde(skip_serializing_if = "Option::is_none", serialize_with = "ser_opt_hex")]
         uid: Option<[u8; 8]>,
     }
