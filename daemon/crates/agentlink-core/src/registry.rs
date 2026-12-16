@@ -61,6 +61,8 @@ pub struct SessionPatch {
     pub turn: Turn,
     /// The agent's last message (LAST-MESSAGE.md, lastmsg.rs).
     pub last: LastMsg,
+    /// With [`LastMsg::Set`]: the message as markdown with its images (rich.rs, proto 0.35).
+    pub rich: Option<std::sync::Arc<crate::rich::Rich>>,
     /// The error that ended the turn (session `er`, proto 0.31): its text; "" clears it (a new prompt).
     pub error: Option<String>,
     /// `Some(true)`: the user has seen the session (a prompt they typed, a session found again that
@@ -127,6 +129,7 @@ impl SessionPatch {
             turn: Turn::None,
             step: Step::None,
             last: LastMsg::Keep,
+            rich: None,
             error: None,
             seen: None,
             gauges: None,
@@ -215,6 +218,8 @@ struct Record {
     tally: Option<crate::turn::Tally>,
     /// The agent's last message: its id (`session.lm`) and cleaned text, for `detail` without a rid.
     last: Option<(u64, String)>,
+    /// The same message as markdown with its images, for a `caps.rich` device (rich.rs).
+    rich: Option<std::sync::Arc<crate::rich::Rich>>,
 }
 
 struct RemoteHost {
@@ -618,6 +623,7 @@ impl Registry {
                     origin,
                     tally: None,
                     last: None,
+                    rich: None,
                 },
             );
         }
@@ -755,12 +761,19 @@ impl Registry {
                 );
                 (d.lm, d.ll, d.lp) = (s.lm, s.ll, s.lp.clone());
                 rec.last = Some((id, text.clone()));
+                // the markdown form and its images; every device's caps filter them (device.rs)
+                rec.rich = p.rich.clone();
+                s.lf = Some(u64::from(rec.rich.is_some()));
+                s.lx = Some(rec.rich.as_ref().map(|r| r.atts()).unwrap_or_default());
+                (d.lf, d.lx) = (s.lf, s.lx.clone());
                 changed = true;
             }
             (LastMsg::Clear, _) if rec.last.take().is_some() => {
                 // stored as absent (a snapshot leaves the keys out); a delta cannot remove a key
-                (s.lm, s.ll, s.lp) = (None, None, None);
+                rec.rich = None;
+                (s.lm, s.ll, s.lp, s.lf, s.lx) = (None, None, None, None, None);
                 (d.lm, d.ll, d.lp) = (Some(0), Some(0), Some(String::new()));
+                (d.lf, d.lx) = (Some(0), Some(Vec::new()));
                 changed = true;
             }
             _ => {}
@@ -899,6 +912,13 @@ impl Registry {
     /// The session's last message: its id and cleaned text (LAST-MESSAGE.md).
     pub fn last_message(&self, sid: u64) -> Option<(u64, String)> {
         self.state.lock().unwrap().sessions.get(&sid)?.last.clone()
+    }
+
+    /// The session's last message as markdown with its images, and its id (rich.rs).
+    pub fn rich_message(&self, sid: u64) -> Option<(u64, std::sync::Arc<crate::rich::Rich>)> {
+        let st = self.state.lock().unwrap();
+        let rec = st.sessions.get(&sid)?;
+        Some((rec.last.as_ref()?.0, rec.rich.clone()?))
     }
 
     /// Sets `qd`, the start of the session's queued message (`""` = none).

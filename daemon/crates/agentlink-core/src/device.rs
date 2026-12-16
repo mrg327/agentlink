@@ -7,6 +7,7 @@ use crate::deltas::DeltaQueue;
 use crate::focus::{FocusError, FocusTarget};
 use crate::module::{claims, Admit, Device, LinkInfo, PreHello, ToLink};
 use crate::registry::{now_unix, Route, Update};
+use crate::rich::{Limits, ReadErr, BLOB_OVERHEAD, RICH_MINOR};
 use crate::scroll::{Batch, Coalescer, RESULT_MIN_GAP};
 use crate::text::Field;
 use crate::trace::{Dir, Trace};
@@ -192,12 +193,30 @@ impl Conn {
         s.br = s.br.map(|v| t.session(v, Field::Branch));
         s.sum = s.sum.map(|v| t.session(v, Field::Summary));
         s.q = s.q.map(|v| t.session(v, Field::Question));
+        // the last message's markdown form and images: proto 0.35, a device that claims caps.rich
+        // (LAST-MESSAGE.md §5). Under meta: no images, and `lf` 0 (the reader gets no markdown).
+        match self.rich_limits() {
+            None => (s.lf, s.lx) = (None, None),
+            Some(_) if self.privacy == Privacy::Meta => {
+                s.lf = s.lf.map(|_| 0);
+                s.lx = None;
+            }
+            Some(l) => s.lx = s.lx.map(|x| l.filter(&x)),
+        }
         if self.privacy == Privacy::Meta {
             s.sum = None;
             // which pull request a session works on says what it works on
             (s.pr, s.prs) = (None, None);
         }
         s
+    }
+
+    /// What this device takes of a rich last message: `None` below proto 0.35 or without `caps.rich`.
+    fn rich_limits(&self) -> Option<Limits> {
+        if self.peer_minor < RICH_MINOR {
+            return None;
+        }
+        self.hello.as_ref()?.caps.rich.as_ref().map(Limits::of)
     }
 
     /// A changed notify setting, to a device that can decode it (proto 0.25), before the finish it
@@ -1319,6 +1338,7 @@ async fn handle(
             c.send(Some(env.id), Message::Result(res)).await
         }
         Message::Cmd(cmd) if cmd.op == CmdOp::Review => review_cmd(shared, c, env.id, &cmd).await,
+        Message::Cmd(cmd) if cmd.op == CmdOp::Blob => blob_cmd(shared, c, env.id, &cmd).await,
         Message::Cmd(cmd) if cmd.op == CmdOp::Graph => {
             let graph = cmd.sid.and_then(|sid| shared.registry.graph(sid));
             match graph {
@@ -1418,7 +1438,8 @@ fn hand_back(shared: &CoreCtx, cmd: &Cmd) {
 /// `cmd detail {rid, arg: off}` (proto 0.11, ANSWER-WINDOW.md §4): the full text of an open request
 /// from byte `off`, as `detail` chunks of at most [`DETAIL_CHUNK`](crate::broker::DETAIL_CHUNK) bytes
 /// cut on character boundaries, then one `result`. Without a rid (proto 0.18, LAST-MESSAGE.md §2.3): the
-/// session's last message, its chunks naming the message (`lm`). Withheld under privacy `meta`.
+/// session's last message, its chunks naming the message (`lm`): as markdown naming the images it
+/// takes for a device with `caps.rich` (proto 0.35, LAST-MESSAGE.md §5). Withheld under privacy `meta`.
 async fn detail_cmd(shared: &CoreCtx, c: &mut Conn, id: u64, cmd: &Cmd) -> Result<()> {
     let off = match cmd.arg {
         None => Some(0),
@@ -1445,7 +1466,13 @@ async fn detail_cmd(shared: &CoreCtx, c: &mut Conn, id: u64, cmd: &Cmd) -> Resul
                 None => Err((ResultErr::Denied, "sid required")),
                 Some(sid) => match shared.registry.last_message(sid) {
                     None => Err((ResultErr::Stale, "no last message")),
-                    Some((lm, text)) => at(text, off).map(|(t, o)| (None, sid, Some(lm), t, o)),
+                    Some((lm, text)) => {
+                        let rich = c.rich_limits().and_then(|l| {
+                            let (rm, r) = shared.registry.rich_message(sid)?;
+                            (rm == lm).then(|| r.markdown(&l.filter(&r.atts()), l.md_max))
+                        });
+                        at(rich.unwrap_or(text), off).map(|(t, o)| (None, sid, Some(lm), t, o))
+                    }
                 },
             },
             (Some(rid), Some(off)) => shared
@@ -1468,6 +1495,63 @@ async fn detail_cmd(shared: &CoreCtx, c: &mut Conn, id: u64, cmd: &Cmd) -> Resul
                     rv: None,
                 };
                 c.send(None, Message::Detail(d)).await?;
+            }
+            CmdResult::ok()
+        }
+        Err((err, msg)) => fail(err, msg),
+    };
+    c.send(Some(id), Message::Result(res)).await
+}
+
+/// `cmd blob {sid, bl: {lm, id, off}}` (proto 0.35, LAST-MESSAGE.md §5): an image of the session's
+/// last message from byte `off`, as `blob` chunks of at most `max_msg - 256` bytes, then one
+/// `result`. Only the attachments the device's `caps.rich` take; the file is checked again.
+/// Withheld under privacy `meta`. Never traced (trace.rs).
+async fn blob_cmd(shared: &CoreCtx, c: &mut Conn, id: u64, cmd: &Cmd) -> Result<()> {
+    let res = match (c.rich_limits(), cmd.sid, &cmd.bl) {
+        (None, ..) => Err((
+            ResultErr::Unsupported,
+            "blob needs proto 0.35 and caps.rich",
+        )),
+        _ if !preview_allowed(c.privacy) => Err((ResultErr::Denied, "content is withheld")),
+        (_, None, _) => Err((ResultErr::Denied, "sid required")),
+        (_, _, None) => Err((ResultErr::Denied, "bl required")),
+        (Some(l), Some(sid), Some(bl)) => match shared.registry.rich_message(sid) {
+            None => Err((ResultErr::Stale, "no last message")),
+            Some((lm, _)) if lm != bl.lm => Err((ResultErr::Stale, "message moved on")),
+            Some((_, r)) if !l.filter(&r.atts()).iter().any(|a| a.id == bl.id) => {
+                Err((ResultErr::Denied, "not an attachment this device takes"))
+            }
+            Some((lm, r)) => match r.read(&bl.id) {
+                Err(ReadErr::Unknown) => Err((ResultErr::Denied, "no such attachment")),
+                Err(ReadErr::Gone) => Err((ResultErr::Stale, "gone")),
+                Ok((mime, data)) => match usize::try_from(bl.off.unwrap_or(0)) {
+                    Ok(off) if off <= data.len() => Ok((sid, lm, bl.id.clone(), mime, data, off)),
+                    _ => Err((ResultErr::Denied, "bad offset")),
+                },
+            },
+        },
+    };
+    let res = match res {
+        Ok((sid, lm, aid, mime, data, off)) => {
+            let max_msg = c.hello.as_ref().map_or(0, |h| h.caps.max_msg);
+            let step = usize::try_from(max_msg.saturating_sub(BLOB_OVERHEAD).clamp(256, 65536))
+                .unwrap_or(256);
+            let total = data.len() as u64;
+            let mut at = off;
+            while at < data.len() {
+                let end = (at + step).min(data.len());
+                let b = Blob {
+                    sid,
+                    lm,
+                    id: aid.clone(),
+                    off: at as u64,
+                    total,
+                    r#type: mime.into(),
+                    data: data[at..end].to_vec(),
+                };
+                c.send(None, Message::Blob(b)).await?;
+                at = end;
             }
             CmdResult::ok()
         }
@@ -2351,6 +2435,7 @@ mod tests {
             aids: None,
             ptr: None,
             tx: None,
+            bl: None,
         }
     }
 
@@ -2410,6 +2495,7 @@ mod tests {
             aids: None,
             ptr: None,
             tx: None,
+            bl: None,
         }
     }
 
@@ -2979,6 +3065,7 @@ mod tests {
             aids: None,
             ptr: None,
             tx: None,
+            bl: None,
         }
     }
 
@@ -3967,6 +4054,244 @@ mod tests {
         let (none, r) = detail_chunks(&mut d).await;
         assert!(none.is_empty());
         assert_eq!(r.err, Some(ResultErr::Stale), "no message: stale");
+    }
+
+    /// A hello at proto 0.`minor` that claims `caps.rich` with the defaults, `max_msg` 600.
+    fn hello_rich(minor: u64) -> Envelope {
+        let mut env = Envelope::from_bytes(&hello_with_minor("1.0.0", minor)).unwrap();
+        if let Message::Hello(h) = &mut env.msg {
+            h.caps.rich = Some(RichCaps {
+                md_max: 0,
+                att_max: None,
+                att_n: None,
+                types: None,
+            });
+            h.caps.max_msg = 600;
+        }
+        env
+    }
+
+    /// A Claude `Stop` for session `s` whose message shows `plot.png`, a file in `cwd`.
+    fn stop_rich(shared: &CoreCtx, cwd: &std::path::Path, md: &str) {
+        let line = json!({"agent": "claude", "event": "Stop", "payload": {
+            "session_id": "s", "cwd": cwd.to_str().unwrap(), "last_assistant_message": md}});
+        let ev = crate::hook_source::to_session_event(&line, &crate::registry::Via::Local).unwrap();
+        shared.registry.apply(ev);
+    }
+
+    async fn blob_chunks(d: &mut Dev) -> (Vec<Blob>, CmdResult) {
+        let mut chunks = Vec::new();
+        loop {
+            match d.next().await.msg {
+                Message::Blob(b) => chunks.push(b),
+                Message::Result(r) => return (chunks, r),
+                m => panic!("unexpected {m:?}"),
+            }
+        }
+    }
+
+    fn blob_cmd_bytes(id: u64, sid: u64, lm: u64, aid: &str, off: Option<u64>) -> Vec<u8> {
+        cmd_bytes(
+            id,
+            Cmd {
+                sid: Some(sid),
+                bl: Some(BlobArg {
+                    lm,
+                    id: aid.into(),
+                    off,
+                }),
+                ..cmd(CmdOp::Blob, None, None, None)
+            },
+        )
+    }
+
+    /// LAST-MESSAGE.md §5: a 0.35 device with caps.rich gets `lf`/`lx`, the markdown naming its
+    /// images and the images in `blob` chunks; the watch's text and keys are what they were.
+    #[tokio::test]
+    async fn a_rich_device_reads_the_markdown_and_its_images_and_the_watch_is_unchanged() {
+        use crate::rich::tests::PNG_1X1;
+        let dir = std::env::temp_dir().join(format!("al-rich-dev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut png = PNG_1X1.to_vec();
+        png.resize(1000, 0);
+        std::fs::write(dir.join("plot.png"), &png).unwrap();
+        let shared = shared();
+        let sid = add_session(&shared);
+        let md = "## Result\n\n![the plot](plot.png)\n\n```mermaid\ngraph TD; A-->B\n```\n";
+        stop_rich(&shared, &dir, md);
+        let (lm, text) = shared.registry.last_message(sid).unwrap();
+        assert_eq!(
+            text,
+            crate::lastmsg::clean(md),
+            "the cleaned text is untouched"
+        );
+
+        // the watch (0.35, no caps.rich): no new keys, the plain text, blob unsupported
+        let mut w = spawn_link(&shared);
+        w.to_daemon.send(hello_with_minor("1.0.0", 35)).unwrap();
+        w.next().await;
+        let Message::Snapshot(snap) = w.next().await.msg else {
+            panic!("snapshot")
+        };
+        assert_eq!(
+            (snap.sessions[0].lf.clone(), snap.sessions[0].lx.clone()),
+            (None, None)
+        );
+        w.to_daemon.send(last_cmd(2, Some(sid), 0)).unwrap();
+        let (chunks, r) = detail_chunks(&mut w).await;
+        assert!(r.ok);
+        assert_eq!(
+            chunks.iter().map(|c| c.text.as_str()).collect::<String>(),
+            text
+        );
+        w.to_daemon
+            .send(blob_cmd_bytes(3, sid, lm, "a1", None))
+            .unwrap();
+        assert_eq!(result_of(&mut w).await.err, Some(ResultErr::Unsupported));
+
+        // the reader
+        let mut d = spawn_link(&shared);
+        d.to_daemon
+            .send(hello_rich(35).to_bytes().unwrap())
+            .unwrap();
+        d.next().await;
+        let Message::Snapshot(snap) = d.next().await.msg else {
+            panic!("snapshot")
+        };
+        let s = &snap.sessions[0];
+        assert_eq!(s.lf, Some(1));
+        let lx = s.lx.clone().unwrap();
+        assert_eq!(lx.len(), 1);
+        assert_eq!(
+            (
+                lx[0].id.as_str(),
+                lx[0].r#type.as_str(),
+                lx[0].size,
+                lx[0].w,
+                lx[0].h
+            ),
+            ("a1", "image/png", 1000, Some(2), Some(3))
+        );
+        assert_eq!(lx[0].alt.as_deref(), Some("the plot"));
+        d.to_daemon.send(last_cmd(4, Some(sid), 0)).unwrap();
+        let (chunks, r) = detail_chunks(&mut d).await;
+        assert!(r.ok);
+        let rich = chunks.iter().map(|c| c.text.as_str()).collect::<String>();
+        assert!(rich.contains("![the plot](al:a1)"), "{rich}");
+        assert!(
+            rich.contains("```mermaid\ngraph TD; A-->B\n```"),
+            "fences travel as text"
+        );
+        assert!(!rich.contains("plot.png"), "no path reaches the device");
+
+        d.to_daemon
+            .send(blob_cmd_bytes(5, sid, lm, "a1", None))
+            .unwrap();
+        let (chunks, r) = blob_chunks(&mut d).await;
+        assert!(r.ok);
+        assert!(chunks.len() >= 3, "max_msg 600: chunks of 344");
+        let mut whole = Vec::new();
+        for c in &chunks {
+            assert_eq!((c.sid, c.lm, c.id.as_str(), c.total), (sid, lm, "a1", 1000));
+            assert_eq!(c.off, whole.len() as u64);
+            assert!(c.data.len() <= 600 - 256);
+            whole.extend_from_slice(&c.data);
+        }
+        assert_eq!(whole, png);
+        // resumed; past the end; unknown id; an old message; the file gone
+        d.to_daemon
+            .send(blob_cmd_bytes(6, sid, lm, "a1", Some(900)))
+            .unwrap();
+        let (rest, r) = blob_chunks(&mut d).await;
+        assert!(r.ok);
+        assert_eq!((rest.len(), rest[0].off, rest[0].data.len()), (1, 900, 100));
+        for (id, lm, aid, off, err) in [
+            (7, lm, "a1", Some(1001), ResultErr::Denied),
+            (8, lm, "a9", None, ResultErr::Denied),
+            (9, lm + 1, "a1", None, ResultErr::Stale),
+        ] {
+            d.to_daemon
+                .send(blob_cmd_bytes(id, sid, lm, aid, off))
+                .unwrap();
+            let (none, r) = blob_chunks(&mut d).await;
+            assert!(none.is_empty());
+            assert_eq!(r.err, Some(err), "cmd {id}");
+        }
+        std::fs::remove_file(dir.join("plot.png")).unwrap();
+        d.to_daemon
+            .send(blob_cmd_bytes(10, sid, lm, "a1", None))
+            .unwrap();
+        let (none, r) = blob_chunks(&mut d).await;
+        assert!(none.is_empty());
+        assert_eq!(
+            (r.err, r.msg.as_deref()),
+            (Some(ResultErr::Stale), Some("gone"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // below 0.35, caps.rich or not: nothing new
+        let mut old = spawn_link(&shared);
+        old.to_daemon
+            .send(hello_rich(34).to_bytes().unwrap())
+            .unwrap();
+        old.next().await;
+        let Message::Snapshot(snap) = old.next().await.msg else {
+            panic!("snapshot")
+        };
+        assert_eq!(
+            (snap.sessions[0].lf.clone(), snap.sessions[0].lx.clone()),
+            (None, None)
+        );
+    }
+
+    /// Privacy `meta`: `lf` 0, no images, no markdown and no blob.
+    #[tokio::test]
+    async fn privacy_meta_withholds_the_rich_message() {
+        let mut s = Session::delta(1);
+        (s.lm, s.lf) = (Some(7), Some(1));
+        s.lx = Some(vec![Att {
+            id: "a1".into(),
+            r#type: "image/png".into(),
+            size: 9,
+            alt: Some("x".into()),
+            w: None,
+            h: None,
+        }]);
+        let Message::Hello(h) = hello_rich(35).msg else {
+            panic!()
+        };
+        let mut c = Conn {
+            hello: Some(h),
+            ..test_conn(35)
+        };
+        assert_eq!(c.for_peer(s.clone()).lx, s.lx);
+        c.privacy = Privacy::Meta;
+        let out = c.for_peer(s.clone());
+        assert_eq!((out.lf, out.lx), (Some(0), None));
+        let shared = shared();
+        let sid = add_session(&shared);
+        stop_with(&shared, "done");
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (tx, mut out) = mpsc::unbounded_channel();
+        c.link = Box::new(ChanLink { rx, tx });
+        let ask = Cmd {
+            sid: Some(sid),
+            bl: Some(BlobArg {
+                lm: 1,
+                id: "a1".into(),
+                off: None,
+            }),
+            ..cmd(CmdOp::Blob, None, None, None)
+        };
+        blob_cmd(&shared, &mut c, 3, &ask).await.unwrap();
+        let Message::Result(r) = Envelope::from_bytes(&out.recv().await.unwrap())
+            .unwrap()
+            .msg
+        else {
+            panic!("no blob under meta")
+        };
+        assert_eq!(r.err, Some(ResultErr::Denied));
     }
 
     /// `cmd graph` (GRAPH.md): a reply to the cmd, stale for a gone session,

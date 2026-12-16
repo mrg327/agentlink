@@ -1,4 +1,4 @@
-; agentlink protocol 0.34, the base. Normative together with the extensions in ext/*.cddl
+; agentlink protocol 0.35, the base. Normative together with the extensions in ext/*.cddl
 ; (protocol/README.md): a codec is generated from this file plus the extensions its device claims.
 ; The version is [major, minor] in hello and welcome; its history is the comment above
 ; hello_major_l_minor in the StopWatch firmware's link_tx.c (its components/core/src).
@@ -26,7 +26,7 @@
 ;   Each extension adds its messages with `envelope /= msg_…`.
 envelope = msg_hello / msg_welcome / msg_snapshot / msg_session_upd / msg_gone
          / msg_attention / msg_clear / msg_cmd / msg_result / msg_detail
-         / msg_cfg / msg_batt / msg_ping / msg_pong / msg_log / msg_sel
+         / msg_cfg / msg_batt / msg_ping / msg_pong / msg_log / msg_sel / msg_blob
 
 hdr = (1 => uint, ? 2 => uint)
 
@@ -46,6 +46,7 @@ msg_ping                 = { 0 => mt_ping, hdr, 3 => empty }
 msg_pong                 = { 0 => mt_pong, hdr, 3 => empty }
 msg_log                  = { 0 => mt_log, hdr, 3 => log }
 msg_sel                  = { 0 => mt_sel, hdr, 3 => sel }
+msg_blob                 = { 0 => mt_blob, hdr, 3 => blob }
 
 ; base types 1-31; extensions take 32-63 and debug 64-95 (PROTO-13)
 mt_hello = 1
@@ -64,6 +65,7 @@ mt_ping = 13
 mt_pong = 14
 mt_log = 15
 mt_sel = 29   ; proto 0.34, daemon -> device: the session the user last selected on any device
+mt_blob = 30  ; proto 0.35, daemon -> device: a chunk of a last message's attachment (cmd_op_blob)
 
 empty = {}
 
@@ -106,8 +108,10 @@ caps = {
                          ;        not know. A receiver takes feats and feats_more as one set (PROTO-13b)
   ? 11 => ask_limits,    ; ql    the most questions per request and options per question the device shows
                          ;        (proto 0.32); absent = [4, 4]
-  ? 12 => text_caps      ; tc    the characters the device draws and how much of each text field it shows
+  ? 12 => text_caps,     ; tc    the characters the device draws and how much of each text field it shows
                          ;        (proto 0.33, PROTOCOL.md §2a); absent = latin1 and every default
+  ? 13 => rich_caps      ; rich  the device takes the last message as markdown with attachments (proto 0.35,
+                         ;        LAST-MESSAGE.md §5); absent = plain text only. Send it only to a daemon >= 0.35
                          ; proto 0.26: the daemon serves an optional group only to a device that claims
                          ;        its flag; below 0.26 the minor alone gates it (issue 20261204-ff51)
 }
@@ -131,6 +135,14 @@ text_caps = {
 charset = charset_latin1 / charset_unicode
 charset_latin1 = 0    ; the watch's glyph set: ASCII, Latin-1, a few marks and U+FFFD (PROTOCOL.md §2a)
 charset_unicode = 1   ; any Unicode scalar value, sent as the agent wrote it; the device draws what it can
+; caps.rich (proto 0.35). The daemon clamps each limit to its ceiling.
+rich_caps = {
+  0 => uint,             ; md_max   markdown bytes the device takes (the detail total); 0 = 16384, at most 65536
+  ? 1 => uint,           ; att_max  bytes per attachment; absent = 262144, at most 1048576
+  ? 2 => uint,           ; att_n    attachments per message; absent = 4, at most 8
+  ? 3 => [0*8 tstr]      ; types    the mime types the device draws; absent = ["image/png", "image/jpeg",
+                         ;          "image/gif", "image/webp"]. "image/svg+xml" only when listed. Others are ignored
+}
 ; caps.ext: extension namespace (an ext/*.cddl file name, e.g. "voice") to its own minor.
 ext_minors = { 0*8 tstr => uint }
 display_caps = {
@@ -273,9 +285,24 @@ session = {
   ? 37 => uint,             ; ll    its length in bytes as the reader shows it (markdown cleaned, <= 4096)
   ? 38 => tstr,             ; lp    its start, one paragraph, <= 160 bytes; "" under privacy meta (agent content:
                             ;       the trace shows <private>)
-  ? 39 => tstr              ; er    the error that ended the turn (proto 0.31): its text, <= 120 bytes, sent with the
+  ? 39 => tstr,             ; er    the error that ended the turn (proto 0.31): its text, <= 120 bytes, sent with the
                             ;       delta that enters error and kept (through the ack's idle) until the next prompt,
                             ;       which clears it (""); "…" under privacy meta. Only to devices with proto >= 0.31
+  ? 40 => uint,             ; lf    the last message's format (proto 0.35, LAST-MESSAGE.md §5), sent with lm: 0 plain
+                            ;       (cleaned, as ll counts it), 1 markdown (cmd_op_detail without rid returns the
+                            ;       markdown). Keys 40-41 only to devices with proto >= 0.35 and caps.rich; 0 under
+                            ;       privacy meta
+  ? 41 => [0*8 att]         ; lx    the last message's attachments, sent with lm, <= caps.rich att_n; [] = none.
+                            ;       The markdown refers to each as al:<id>. Never under privacy meta
+}
+; A last message's attachment (proto 0.35): an image, fetched with cmd_op_blob.
+att = {
+  0 => tstr,                ; id    "a1", "a2", …: unique within the last message
+  1 => tstr,                ; type  its mime type, checked by its magic bytes; one of caps.rich types
+  2 => uint,                ; size  bytes, <= caps.rich att_max
+  ? 3 => tstr,              ; alt   <= 160 bytes (the markdown alt, a published title or a description)
+  ? 4 => uint,              ; w     pixels, when the daemon could read them
+  ? 5 => uint               ; h
 }
 perm_mode = perm_mode_default / perm_mode_plan / perm_mode_accept_edits / perm_mode_auto /
   perm_mode_dont_ask / perm_mode_bypass
@@ -423,8 +450,14 @@ cmd = {
   ? 8 => answer_aids, ; aids   with cmd_op_answer: per question, the recording (aid) whose transcript is the free
                   ;     answer ("Other"); 0 = none
   ? 9 => $pointer_arg, ; ptr  with cmd_op_pointer (proto 0.20); defined by ext/pointer.cddl
-  ? 10 => uint    ; tx  with cmd_op_answer (proto 0.32): bit i = question i is answered by its typed draft
+  ? 10 => uint,   ; tx  with cmd_op_answer (proto 0.32): bit i = question i is answered by its typed draft
                   ;     (kb_start rid/qi). Per question exactly one of a pick, an aid or a tx bit
+  ? 11 => blob_arg ; bl  with cmd_op_blob (proto 0.35): which attachment, and from where
+}
+blob_arg = {
+  0 => uint,      ; lm   the last message the attachment belongs to (session lm)
+  1 => tstr,      ; id   its att id
+  ? 2 => uint     ; off  first byte wanted; absent = 0
 }
 answer_picks = [1*8 picks: uint]   ; up to 4 below proto 0.32
 answer_aids = [1*8 aids: uint]
@@ -437,7 +470,7 @@ cmd_op = cmd_op_focus / cmd_op_ack / cmd_op_snooze / cmd_op_approve / cmd_op_den
   cmd_op_reply / cmd_op_cancel / cmd_op_detail / cmd_op_notify_done / cmd_op_quiet / cmd_op_scroll /
   cmd_op_type / cmd_op_dictate / cmd_op_kb_pick / cmd_op_kb_del / cmd_op_kb_send / cmd_op_kb_end /
   cmd_op_rerun / cmd_op_unqueue / cmd_op_answer / cmd_op_pointer / cmd_op_graph / cmd_op_review /
-  cmd_op_kb_reply / cmd_op_kb_sel / cmd_op_kb_text / cmd_op_view
+  cmd_op_kb_reply / cmd_op_kb_sel / cmd_op_kb_text / cmd_op_view / cmd_op_blob
 cmd_op_focus = 0    ; with a `rid` (proto 0.11): also hand that request back to the terminal at once
 cmd_op_ack = 1
 cmd_op_snooze = 2
@@ -471,6 +504,10 @@ cmd_op_review = 22  ; send request `rid`'s review body from byte `arg` (0 = from
 cmd_op_view = 23    ; the user selected or opened session `sid` on this device (proto 0.34, PROTOCOL.md §6k): the
                     ; daemon makes it the selection and sends `sel` to every other device. A result follows
                     ; (`stale` for a session that is gone). Only to a daemon >= 0.34
+cmd_op_blob = 24    ; fetch an attachment of session `sid`'s last message (proto 0.35, LAST-MESSAGE.md §5): with
+                    ; `bl`, no rid. The daemon sends `blob` chunks from `off` to the end, then a result. stale: lm
+                    ; moved on or the file is gone (msg "gone"); denied: privacy meta, over att_max or a type the
+                    ; device did not list; unsupported: no caps.rich. Only to a daemon >= 0.35
 cmd_op_kb_reply = 32 ; extension keys (proto 0.28): put quick-reply tile `arg` of the latest kb_replies into
                      ; the line (after a space when it is not empty); kb_send sends it. Only to a daemon >= 0.28
 cmd_op_kb_sel = 33   ; extension keys (proto 0.32): select the word at byte `arg` of the composition, or clear
@@ -525,6 +562,18 @@ sel = {
   0 => uint,               ; sid   the selected session; 0 = none (the selected session ended)
   ? 1 => device_class,     ; by    the class of the device that selected it; absent with sid 0
   ? 2 => bstr .size 8      ; uid   that device's hello uid; absent with sid 0
+}
+
+; An attachment's bytes (proto 0.35), the answer to cmd_op_blob: chunks in order from `off`, each <= the device's
+; max_msg - 256 bytes of data; a `result` follows the last.
+blob = {
+  0 => uint,     ; sid
+  1 => uint,     ; lm
+  2 => tstr,     ; id     the att id
+  3 => uint,     ; off    byte offset of this chunk
+  4 => uint,     ; total  the attachment's size
+  5 => tstr,     ; type   its mime type, on every chunk
+  6 => bstr      ; data   this chunk
 }
 
 batt = {

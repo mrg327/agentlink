@@ -24,6 +24,18 @@ pub fn redact_sum(v: &mut Value) -> bool {
                 hit = true;
             }
         }
+        // lx: the last message's images, whose alt text is the agent's (ids, types, sizes stay)
+        for a in o
+            .get_mut("lx")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(alt) = a.get_mut("alt") {
+                *alt = "<private>".into();
+                hit = true;
+            }
+        }
     }
     if let Some(list) = v.get_mut("sessions").and_then(Value::as_array_mut) {
         for s in list {
@@ -35,20 +47,22 @@ pub fn redact_sum(v: &mut Value) -> bool {
 
 /// A shell job's hook line carries the command line the user typed (`payload.cmd`), Claude Code's
 /// `Stop` and Copilot's `agentStop` the agent's last message (`payload.last_assistant_message`; the
-/// hook adds Copilot's): replaced before the line is traced, like `sum`. Returns whether anything was replaced.
+/// hook adds Copilot's) and, for Copilot, the turn's images (`payload.agentlink_atts`, rich.rs):
+/// replaced before the line is traced, like `sum`. Returns whether anything was replaced.
 pub fn redact_hook(v: &mut Value) -> bool {
-    let key = if v["agent"].as_str() == Some("shell") {
-        "/payload/cmd"
+    let keys: &[&str] = if v["agent"].as_str() == Some("shell") {
+        &["/payload/cmd"]
     } else {
-        "/payload/last_assistant_message"
+        &["/payload/last_assistant_message", "/payload/agentlink_atts"]
     };
-    match v.pointer_mut(key) {
-        Some(c) => {
+    let mut hit = false;
+    for key in keys {
+        if let Some(c) = v.pointer_mut(key) {
             *c = Value::String("<private>".into());
-            true
+            hit = true;
         }
-        None => false,
     }
+    hit
 }
 
 /// Keyboard messages carry the user's touch strokes and the words decoded from them
@@ -209,7 +223,8 @@ impl Trace {
         let mut private = msg.get_mut("b").is_some_and(redact_sum);
         let kind = msg["t"].as_str().unwrap_or("?").to_owned();
         // voice: the user's recorded speech and its transcript never reach the logs
-        for (t, key) in [("audio", "data"), ("transcript", "text")] {
+        // and a last message's image (rich.rs): its id, type and size stay
+        for (t, key) in [("audio", "data"), ("transcript", "text"), ("blob", "data")] {
             if kind == t {
                 if let Some(x) = msg.pointer_mut(&format!("/b/{key}")) {
                     *x = Value::String("<private>".into());
@@ -357,6 +372,46 @@ mod tests {
         assert_eq!(lines[0]["msg"]["b"]["lm"], 9);
         // a request's own text (by rid) is traced as before
         assert_eq!(lines[1]["msg"]["b"]["text"], "secret plan");
+    }
+
+    #[test]
+    fn a_rich_last_messages_images_never_reach_the_trace() {
+        let mut v = json!({"agent": "copilot", "event": "agentStop",
+            "payload": {"agentlink_atts": [{"b64": "c2VjcmV0", "alt": "secret chart"}]}});
+        assert!(redact_hook(&mut v));
+        assert_eq!(v["payload"]["agentlink_atts"], "<private>");
+        let mut s = json!({"sid": 1, "lf": 1, "lx": [{"id": "a1", "type": "image/png", "size": 9, "alt": "secret chart"}]});
+        assert!(redact_sum(&mut s));
+        assert_eq!(s["lx"][0]["alt"], "<private>");
+        assert_eq!(
+            (s["lx"][0]["id"].as_str(), s["lx"][0]["size"].as_u64()),
+            (Some("a1"), Some(9))
+        );
+        let d = std::env::temp_dir().join(format!("al-trace-blob-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let t = Trace::new(d.join("trace"), d.join("audit.jsonl"));
+        let env = Envelope::new(
+            3,
+            agentlink_proto::Message::Blob(agentlink_proto::Blob {
+                sid: 1,
+                lm: 9,
+                id: "a1".into(),
+                off: 0,
+                total: 6,
+                r#type: "image/png".into(),
+                data: b"secret".to_vec(),
+            }),
+        );
+        t.proto("ws", Dir::Out, &env, &env.to_bytes().unwrap());
+        let text = std::fs::read_dir(d.join("trace"))
+            .unwrap()
+            .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
+            .collect::<String>();
+        let _ = std::fs::remove_dir_all(&d);
+        let line: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!(line["msg"]["b"]["data"], "<private>");
+        assert!(line.get("bytes").is_none(), "nor the raw bytes");
+        assert_eq!(line["msg"]["b"]["total"], 6);
     }
 
     #[test]

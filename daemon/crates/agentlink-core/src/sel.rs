@@ -76,4 +76,32 @@ mod tests {
         assert_eq!(wire(None).sid, 0);
         assert_eq!(wire(Some(&s)).by, Some(DeviceClass::Desk));
     }
+
+    /// A cleared selection (no `by`, no `uid`) and a set one both decode as they were sent, and a clear
+    /// is sent without the keys it does not have.
+    #[test]
+    fn a_sel_round_trips_with_and_without_its_selector() {
+        use agentlink_proto::{Envelope, Message};
+        for sel in [None, Some(&pick(7))] {
+            let body = wire(sel);
+            let bytes = Envelope::new(1, Message::Sel(body.clone()))
+                .to_bytes()
+                .unwrap();
+            match Envelope::from_bytes(&bytes).unwrap().msg {
+                Message::Sel(back) => assert_eq!(back, body),
+                m => panic!("expected sel, got {m:?}"),
+            }
+        }
+        // a clear leaves keys 1 and 2 out, as the vector `sel_none` does: {0: 29, 1: 65, 3: {0: 0}}
+        let none = [
+            0xa3, 0x00, 0x18, 0x1d, 0x01, 0x18, 0x41, 0x03, 0xa1, 0x00, 0x00,
+        ];
+        let sent = Envelope::new(65, Message::Sel(wire(None)))
+            .to_bytes()
+            .unwrap();
+        assert_eq!(sent, none);
+        assert!(
+            matches!(Envelope::from_bytes(&none).unwrap().msg, Message::Sel(s) if s == wire(None))
+        );
+    }
 }

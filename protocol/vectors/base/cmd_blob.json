@@ -1,0 +1,16 @@
+{
+  "desc": "Device: fetch attachment a1 of session 3's last message 8 from its start (proto 0.35)",
+  "symbolic": {
+    "t": "cmd",
+    "id": 32,
+    "b": {
+      "op": "blob",
+      "sid": 3,
+      "bl": {
+        "lm": 8,
+        "id": "a1"
+      }
+    }
+  },
+  "cbor_hex": "a3000801182003a300181801030ba2000801626131"
+}

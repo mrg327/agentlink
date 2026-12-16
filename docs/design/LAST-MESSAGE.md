@@ -1,9 +1,9 @@
 ---
 status: implemented
 owner: daemon
-issue: [20261113-da11, 20261113-bcd9]
+issue: [20261113-da11, 20261113-bcd9, 20261216-a99b]
 last_reviewed: 2026-11-13
-summary: Read what the agent said, answer what it asks (protocol 0.18)
+summary: Read what the agent said, answer what it asks (protocol 0.18); rich last messages (0.35)
 ---
 
 # Last message and questions: read what the agent said, answer what it asks
@@ -248,3 +248,33 @@ keys to `inbox.rs` instead: they build a line there, and Enter sends it. Copilot
 - simulator: `sim_last_message_card`, `sim_last_message_read`, `sim_last_message_reply`, `sim_last_message_meta`,
   `sim_question_single`, `sim_question_multi`, `sim_question_two`, `sim_question_other`, `sim_question_tap_never_sends`.
 - end to end: `daemon/tools/last_message_e2e.py` (the real hook and daemon, a fake 0.18 device and a 0.17 one).
+
+## 5. Rich last messages (proto 0.35, issue 20261216-a99b)
+
+The owner's ask, for the SmartiPi reader: "I would also like to add support for inline images, diagrams,
+etc...". The client was proposed and built first (smarti-pi `docs/rich-last-message-proposal.md`); the wire is
+PROTOCOL.md §6l. Two names differ from the proposal: session key 41 is `lx` (31 is already `la`, lines added), and
+`cmd blob` carries its arguments in cmd key 11 `bl` (cmd keys 2-4 are taken).
+
+- **What is kept.** With each last message the daemon keeps, in memory, the agent's raw text as markdown and up
+  to 8 images (`agentlink-core/src/rich.rs`). The cleaned text of §2.2 is computed as before and is untouched:
+  the watch, and any device without `caps.rich`, gets the same bytes as at 0.34.
+- **Where images come from.** A `![alt](path)` in the text, resolved against the session's directory. For
+  Copilot, agentlink-hook also reads the turn (back to its `user.message`) for `session.binary_asset` images (its
+  base64 bytes, ≤ 1 MiB) and `publish_chat_update` image attachments (`session` = the session's `files` folder,
+  `workspace` = its directory; another session's are skipped), and passes them as `payload.agentlink_atts`.
+  Images not referred to in the text are added at the end. URLs are never fetched; Mermaid and chart fences are
+  sent as text (no pre-rendering).
+- **Checks.** A file must resolve, after symlinks, inside the session's directory (never `/` or the home folder
+  itself) or `~/.copilot/session-state/<sid>/files`. A remote session's paths are not read; its inline images
+  are. The type comes from the magic bytes (png, jpeg, gif, webp, svg); files over 1 MiB are not read. A fetch
+  checks the file again and answers `stale` "gone" when it changed.
+- **Per device.** Each device's `caps.rich` filters the list (`types`, `att_max`, `att_n`) and cuts the markdown
+  at `md_max`. An image the device does not take is written as its alt text.
+- **Privacy.** Under `meta`: `lf` 0, no `lx`, no markdown, `blob` denied. The trace and the audit log never hold
+  the markdown, an alt text or image bytes: `payload.agentlink_atts`, `lx[].alt` and `blob.data` are replaced with
+  `<private>`, and those lines keep no raw bytes.
+- **Tests.** `rich.rs` (path escape, symlink escape, magic bytes, size ceiling, published images, limits),
+  `device.rs` (the watch unchanged, a rich reader's keys, markdown and chunked images, stale / denied /
+  unsupported, meta), `hook_source.rs` (Copilot's published images; none from a remote session's files),
+  `trace.rs`, the hook (a turn's images from its transcript).
