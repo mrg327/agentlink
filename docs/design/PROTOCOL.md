@@ -283,7 +283,7 @@ The device must show approve/deny **only if** they are in `acts`. The daemon inc
 
 ```cddl
 cmd = {
-  op: "focus"/"ack"/"snooze"/"approve"/"deny"/"reply"/"cancel"/"detail"/"notify_done"/"quiet"/"scroll"/"type"/"dictate"/"kb_pick"/"kb_del"/"kb_send"/"kb_end"/"rerun"/"unqueue"/"answer"/"pointer"/"graph"/"review",
+  op: "focus"/"ack"/"snooze"/"approve"/"deny"/"reply"/"cancel"/"detail"/"notify_done"/"quiet"/"scroll"/"type"/"dictate"/"kb_pick"/"kb_del"/"kb_send"/"kb_end"/"rerun"/"unqueue"/"answer"/"pointer"/"graph"/"review"/"view",
   ? sid: uint,
   ? rid: uint,               ; required for approve/deny/reply
   ? arg: uint / tstr / scroll_arg,  ; snooze minutes (the watch sends 30), reply option index,
@@ -334,6 +334,8 @@ scroll_pos = { lines_above: uint, at_bottom: bool, ? total: uint, ? preview: tst
   every other chunk), then a `result`: `stale` for a request that is not open, `denied` when it has no review
   body, for an offset inside a character, without a `rid` or under privacy `meta`, `unsupported` from a device
   below 0.30.
+- `view` (proto 0.34, §6k): `{sid}`, the user selected or opened session `sid` on this device; the other
+  devices follow it. `ok`, or `stale` for a session that is gone.
 - `graph` (proto 0.22, §6h): `{sid}` asks for session `sid`'s agent graph. The daemon answers with one `graph`
   message (`re` = the cmd's id); `stale` for a session that is gone, `unsupported` from a device below 0.22.
 - `approve` with `rh` (proto 0.13, [STANDING-RULES.md](STANDING-RULES.md)): approve, and have the hook pass the
@@ -640,6 +642,44 @@ this key before the next finish after the file changed; it reaches only devices 
 - **Compatibility.** A device below 0.25 never gets key 5 and behaves as before. A daemon below 0.25 sends
   none, so the watch resets to `armed` at each welcome and keeps the old rule. A value the watch does not
   know leaves its setting unchanged.
+
+## 6k. Selection follow (proto 0.34)
+
+The user selects a session on one device (read it on the SmartiPi) and the others jump to it (speak the reply
+on the StopWatch). Any device can lead, the last selection wins, and it has no timeout: it holds until another
+selection, or until its session ends.
+
+```text
+cmd { 0: 23 (view), 1: sid }                       device → daemon   the user selected or opened session sid
+sel (29) { 0: sid, ?1: by, ?2: uid: bstr .size 8 }   daemon → device   sid 0 = none; by / uid absent then
+```
+
+| Example (CBOR diagnostic, vectors in `protocol/vectors/base/`) | |
+|---|---|
+| `cmd_view` | `{0: 8, 1: 31, 3: {0: 23, 1: 2}}` |
+| `sel` | `{0: 29, 1: 64, 3: {0: 2, 1: 1, 2: h'a1b2c3d4e5f60718'}}` (desk `a1b2…`) |
+| `sel_none` | `{0: 29, 1: 65, 3: {0: 0}}` |
+
+- **Device → daemon.** Send `cmd view` when the user selects or opens a session: its detail view, its card, a
+  pick in a list. Do not send it for a jump made because of a `sel`, nor while scrolling past sessions.
+  The daemon answers `result` (`re` = the cmd's id): `ok`, or `stale` ("unknown session"). Sending the selected
+  session again is `ok` and sends nothing to the others. Send it only when the welcome's proto minor is ≥ 34: a
+  daemon below 0.34 does not know op 23 and drops the cmd unanswered.
+- **Daemon → device.** `sel.sid` is the session to show; `by` is the selector's `device_class` (watch 0, desk 1,
+  pad 2, sim 3, other 15) and `uid` its hello `dev.uid`, so a device can draw who led (a glyph, not words).
+  - *On change*, to every linked device with proto ≥ 0.34 except the link that sent the `view` (no echo).
+  - *On link*, after the snapshot, the pending attentions and usage, when there is a selection: to every device
+    with proto ≥ 0.34, the selector too (it may have rebooted). After missed updates the resync sends it
+    again, `sid` 0 when it cleared meanwhile.
+  - *On end*: when the selected session goes (`gone`), the daemon sends `sel {0: 0}` after the `gone`, to every
+    device with proto ≥ 0.34. Nothing else clears it.
+- **Following.** On `sel` with a sid it has, a device jumps to that session's view at once, as if the user had
+  opened it, without sending `view` back. A sid it does not have (not yet in a delta) it keeps and jumps to when
+  the session arrives. On `sid` 0 it stays where it is. It need not jump away from a card the user is answering
+  or a recording in progress; it then jumps when that ends.
+- **State.** The daemon keeps one selection in memory, not on disk; a restart forgets it. `agentlink status`
+  prints it (`selected: #sid by class uid`, JSON key `selected`). A device below 0.34 never gets `sel` and
+  behaves as before. 0.33 is the text capability (`caps.tc`, key 12).
 
 ## 7. Misc
 

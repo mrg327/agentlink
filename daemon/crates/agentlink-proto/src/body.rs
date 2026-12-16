@@ -14,6 +14,13 @@ macro_rules! body {
     };
 }
 
+fn ser_opt_hex<S: Serializer>(v: &Option<[u8; 8]>, s: S) -> Result<S::Ok, S::Error> {
+    match v {
+        Some(b) => hex_ser(b, s),
+        None => s.serialize_none(),
+    }
+}
+
 /// `[major, minor]`
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Encode, Decode)]
 #[cbor(array)]
@@ -739,6 +746,19 @@ body!(
         /// This chunk is part of request `rid`'s review body: its [`ReviewKind`] value (proto 0.30,
         /// REVIEW.md). Absent on a chunk of the request's text or of a last message.
         #[n(6)] #[serde(skip_serializing_if = "Option::is_none")] rv: Option<u64>,
+    }
+);
+body!(
+    /// The selection (proto 0.34, PROTOCOL.md §6k): the session the user last selected on a device
+    /// (`cmd view`), which every other device follows. `sid` 0 = none; `by` and `uid` name the
+    /// device that selected it.
+    Sel {
+        #[n(0)] sid: u64,
+        #[n(1)] #[serde(skip_serializing_if = "Option::is_none")] by: Option<DeviceClass>,
+        #[n(2)]
+        #[cbor(with = "minicbor::bytes")]
+        #[serde(skip_serializing_if = "Option::is_none", serialize_with = "ser_opt_hex")]
+        uid: Option<[u8; 8]>,
     }
 );
 body!(Batt {

@@ -189,6 +189,8 @@ pub enum Update {
     Clear(Clear),
     /// The plan's rate-limit windows changed (usage.rs; devices with proto >= 0.10).
     Usage(Usage),
+    /// The selection changed (sel.rs; devices with proto >= 0.34); `None` = the selected session ended.
+    Sel(Option<crate::sel::Selection>),
 }
 
 struct Record {
@@ -233,6 +235,8 @@ pub struct Registry {
     graphs: Mutex<crate::graph::Graphs>,
     tx: broadcast::Sender<Update>,
     trace: Trace,
+    /// The session the user last selected on a device (sel.rs). Locked after `state`, never before.
+    selected: Mutex<Option<crate::sel::Selection>>,
 }
 
 type SummaryKeys = (
@@ -299,6 +303,7 @@ impl Registry {
             graphs: Mutex::default(),
             tx,
             trace,
+            selected: Mutex::default(),
         }
     }
 
@@ -407,6 +412,12 @@ impl Registry {
                 None,
                 serde_json::to_value(u).unwrap_or_default(),
             ),
+            Update::Sel(s) => (
+                "sel",
+                s.as_ref().map_or(0, |s| s.sid),
+                None,
+                serde_json::to_value(s).unwrap_or_default(),
+            ),
         };
         self.trace.record(
             "registry",
@@ -417,7 +428,50 @@ impl Registry {
             msg,
             None,
         );
+        let gone = match &u {
+            Update::Gone(sid) => Some(*sid),
+            _ => None,
+        };
         let _ = self.tx.send(u); // no receivers is fine
+        if let Some(sid) = gone {
+            self.unselect(sid);
+        }
+    }
+
+    /// Makes `sel` the selection and tells the devices; `false` when its session is gone. The same
+    /// device selecting the same session again changes nothing.
+    pub fn select(&self, sel: crate::sel::Selection) -> bool {
+        // `state` stays locked until the selection is set, so a session that ends meanwhile is
+        // either unknown here or cleared by its `gone` (publish), never left selected.
+        let st = self.state.lock().unwrap();
+        if !st.sessions.contains_key(&sel.sid) {
+            return false;
+        }
+        let mut cur = self.selected.lock().unwrap();
+        drop(st);
+        if cur
+            .as_ref()
+            .is_some_and(|c| (c.sid, c.uid, c.link) == (sel.sid, sel.uid, sel.link))
+        {
+            return true;
+        }
+        *cur = Some(sel.clone());
+        self.publish(Update::Sel(Some(sel)));
+        true
+    }
+
+    /// The current selection, for a device that links now and for `agentlink status`.
+    pub fn selection(&self) -> Option<crate::sel::Selection> {
+        self.selected.lock().unwrap().clone()
+    }
+
+    /// Clears the selection when it is session `sid`, which ended.
+    fn unselect(&self, sid: u64) {
+        let mut cur = self.selected.lock().unwrap();
+        if cur.as_ref().is_some_and(|c| c.sid == sid) {
+            *cur = None;
+            self.publish(Update::Sel(None));
+        }
     }
 
     /// Feeds one raw hook line to the agent graphs (GRAPH.md).

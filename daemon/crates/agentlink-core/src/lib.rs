@@ -61,6 +61,7 @@ mod registry;
 mod remote;
 mod review;
 mod scroll;
+mod sel;
 mod source;
 mod standing;
 mod tiles;
@@ -258,6 +259,7 @@ impl Core {
             }
         }
         out.insert("sessions".into(), json!(ctx.registry.snapshot()));
+        out.insert("selected".into(), json!(ctx.registry.selection()));
         out.insert("remotes".into(), json!(ctx.registry.remotes()));
         out.insert("attaches".into(), json!(ctx.registry.attaches()));
         out.insert("presence".into(), presence_status(&ctx.registry));
