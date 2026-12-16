@@ -1,4 +1,4 @@
-; agentlink protocol 0.33, the base. Normative together with the extensions in ext/*.cddl
+; agentlink protocol 0.34, the base. Normative together with the extensions in ext/*.cddl
 ; (protocol/README.md): a codec is generated from this file plus the extensions its device claims.
 ; The version is [major, minor] in hello and welcome; its history is the comment above
 ; hello_major_l_minor in the StopWatch firmware's link_tx.c (its components/core/src).
@@ -26,7 +26,7 @@
 ;   Each extension adds its messages with `envelope /= msg_…`.
 envelope = msg_hello / msg_welcome / msg_snapshot / msg_session_upd / msg_gone
          / msg_attention / msg_clear / msg_cmd / msg_result / msg_detail
-         / msg_cfg / msg_batt / msg_ping / msg_pong / msg_log
+         / msg_cfg / msg_batt / msg_ping / msg_pong / msg_log / msg_sel
 
 hdr = (1 => uint, ? 2 => uint)
 
@@ -45,6 +45,7 @@ msg_batt                 = { 0 => mt_batt, hdr, 3 => batt }
 msg_ping                 = { 0 => mt_ping, hdr, 3 => empty }
 msg_pong                 = { 0 => mt_pong, hdr, 3 => empty }
 msg_log                  = { 0 => mt_log, hdr, 3 => log }
+msg_sel                  = { 0 => mt_sel, hdr, 3 => sel }
 
 ; base types 1-31; extensions take 32-63 and debug 64-95 (PROTO-13)
 mt_hello = 1
@@ -62,6 +63,7 @@ mt_batt = 12
 mt_ping = 13
 mt_pong = 14
 mt_log = 15
+mt_sel = 29   ; proto 0.34, daemon -> device: the session the user last selected on any device
 
 empty = {}
 
@@ -435,7 +437,7 @@ cmd_op = cmd_op_focus / cmd_op_ack / cmd_op_snooze / cmd_op_approve / cmd_op_den
   cmd_op_reply / cmd_op_cancel / cmd_op_detail / cmd_op_notify_done / cmd_op_quiet / cmd_op_scroll /
   cmd_op_type / cmd_op_dictate / cmd_op_kb_pick / cmd_op_kb_del / cmd_op_kb_send / cmd_op_kb_end /
   cmd_op_rerun / cmd_op_unqueue / cmd_op_answer / cmd_op_pointer / cmd_op_graph / cmd_op_review /
-  cmd_op_kb_reply / cmd_op_kb_sel / cmd_op_kb_text
+  cmd_op_kb_reply / cmd_op_kb_sel / cmd_op_kb_text / cmd_op_view
 cmd_op_focus = 0    ; with a `rid` (proto 0.11): also hand that request back to the terminal at once
 cmd_op_ack = 1
 cmd_op_snooze = 2
@@ -466,6 +468,9 @@ cmd_op_graph = 21   ; extension graph, Agent graph (proto 0.22, GRAPH.md): send 
                     ; to this cmd). `result` only on failure: `stale` for a session that is gone
 cmd_op_review = 22  ; send request `rid`'s review body from byte `arg` (0 = from the start) as detail chunks
                     ; that carry `rv`; a result follows the last (proto 0.30, REVIEW.md). Only to a daemon >= 0.30
+cmd_op_view = 23    ; the user selected or opened session `sid` on this device (proto 0.34, PROTOCOL.md §6k): the
+                    ; daemon makes it the selection and sends `sel` to every other device. A result follows
+                    ; (`stale` for a session that is gone). Only to a daemon >= 0.34
 cmd_op_kb_reply = 32 ; extension keys (proto 0.28): put quick-reply tile `arg` of the latest kb_replies into
                      ; the line (after a space when it is not empty); kb_send sends it. Only to a daemon >= 0.28
 cmd_op_kb_sel = 33   ; extension keys (proto 0.32): select the word at byte `arg` of the composition, or clear
@@ -513,6 +518,14 @@ detail = {
                  ;        on a chunk of the request's text or of a last message
 }
 
+; The selection (proto 0.34, PROTOCOL.md §6k): the session the user last selected on a device (cmd_op_view),
+; which every other device follows. Sent after the snapshot when a device links, and to every device but the
+; one that selected it when it changes. Only to devices with proto >= 0.34.
+sel = {
+  0 => uint,               ; sid   the selected session; 0 = none (the selected session ended)
+  ? 1 => device_class,     ; by    the class of the device that selected it; absent with sid 0
+  ? 2 => bstr .size 8      ; uid   that device's hello uid; absent with sid 0
+}
 
 batt = {
   0 => uint,   ; pct

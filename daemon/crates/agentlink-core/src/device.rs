@@ -810,6 +810,13 @@ async fn handshake(
         c.send(None, Message::Attention(att)).await?;
     }
     c.send_usage(shared.registry.usage()).await?;
+    // the selection to follow, its maker's too: a device that rebooted has forgotten it (§6k)
+    if let Some(sel) = shared.registry.selection() {
+        if c.peer_minor >= crate::sel::SEL_MINOR {
+            c.send(None, Message::Sel(crate::sel::wire(Some(&sel))))
+                .await?;
+        }
+    }
 
     let hello = c.hello.insert(hello.1);
     let dev = Device {
@@ -956,6 +963,11 @@ async fn serve(
                 }
                 Ok(Update::Clear(cl)) => c.send(None, Message::Clear(cl)).await?,
                 Ok(Update::Usage(u)) => c.send_usage(Some(u)).await?,
+                Ok(Update::Sel(sel)) => {
+                    if crate::sel::reaches(sel.as_ref(), c.peer_minor, c.served.id) {
+                        c.send(None, Message::Sel(crate::sel::wire(sel.as_ref()))).await?
+                    }
+                }
                 // Missed updates: the device has drifted, so send a full replacement.
                 Err(RecvError::Lagged(_)) => resync(shared, c).await?,
                 Err(RecvError::Closed) => return Ok(()),
@@ -1005,7 +1017,14 @@ async fn resync(shared: &CoreCtx, c: &mut Conn) -> Result<()> {
         let att = c.refit(shared, att);
         c.send(None, Message::Attention(att)).await?;
     }
-    c.send_usage(shared.registry.usage()).await
+    c.send_usage(shared.registry.usage()).await?;
+    // a selection made or cleared during the lag; none is sent as `sid` 0
+    let sel = shared.registry.selection();
+    if crate::sel::reaches(sel.as_ref(), c.peer_minor, c.served.id) {
+        c.send(None, Message::Sel(crate::sel::wire(sel.as_ref())))
+            .await?;
+    }
+    Ok(())
 }
 
 async fn finished_hush(shared: &CoreCtx, s: &Session) -> Option<bool> {
@@ -1295,6 +1314,10 @@ async fn handle(
             None => Ok(()),
         },
         Message::Cmd(cmd) if cmd.op == CmdOp::Detail => detail_cmd(shared, c, env.id, &cmd).await,
+        Message::Cmd(cmd) if cmd.op == CmdOp::View => {
+            let res = view_cmd(shared, c, &cmd);
+            c.send(Some(env.id), Message::Result(res)).await
+        }
         Message::Cmd(cmd) if cmd.op == CmdOp::Review => review_cmd(shared, c, env.id, &cmd).await,
         Message::Cmd(cmd) if cmd.op == CmdOp::Graph => {
             let graph = cmd.sid.and_then(|sid| shared.registry.graph(sid));
@@ -1580,6 +1603,26 @@ fn chunks(text: &str, off: usize, max: usize) -> Vec<(usize, &str)> {
             return out;
         }
         at = end;
+    }
+}
+
+/// `cmd view` (proto 0.34, PROTOCOL.md §6k): the user selected session `sid` on this device, so the
+/// others follow it.
+fn view_cmd(shared: &CoreCtx, c: &Conn, cmd: &Cmd) -> CmdResult {
+    let Some(hello) = c.hello.as_ref() else {
+        return fail(ResultErr::Unsupported, "view before hello");
+    };
+    let sel = crate::sel::Selection {
+        sid: cmd.sid.unwrap_or(0),
+        by: hello.dev.class,
+        uid: hello.dev.uid,
+        link: c.served.id,
+        at: crate::registry::now_unix(),
+    };
+    if shared.registry.select(sel) {
+        CmdResult::ok()
+    } else {
+        fail(ResultErr::Stale, "unknown session")
     }
 }
 
@@ -3231,6 +3274,61 @@ mod tests {
             Some(80),
             "sum not declared"
         );
+    }
+
+    fn view(id: u64, sid: u64) -> Vec<u8> {
+        cmd_bytes(
+            id,
+            Cmd {
+                sid: Some(sid),
+                ..cmd(CmdOp::View, None, None, None)
+            },
+        )
+    }
+
+    async fn sel_of(d: &mut Dev) -> agentlink_proto::Sel {
+        match d.next().await.msg {
+            Message::Sel(s) => s,
+            m => panic!("expected sel, got {m:?}"),
+        }
+    }
+
+    /// PROTOCOL.md §6k: a selection reaches the other 0.34 devices, not its maker and not a 0.33
+    /// device; a device that links later is told it; it clears to `sid` 0 when its session ends.
+    #[tokio::test]
+    async fn a_selection_is_followed_by_the_other_devices_until_its_session_ends() {
+        let shared = shared();
+        let sid = add_session(&shared);
+        let mut a = linked(&shared, 34).await;
+        let mut b = linked(&shared, 34).await;
+        let mut old = linked(&shared, 33).await;
+
+        a.to_daemon.send(view(5, sid)).unwrap();
+        assert!(result_of(&mut a).await.ok);
+        let s = sel_of(&mut b).await;
+        assert_eq!((s.sid, s.by), (sid, Some(DeviceClass::Sim)));
+        assert!(s.uid.is_some());
+        // the 0.33 device was sent nothing: its next message is its own result
+        old.to_daemon.send(view(6, 999)).unwrap();
+        assert!(!result_of(&mut old).await.ok);
+        // the same selection again is not sent again; an unknown session is stale
+        a.to_daemon.send(view(7, sid)).unwrap();
+        assert!(result_of(&mut a).await.ok);
+        a.to_daemon.send(view(8, 999)).unwrap();
+        let r = result_of(&mut a).await;
+        assert_eq!((r.ok, r.err), (false, Some(ResultErr::Stale)));
+        assert_eq!(shared.registry.selection().map(|s| s.sid), Some(sid));
+
+        let mut late = linked(&shared, 34).await;
+        assert_eq!(sel_of(&mut late).await.sid, sid);
+
+        shared.registry.publish(Update::Gone(sid));
+        for d in [&mut a, &mut b, &mut late] {
+            assert!(matches!(d.next().await.msg, Message::Gone(_)));
+            let s = sel_of(d).await;
+            assert_eq!((s.sid, s.by, s.uid), (0, None, None));
+        }
+        assert!(shared.registry.selection().is_none());
     }
 
     fn rule_req() -> crate::broker::Request {

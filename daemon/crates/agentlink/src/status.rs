@@ -147,6 +147,13 @@ pub fn run(json: bool) -> Result<()> {
             }
         );
     }
+    if let Some(sid) = v["selected"]["sid"].as_u64() {
+        println!(
+            "selected: #{sid} by {} {}",
+            v["selected"]["by"].as_str().unwrap_or("?"),
+            v["selected"]["uid"].as_str().unwrap_or("")
+        );
+    }
     if let Some(remotes) = v["remotes"].as_array() {
         println!("remotes: {}", remotes.len());
         for r in remotes {

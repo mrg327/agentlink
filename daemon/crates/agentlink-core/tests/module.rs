@@ -287,6 +287,7 @@ async fn a_module_adds_its_status_keys_after_the_devices() {
             "unpaired",
             "gadget",
             "sessions",
+            "selected",
             "remotes",
             "attaches",
             "presence",

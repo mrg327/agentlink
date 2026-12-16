@@ -1,0 +1,12 @@
+{
+  "desc": "Device: the user selected session 2 here (proto 0.34); the other devices follow it",
+  "symbolic": {
+    "t": "cmd",
+    "id": 31,
+    "b": {
+      "op": "view",
+      "sid": 2
+    }
+  },
+  "cbor_hex": "a3000801181f03a200170102"
+}

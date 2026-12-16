@@ -1,0 +1,11 @@
+{
+  "desc": "Daemon: the selected session ended, so there is no selection (proto 0.34)",
+  "symbolic": {
+    "t": "sel",
+    "id": 65,
+    "b": {
+      "sid": 0
+    }
+  },
+  "cbor_hex": "a300181d01184103a10000"
+}
