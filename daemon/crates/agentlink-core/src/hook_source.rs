@@ -25,6 +25,7 @@ use crate::copilot_state;
 use crate::ipc;
 use crate::jobs::Jobs;
 use crate::module::Ctl;
+use crate::presence::Here;
 use crate::prompt;
 use crate::registry::{
     clip, HostCtx, LastMsg, Registry, SessionEvent, SessionPatch, Step, Turn, Via,
@@ -524,6 +525,19 @@ enum Ended {
     /// The hook stopped listening (Claude Code killed it at its own timeout, or the user acted in the
     /// terminal): the terminal has the prompt now.
     HookGone,
+    /// The user brought the session to the front (presence.rs): it is handed back, as Open on PC.
+    Focused,
+}
+
+/// A held session and the presence that is asked, every [`KEEPALIVE`], whether it is in front now.
+type Watch = (&'static crate::presence::Presence, crate::registry::HostCtx);
+
+/// Whether the watched session is in the front window now.
+async fn in_front(watch: Option<&Watch>) -> bool {
+    match watch {
+        Some((p, ctx)) => p.here_async(Some(ctx.clone())).await.0 == Here::Focused,
+        None => false,
+    }
 }
 
 /// Opens the request and waits for the device, the terminal, or the clock. Never returns
@@ -599,14 +613,20 @@ async fn await_decision<W: AsyncWrite + Unpin>(
         return Outcome::NONE;
     }
     if window.is_zero() {
-        // the user set the window to 0: the terminal asks at once, the watch is not offered it
+        // the session is in front of the user, or the user set the window to 0: the agent asks at
+        // once, the devices are not offered it
+        let why = if here == Here::Focused {
+            "focused"
+        } else {
+            "window 0"
+        };
         trace.record(
             "hook",
             Dir::Internal,
             "no_window",
             Some(sid),
             None,
-            json!({"event": event}),
+            json!({"event": event, "why": why, "seen": seen}),
             None,
         );
         return Outcome::NONE;
@@ -621,7 +641,10 @@ async fn await_decision<W: AsyncWrite + Unpin>(
         json!({"event": event, "window_ms": window.as_millis() as u64, "devices": broker.devices(), "seen": seen}),
         None,
     );
-    let ended = wait_for(rx, window, talks, w).await;
+    let watch = registry
+        .host_ctx(sid)
+        .map(|c| (crate::presence::global(), c));
+    let ended = wait_for(rx, window, talks, watch, w).await;
     let (from, why, outcome) = match ended {
         Ended::Answer(o) => ("device", None, *o),
         Ended::Cancelled => ("none", Some("cancelled"), Outcome::NONE),
@@ -632,6 +655,11 @@ async fn await_decision<W: AsyncWrite + Unpin>(
         Ended::HookGone => {
             broker.cancel(rid, ClearWhy::Expired);
             ("none", Some("hook_gone"), Outcome::NONE)
+        }
+        Ended::Focused => {
+            // as Open on PC: the agent shows its own prompt now
+            broker.cancel(rid, ClearWhy::HandedBack);
+            ("none", Some("focused"), Outcome::NONE)
         }
     };
     // an answer's labels and dictated words are the user's content: the audit line says only that
@@ -651,11 +679,13 @@ async fn await_decision<W: AsyncWrite + Unpin>(
 }
 
 /// Waits for the device's answer until `window` ends. With `talks`, the hook first gets the window
-/// and then a keepalive line every [`KEEPALIVE`]; a failed write means the hook is gone.
+/// and then a keepalive line every [`KEEPALIVE`]; a failed write means the hook is gone. With a
+/// `watch`, the session coming to the front ends the wait as well.
 async fn wait_for<W: AsyncWrite + Unpin>(
     mut rx: tokio::sync::oneshot::Receiver<Outcome>,
     window: Duration,
     talks: bool,
+    watch: Option<Watch>,
     w: &mut W,
 ) -> Ended {
     let deadline = tokio::time::Instant::now() + window;
@@ -673,9 +703,12 @@ async fn wait_for<W: AsyncWrite + Unpin>(
                 Err(_) => Ended::Cancelled,
             },
             _ = tokio::time::sleep_until(deadline) => return Ended::Timeout,
-            _ = tick.tick(), if talks => {
-                if w.write_all(b"\n").await.is_err() || w.flush().await.is_err() {
+            _ = tick.tick(), if talks || watch.is_some() => {
+                if talks && (w.write_all(b"\n").await.is_err() || w.flush().await.is_err()) {
                     return Ended::HookGone;
+                }
+                if in_front(watch.as_ref()).await {
+                    return Ended::Focused;
                 }
             }
         }
@@ -724,13 +757,26 @@ async fn inbox_reply<W: AsyncWrite + Unpin>(
     } else if held && env.broker.devices() == 0 {
         hold_log(env, key, "skipped", json!({"why": "no device"}));
     } else if held {
+        let watch = env
+            .registry
+            .sid_of(key)
+            .and_then(|sid| env.registry.host_ctx(sid))
+            .map(|c| (crate::presence::global(), c));
+        let here = if in_front(watch.as_ref()).await {
+            Here::Focused
+        } else {
+            Here::Away
+        };
         let window = crate::window::answer_window(&crate::window::Ask {
             event: crate::window::COPILOT_STOP,
             cwd: v["payload"]["cwd"].as_str(),
             devices: env.broker.devices(),
+            here,
             ..Default::default()
         });
-        if window.is_zero() {
+        if here == Here::Focused {
+            hold_log(env, key, "skipped", json!({"why": "focused"}));
+        } else if window.is_zero() {
             hold_log(env, key, "skipped", json!({"why": "window 0"}));
         } else {
             let window_ms = window.as_millis() as u64;
@@ -744,6 +790,7 @@ async fn inbox_reply<W: AsyncWrite + Unpin>(
             tokio::pin!(wait);
             let mut tick =
                 tokio::time::interval_at(tokio::time::Instant::now() + KEEPALIVE, KEEPALIVE);
+            let mut focused = false;
             text = loop {
                 tokio::select! {
                     t = &mut wait => break t,
@@ -752,11 +799,18 @@ async fn inbox_reply<W: AsyncWrite + Unpin>(
                             hold_log(env, key, "hook gone", json!({"after_ms": started.elapsed().as_millis() as u64}));
                             return Value::Null;
                         }
+                        if in_front(watch.as_ref()).await {
+                            // the user is at the session now: the app has it, nothing is waited for
+                            focused = true;
+                            break None;
+                        }
                     }
                 }
             };
             let after_ms = started.elapsed().as_millis() as u64;
-            let outcome = if text.is_some() {
+            let outcome = if focused {
+                "focused"
+            } else if text.is_some() {
                 "reply"
             } else if after_ms >= window_ms {
                 "expired"
@@ -1272,6 +1326,60 @@ mod tests {
         assert_eq!(out.decision, "allow");
         assert!(out.permissions.is_none(), "Copilot gets no standing rule");
         assert_eq!(answer.await.unwrap(), Ok("allow"));
+    }
+
+    /// The user at the keyboard; the session comes to the front when `front` is set.
+    struct Toggle(Arc<std::sync::atomic::AtomicBool>);
+    impl crate::presence::Probe for Toggle {
+        fn user(&self, _: Duration) -> crate::presence::Reading {
+            crate::presence::Reading {
+                state: crate::presence::State::Present,
+                source: "test",
+                idle_ms: None,
+            }
+        }
+        fn focus(&self, _: &HostCtx) -> (crate::presence::Focus, &'static str) {
+            let on = self.0.load(std::sync::atomic::Ordering::SeqCst);
+            (crate::presence::Focus::from(Some(on)), "test")
+        }
+    }
+
+    #[tokio::test]
+    async fn focusing_a_held_session_ends_its_hold_at_the_next_tick() {
+        let front = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let p: &'static crate::presence::Presence = Box::leak(Box::new(
+            crate::presence::Presence::with_probe(Box::new(Toggle(Arc::clone(&front)))),
+        ));
+        let (_tx, rx) = tokio::sync::oneshot::channel::<Outcome>();
+        let (mut w, _r) = tokio::io::duplex(4096);
+        let flip = Arc::clone(&front);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            flip.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let t0 = std::time::Instant::now();
+        let watch = Some((p, HostCtx::default()));
+        let ended = wait_for(rx, Duration::from_secs(30), true, watch, &mut w).await;
+        assert!(matches!(ended, Ended::Focused));
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+        // an old hook that does not talk is watched all the same
+        let (_tx, rx) = tokio::sync::oneshot::channel::<Outcome>();
+        let watch = Some((p, HostCtx::default()));
+        let ended = wait_for(rx, Duration::from_secs(30), false, watch, &mut w).await;
+        assert!(matches!(ended, Ended::Focused));
+    }
+
+    #[tokio::test]
+    async fn a_session_kept_out_of_the_front_waits_out_its_window() {
+        let front = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let p: &'static crate::presence::Presence = Box::leak(Box::new(
+            crate::presence::Presence::with_probe(Box::new(Toggle(front))),
+        ));
+        let (_tx, rx) = tokio::sync::oneshot::channel::<Outcome>();
+        let (mut w, _r) = tokio::io::duplex(4096);
+        let watch = Some((p, HostCtx::default()));
+        let ended = wait_for(rx, Duration::from_millis(2500), true, watch, &mut w).await;
+        assert!(matches!(ended, Ended::Timeout));
     }
 
     #[tokio::test]
