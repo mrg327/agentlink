@@ -44,8 +44,11 @@ CRC `0xc5a5`, and its frame is:
 - The device sends `hello` on its own (at boot, and again while no `welcome` arrived; the StopWatch
   retries every few seconds). The daemon answers each `hello` with `welcome` and a `snapshot`.
 - **Liveness:** once welcomed, the daemon sends `ping` every 5 s; the device answers `pong`. A device
-  re-handshakes (sends a new `hello`) after 12 s without any frame. The protocol's own liveness rule
-  (PROTOCOL.md §3) applies on top.
+  re-handshakes (sends a new `hello`) after 12 s without any frame. The daemon closes a welcomed
+  link after 15 s without any frame (three unanswered pings; log text does not count) or when a
+  write stalls for 15 s (issue 20261217-d74c). The device is then served on BLE if it said hello
+  there, and the port is opened again. The protocol's own liveness rule (PROTOCOL.md §3) applies
+  on top.
 - **Message ids:** the CDDL declares `id` as an unbounded `uint`, but a device may decode it as
   32-bit (zcbor does). The daemon's USB pings use ids from 2^30 up, so they fit in 32 bits.
 - **Control lines:** the daemon opens the port without touching DTR or RTS. On ESP32 boards an

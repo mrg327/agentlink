@@ -6644,6 +6644,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// Issue 20261217-d74c: a USB link that stops answering is closed, and the same device's BLE link,
+    /// waiting on standby meanwhile, is welcomed then. While USB answers, BLE stays on standby.
+    #[cfg(feature = "usb")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silent_usb_link_ends_and_its_device_is_served_on_ble() {
+        use crate::usb::tests_support as usb;
+        use std::time::Duration;
+        let (shared, home) = shared_ble("silent");
+        let (daemon_side, io) = tokio::io::duplex(1 << 16);
+        let mut dev = usb::Device::new(io);
+        let link = usb::link(daemon_side, usb::timing(100, 600));
+        let s = Arc::clone(&shared);
+        tokio::spawn(async move {
+            let _ = run_link(s, link, "usb").await;
+        });
+        dev.send(&hello_class(DeviceClass::Desk)).await;
+        assert!(matches!(dev.next().await.unwrap().msg, Message::Welcome(_)));
+        // the device answers each ping until told to stop, then goes silent with the port open
+        let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
+        let device = tokio::spawn(async move {
+            let mut answering = true;
+            loop {
+                tokio::select! {
+                    _ = &mut stopped, if answering => answering = false,
+                    env = dev.next() => match env {
+                        None => return, // the daemon closed its end
+                        Some(e) if answering && matches!(e.msg, Message::Ping(_)) => {
+                            dev.send(&usb::pong()).await;
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+        });
+
+        let mut ble = spawn_on(&shared, "ble");
+        ble.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+        let quiet = tokio::time::timeout(Duration::from_millis(1200), ble.from_daemon.recv()).await;
+        assert!(quiet.is_err(), "standby while usb answers: {quiet:?}");
+
+        stop.send(()).unwrap();
+        let t0 = std::time::Instant::now();
+        assert!(matches!(ble.next().await.msg, Message::Welcome(_)));
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+        tokio::time::timeout(Duration::from_secs(2), device)
+            .await
+            .expect("the usb port is closed")
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// The ids the next `n` results answer.
     async fn answers(d: &mut Dev, n: usize) -> Vec<u64> {
         let mut seen = Vec::new();
