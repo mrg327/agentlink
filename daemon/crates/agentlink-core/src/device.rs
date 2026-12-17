@@ -2227,7 +2227,7 @@ async fn type_cmd(shared: &CoreCtx, cmd: &Cmd) -> CmdResult {
         return fail(ResultErr::Denied, "a queued message answers no request");
     }
     // a queued message types at once, even mid-turn; it waits only while typing would answer a prompt
-    let busy =
+    let mut busy =
         queueing && !crate::queue::can_take_input(&session, shared.broker.open_for(session.sid));
     let mut source = String::new();
     let text = if cmd.op == CmdOp::Dictate {
@@ -2243,12 +2243,9 @@ async fn type_cmd(shared: &CoreCtx, cmd: &Cmd) -> CmdResult {
             // an answer to that card (a form's free-text field), not a new prompt
             return dictate_answer(shared, &detail, session.sid, rid, aid);
         }
-        if !busy {
-            if let Some(why) = crate::typing::refusal(&session, shared.broker.open_for(session.sid))
-            {
-                return fail(ResultErr::Denied, why);
-            }
-        }
+        // a dictation that would be refused is held instead, as with `q` (issue 20261217-8288): the
+        // device may have dropped the recording, so a refusal would lose the user's words
+        busy |= crate::typing::refusal(&session, shared.broker.open_for(session.sid)).is_some();
         source = format!("recording {aid}");
         let Some(text) = shared.transcripts.lock().unwrap().take(aid, session.sid) else {
             return fail(ResultErr::Stale, "no transcript for that recording");
@@ -2340,8 +2337,8 @@ async fn queue_message(
     let Some(sid) = cmd.sid else {
         return fail(ResultErr::Stale, "unknown session");
     };
-    shared.queue.put(sid, text.to_owned(), source.clone());
-    shared.registry.set_qd(sid, &crate::queue::preview(text));
+    let qd = shared.queue.put(sid, text.to_owned(), source.clone());
+    shared.registry.set_qd(sid, &qd);
     // the source (reply index or recording), never the text
     shared.trace.audit(
         "queue",
@@ -2841,8 +2838,8 @@ mod tests {
         assert!(r.ok);
         assert_eq!(
             qd_of(&shared, sid).as_deref(),
-            Some("Continue"),
-            "a new one replaces the old"
+            Some("Run the tests Continue"),
+            "a new one follows the old"
         );
     }
 
@@ -2911,6 +2908,58 @@ mod tests {
         set_state(&shared, SessState::Idle);
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         assert_eq!(term.sent.lock().unwrap().len(), 2, "not typed twice");
+    }
+
+    /// Issue 20261217-8288: dictating while the agent asks loses nothing. A dictation without `q`
+    /// is held as if it had one, a second one is added after the first, and both are typed, in
+    /// order, as one message once the question is answered.
+    #[tokio::test]
+    async fn dictations_while_the_agent_asks_are_all_kept_and_typed_in_order() {
+        use crate::registry::{SessionEvent, SessionPatch};
+        let term = Arc::new(FakeTerm::default());
+        let shared = shared_typing(term.clone());
+        crate::queue::spawn_delivery(shared.clone(), std::time::Duration::from_millis(20));
+        let sid = add_session(&shared);
+        let mut p = SessionPatch::new(Agent::Claude);
+        p.state = Some(SessState::Input);
+        p.sub = Some(InputSub::Question);
+        shared.registry.apply(SessionEvent::Update {
+            key: "claude:s".into(),
+            via: crate::registry::Via::Local,
+            patch: p,
+            ctx: crate::registry::HostCtx::default(),
+        });
+        let mut t = shared.transcripts.lock().unwrap();
+        t.put(172, Some(sid), "use the old port".into());
+        t.put(173, Some(sid), "and rerun".into());
+        drop(t);
+        // older firmware: no `q`
+        let r = handle_cmd(
+            &shared,
+            &type_cmd_of(CmdOp::Dictate, sid, Some(172), Some(1250)),
+        )
+        .await;
+        assert!(r.ok, "held, not refused: {r:?}");
+        assert_eq!(qd_of(&shared, sid).as_deref(), Some("use the old port"));
+        let r = handle_cmd(&shared, &queue_cmd(CmdOp::Dictate, sid, Some(173))).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(
+            qd_of(&shared, sid).as_deref(),
+            Some("use the old port and rerun")
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(term.sent.lock().unwrap().is_empty(), "still asking");
+        set_state(&shared, SessState::Work);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(
+            *term.sent.lock().unwrap(),
+            vec!["use the old port and rerun", "\\r"]
+        );
+        assert_eq!(qd_of(&shared, sid).as_deref(), Some(""));
+        // a quick reply without `q` is still refused: it is one tap to send again
+        set_asking(&shared);
+        let r = handle_cmd(&shared, &type_cmd_of(CmdOp::Type, sid, Some(0), None)).await;
+        assert!(!r.ok && r.err == Some(ResultErr::Denied), "{r:?}");
     }
 
     #[tokio::test]

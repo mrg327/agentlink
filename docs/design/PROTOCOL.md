@@ -414,7 +414,7 @@ cmd { op: "dictate", sid, rid?, arg: aid, hold_ms }  device → daemon
 - The daemon offers voice with `welcome.voice: true` (only to devices with proto ≥ 0.6) when whisper.cpp is installed (`AGENTLINK_WHISPER_CLI` / `AGENTLINK_WHISPER_MODEL`, else `~/tools/whisper.cpp` with `ggml-base.en.bin`). A device with a mic advertises `feature_voice`.
 - `adpcm16k`: 16 kHz mono IMA ADPCM in self-contained blocks: 4 header bytes (first sample, int16 LE; step index; 0), then two samples per byte, low nibble first; 240 bytes hold 473 samples (~30 ms). A lost block only loses its 30 ms. The device caps a recording at 60 s (15 s before proto 0.16); the daemon drops one past 70 s. The audio is streamed as it is recorded, so the length costs the device no memory.
 - On `audio_end` the daemon decodes the blocks in `seq` order, runs whisper (the WAV exists only while it runs, 0600 in `~/.agentlink/voice/`), drops whisper's own annotations (`[BLANK_AUDIO]`, `(music)`), and answers `transcript` with `text` of at most what the device holds: 2047 UTF-8 bytes for proto ≥ 0.16, else 255 (a longer text is cut on a character boundary and ends with `…`), `""` when nothing was heard. The daemon keeps exactly the text it sent, so `dictate` types what the user read. The device pages a long transcript and allows the hold only once its last page has been on screen. `autosend_ms` is always 0: nothing is sent without the user.
-- `dictate` types the transcript of `aid` and Enter into the session's terminal, after a hold (`hold_ms` ≥ 1000, else `denied`), with the same refusals as `type` (an open request, a question or approval waiting, a selection list on screen). A transcript is used once, only for the session it was recorded for, and forgotten after 5 min (`stale`).
+- `dictate` types the transcript of `aid` and Enter into the session's terminal, after a hold (`hold_ms` ≥ 1000, else `denied`), with the same refusals as `type` (a selection list on screen). While a request, a question or an approval is waiting, it is held and typed afterwards instead, as with `q` (§6d). A transcript is used once, only for the session it was recorded for, and forgotten after 5 min (`stale`).
 - **Dictating an answer (proto 0.8, issue 7941).** An `attention` whose `acts` include `"dictate"` takes a dictated answer, for example a free-text field in a Copilot form. The device offers "Dictate..." on that card, and sends `dictate` with the card's `rid`. The transcript then answers that card instead of being typed as a new prompt, so the refusals for an open request do not apply. An unknown or settled `rid` is `stale`; a card without `"dictate"` is `denied`. The daemon puts `"dictate"` in `acts` only for devices with proto ≥ 0.8 and voice.
 - Speech and transcripts never reach the trace or the audit log (the trace replaces `data` and `text` with `<private>`); the daemon logs only the duration and the word count.
 
@@ -529,7 +529,11 @@ Until 2026-11-13 the daemon also held it through `start`/`work` until the turn e
 - `type` or `dictate` with `q: true` and no `rid`: when the session can take input now (no open request, not
   `input` with `sub` approval or question; `start` and `work` can), the daemon types it at once, as without `q`.
   Otherwise it keeps the text (a dictation's transcript is taken at once) and answers `ok`. A session holds one
-  queued message; a new one replaces it. `q` with a `rid` is `denied`.
+  queued message; a new one is added after it, joined by a space, and the whole is typed as one message (until
+  2026-12-17 it replaced it, issue 20261217-8288). `q` with a `rid` is `denied`.
+- A `dictate` without `q` and without `rid` that the session can't take now is held the same way, as if `q`
+  were set, and answers `ok` (issue 20261217-8288): the device may already have dropped the recording, so a
+  refusal would lose the user's words. `type` without `q` is still refused (a reply is one tap to send again).
 - The daemon sets `session.qd` to the start of the text (≤ 48 chars, cut with `…`) and sends it to every device
   with proto ≥ 0.17; the device shows it and offers to cancel it. `qd` is agent content: never written to the
   audit log or the trace. Under privacy `meta` it is sent as `"…"` (something is queued, no text).

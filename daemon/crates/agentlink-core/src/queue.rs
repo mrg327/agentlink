@@ -26,6 +26,14 @@ struct Queued {
     source: String,
 }
 
+impl Queued {
+    fn append(&mut self, text: &str, source: &str) {
+        self.text.push(' ');
+        self.text.push_str(text);
+        self.source = format!("{}, {source}", self.source);
+    }
+}
+
 #[derive(Default)]
 pub struct Queue {
     msgs: Mutex<HashMap<u64, Queued>>,
@@ -38,12 +46,16 @@ pub struct Queue {
 type Phase = (Option<SessState>, Option<InputSub>);
 
 impl Queue {
-    /// Holds `text` for `sid`, replacing an earlier one.
-    pub fn put(&self, sid: u64, text: String, source: String) {
-        self.msgs
-            .lock()
-            .unwrap()
-            .insert(sid, Queued { text, source });
+    /// Holds `text` for `sid`, after any message already held for it (issue 20261217-8288: a
+    /// second dictation must not drop the first). The two are typed as one message, joined by a
+    /// space: a newline could press Enter between them. Returns the `qd` preview of the whole.
+    pub fn put(&self, sid: u64, text: String, source: String) -> String {
+        let mut msgs = self.msgs.lock().unwrap();
+        let q = msgs
+            .entry(sid)
+            .and_modify(|q| q.append(&text, &source))
+            .or_insert(Queued { text, source });
+        preview(&q.text)
     }
 
     pub fn remove(&self, sid: u64) -> bool {
@@ -62,9 +74,13 @@ impl Queue {
         self.msgs.lock().unwrap().remove(&sid)
     }
 
-    /// Puts a message back after a failed delivery, unless a newer one was queued meanwhile.
-    fn restore(&self, sid: u64, q: Queued) {
-        self.msgs.lock().unwrap().entry(sid).or_insert(q);
+    /// Puts a message back after a failed delivery, ahead of any queued meanwhile.
+    fn restore(&self, sid: u64, mut q: Queued) {
+        let mut msgs = self.msgs.lock().unwrap();
+        if let Some(newer) = msgs.remove(&sid) {
+            q.append(&newer.text, &newer.source);
+        }
+        msgs.insert(sid, q);
     }
 
     fn begin(&self, sid: u64) -> bool {
@@ -189,5 +205,23 @@ mod tests {
         assert_eq!(p.chars().count(), 48);
         assert!(p.ends_with('…'));
         assert_eq!(preview(&"a".repeat(48)), "a".repeat(48));
+    }
+
+    #[test]
+    fn a_second_message_is_appended_and_a_restored_one_stays_first() {
+        let q = Queue::default();
+        assert_eq!(q.put(1, "first".into(), "recording 1".into()), "first");
+        assert_eq!(
+            q.put(1, "second".into(), "recording 2".into()),
+            "first second"
+        );
+        let held = q.take(1).unwrap();
+        assert_eq!(held.source, "recording 1, recording 2");
+        q.put(1, "third".into(), "reply 0".into());
+        q.restore(1, held);
+        let all = q.take(1).unwrap();
+        assert_eq!(all.text, "first second third");
+        assert_eq!(all.source, "recording 1, recording 2, reply 0");
+        assert!(q.is_empty_for(1));
     }
 }
