@@ -67,6 +67,7 @@ mod seen;
 mod sel;
 mod source;
 mod standing;
+mod tidy;
 mod tiles;
 mod trace;
 mod turn;

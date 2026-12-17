@@ -55,6 +55,8 @@ pub struct CoreCtx {
     pub ota: Arc<crate::ota::Ota>,
     /// The power report log (power.rs); `None` writes nothing (tests).
     pub power: Option<crate::power::PowerLog>,
+    /// The sessions each device has tidied away (proto 0.36, tidy.rs).
+    pub tidy: crate::tidy::Tidy,
     /// The device modules, registered before the first link is served.
     modules: RwLock<Modules>,
 }
@@ -96,6 +98,7 @@ impl CoreCtx {
             trust_home: None,
             usb: crate::arbiter::UsbUids::default(),
             power: None,
+            tidy: crate::tidy::Tidy::default(),
             modules: RwLock::default(),
         }
     }

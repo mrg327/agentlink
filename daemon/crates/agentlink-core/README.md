@@ -34,7 +34,7 @@ End-to-end tests drive the real binary from [`daemon/tools/`](../../tools/README
 | `hook_source.rs`, `source.rs`, `ipc.rs`, `remote.rs` | Hook IPC (Unix socket, Windows pipe), remote hooks |
 | `broker.rs`, `ask.rs`, `standing.rs`, `prompt.rs` | Approvals and questions: who waits for which answer |
 | `focus/` | Focus drivers: kitty, Terminal.app, Windows Terminal, tmux, generic |
-| `jobs.rs`, `usage.rs`, `lastmsg.rs`, `rich.rs`, `graph.rs`, `presence.rs`, `keepawake.rs`, `voice.rs`, `keys.rs` | One feature each, named after its design doc |
+| `jobs.rs`, `usage.rs`, `lastmsg.rs`, `rich.rs`, `tidy.rs`, `graph.rs`, `presence.rs`, `keepawake.rs`, `voice.rs`, `keys.rs` | One feature each, named after its design doc |
 | `trace.rs` | JSONL trace and audit log |
 
 ## Rules that bind it
