@@ -330,7 +330,7 @@ The device must show approve/deny **only if** they are in `acts`. The daemon inc
 
 ```cddl
 cmd = {
-  op: "focus"/"ack"/"snooze"/"approve"/"deny"/"reply"/"cancel"/"detail"/"notify_done"/"quiet"/"scroll"/"type"/"dictate"/"kb_pick"/"kb_del"/"kb_send"/"kb_end"/"rerun"/"unqueue"/"answer"/"pointer"/"graph"/"review"/"view"/"blob",
+  op: "focus"/"ack"/"snooze"/"approve"/"deny"/"reply"/"cancel"/"detail"/"notify_done"/"quiet"/"scroll"/"type"/"dictate"/"kb_pick"/"kb_del"/"kb_send"/"kb_end"/"rerun"/"unqueue"/"answer"/"pointer"/"graph"/"review"/"view"/"blob"/"tidy",
   ? sid: uint,
   ? rid: uint,               ; required for approve/deny/reply
   ? arg: uint / tstr / scroll_arg,  ; snooze minutes (the watch sends 30), reply option index,
@@ -386,6 +386,8 @@ scroll_pos = { lines_above: uint, at_bottom: bool, ? total: uint, ? preview: tst
   devices follow it. `ok`, or `stale` for a session that is gone.
 - `blob` (proto 0.35, §6l): `{sid, bl: {lm, id, ?off}}` asks for image `id` of session `sid`'s last message
   `lm` from byte `off`; answered with `blob` chunks, then a `result`.
+- `tidy` (proto 0.36, §6m): `{}`, no sid and no arg: clear this device's session list of resting sessions.
+  `ok`; `unsupported` from a device below 0.36.
 - `graph` (proto 0.22, §6h): `{sid}` asks for session `sid`'s agent graph. The daemon answers with one `graph`
   message (`re` = the cmd's id); `stale` for a session that is gone, `unsupported` from a device below 0.22.
 - `approve` with `rh` (proto 0.13, [STANDING-RULES.md](STANDING-RULES.md)): approve, and have the hook pass the
@@ -792,6 +794,35 @@ blob (30) { 0 sid, 1 lm, 2 id: tstr, 3 off, 4 total, 5 type: tstr, 6 data: bstr 
   over 1 MiB, is refused. Each fetch checks the file again (same path, size and type). Under privacy `meta`: `lf`
   0, no `lx`, no markdown (detail is `denied` as at 0.18) and `blob` `denied`. Image bytes, alt text and the
   markdown never reach the trace or the audit log: a traced `blob` keeps its id, type, offset and total only.
+
+## 6m. Tidy (proto 0.36)
+
+After a day of sessions a device's list is crowded. `cmd tidy` clears **that device's** list so that it shows
+the sessions still running; every other device's list is unchanged.
+
+```text
+cmd  { 0: 25 (tidy) }          device → daemon: no sid (key 1), no arg; vector cmd_tidy
+     {0: 8, 1: 33, 3: {0: 25}}  = a3000801182103a1001819
+```
+
+- **Answer.** `result ok` (`re` = the cmd's id), after the `gone`s. From a device below 0.36: `unsupported`.
+  Send it only to a daemon ≥ 0.36; gate it on the welcome's minor.
+- **What it hides.** Each *resting* session: its state is not `work` (1) or `input` (2), it has no pending
+  request (no open `attention`), and it is not the selection (§6k). The daemon sends `gone {sid}` for each to this
+  link only, exactly as when a session ends, and keeps it off this device. A second tidy sends `gone` only for
+  sessions that are not hidden already, so a burst of tidies is harmless.
+- **Per device.** Hidden sessions are kept per hello `uid`, in the daemon's memory: they stay hidden across
+  a relink or a reboot of the device, not across a daemon restart.
+- **What brings one back.** The session starts working or waits for input, gets a request (`attention`), or
+  becomes the selection. The daemon then sends a full `session_upd` (every key, as for a new session) before the
+  attention or `sel`, and the session stays visible until the next tidy. A session that starts after the tidy
+  is never hidden. While hidden, the session's deltas are not sent; its real end is not sent either (the
+  device already had its `gone`).
+- **Snapshots.** A snapshot (after hello, or a resync) leaves the hidden sessions out, and puts back any that
+  woke while the device was away.
+- **Devices.** Nothing new to decode: a tidy only produces `gone`, `session_upd` and `result`, which every
+  device already handles. A device may drop the sessions from its list on its own right away; the `gone`s
+  confirm it.
 
 ## 7. Misc
 

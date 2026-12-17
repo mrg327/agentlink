@@ -1,0 +1,11 @@
+{
+  "desc": "Device: clear this device's list of resting sessions (proto 0.36); no sid, no arg",
+  "symbolic": {
+    "t": "cmd",
+    "id": 33,
+    "b": {
+      "op": "tidy"
+    }
+  },
+  "cbor_hex": "a3000801182103a1001819"
+}

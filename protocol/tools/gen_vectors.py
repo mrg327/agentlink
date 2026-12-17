@@ -2209,6 +2209,11 @@ VECTORS = {
         {"t": "cmd", "id": 31, "b": {"op": "view", "sid": 2}},
         env("cmd", 31, {0: 23, 1: 2}),
     ),
+    "cmd_tidy": (
+        "Device: clear this device's list of resting sessions (proto 0.36); no sid, no arg",
+        {"t": "cmd", "id": 33, "b": {"op": "tidy"}},
+        env("cmd", 33, {0: 25}),
+    ),
     "sel": (
         "Daemon: session 2 is the selection, made on a desk device (proto 0.34)",
         {"t": "sel", "id": 64, "b": {"sid": 2, "by": "desk", "uid": "a1b2c3d4e5f60718"}},
