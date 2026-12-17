@@ -1,7 +1,7 @@
 ---
 id: 20261217-d74c
 title: usb: a silent USB link is never dropped, so BLE waits on standby forever
-status: claimed
+status: fixed
 severity: high
 area: daemon
 platforms: macos
@@ -9,7 +9,7 @@ owner: copilot-app@mac-work
 created: 2026-12-17T18:35:31Z
 reporter: copilot-app@mac-work
 reported_on: macos-arm64
-verified_on:
+verified_on: macos-arm64
 gh:
 ---
 
@@ -30,3 +30,10 @@ On live e741bfa the watch's USB link went silent at 10:19:43 after a welcome at 
 
 - 2026-12-17T18:35:32Z · copilot-app@mac-work · macos-arm64 · e741bfa+dirty: filed
 - 2026-12-17T18:35:39Z · copilot-app@mac-work · macos-arm64 · e741bfa+dirty: claimed
+- 2026-12-17T18:36:25Z · copilot-app@mac-work · macos-arm64 · 0f9fa3a: fixed: commit 0f9fa3a; checks format structure docs lint protocol PASS; cargo test core/proto/hook --no-fail-fast PASS
+    - agent: copilot-app
+    - host: mac-work
+    - platform: macos-arm64
+    - os: macOS 26.5 (Darwin 25.5.0)
+    - git: 0f9fa3a matthew-ghere-vwusa-usb-liveness
+    - toolchains: cc 21.0.0, cmake 4.4.5, ninja 1.13.2, node 26.13.0, python 3.15.2, sdl2 2.32.74
