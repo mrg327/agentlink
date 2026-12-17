@@ -330,7 +330,7 @@ The device must show approve/deny **only if** they are in `acts`. The daemon inc
 
 ```cddl
 cmd = {
-  op: "focus"/"ack"/"snooze"/"approve"/"deny"/"reply"/"cancel"/"detail"/"notify_done"/"quiet"/"scroll"/"type"/"dictate"/"kb_pick"/"kb_del"/"kb_send"/"kb_end"/"rerun"/"unqueue"/"answer"/"pointer"/"graph"/"review"/"view"/"blob"/"tidy",
+  op: "focus"/"ack"/"snooze"/"approve"/"deny"/"reply"/"cancel"/"detail"/"notify_done"/"quiet"/"scroll"/"type"/"dictate"/"kb_pick"/"kb_del"/"kb_send"/"kb_end"/"rerun"/"unqueue"/"answer"/"pointer"/"graph"/"review"/"view"/"blob"/"tidy"/"evict"/"restore",
   ? sid: uint,
   ? rid: uint,               ; required for approve/deny/reply
   ? arg: uint / tstr / scroll_arg,  ; snooze minutes (the watch sends 30), reply option index,
@@ -386,8 +386,12 @@ scroll_pos = { lines_above: uint, at_bottom: bool, ? total: uint, ? preview: tst
   devices follow it. `ok`, or `stale` for a session that is gone.
 - `blob` (proto 0.35, §6l): `{sid, bl: {lm, id, ?off}}` asks for image `id` of session `sid`'s last message
   `lm` from byte `off`; answered with `blob` chunks, then a `result`.
-- `tidy` (proto 0.36, §6m): `{}`, no sid and no arg: clear this device's session list of resting sessions.
+- `tidy` (proto 0.36, §6m): `{}`, no sid and no arg: evict the resting sessions from this device's list.
   `ok`; `unsupported` from a device below 0.36.
+- `evict` (proto 0.36, §6m): `{sid}`: evict session `sid` from this device's list, whatever its state. `ok`,
+  `stale` for a session that is gone; `unsupported` from a device below 0.36.
+- `restore` (proto 0.36, §6m): `{}`: bring back every session evicted from this device. `ok`; `unsupported`
+  from a device below 0.36.
 - `graph` (proto 0.22, §6h): `{sid}` asks for session `sid`'s agent graph. The daemon answers with one `graph`
   message (`re` = the cmd's id); `stale` for a session that is gone, `unsupported` from a device below 0.22.
 - `approve` with `rh` (proto 0.13, [STANDING-RULES.md](STANDING-RULES.md)): approve, and have the hook pass the
@@ -795,33 +799,46 @@ blob (30) { 0 sid, 1 lm, 2 id: tstr, 3 off, 4 total, 5 type: tstr, 6 data: bstr 
   0, no `lx`, no markdown (detail is `denied` as at 0.18) and `blob` `denied`. Image bytes, alt text and the
   markdown never reach the trace or the audit log: a traced `blob` keeps its id, type, offset and total only.
 
-## 6m. Tidy (proto 0.36)
+## 6m. Curating the session list (proto 0.36)
 
-After a day of sessions a device's list is crowded. `cmd tidy` clears **that device's** list so that it shows
-the sessions still running; every other device's list is unchanged.
+After a day of sessions a device's list is crowded. The user curates **each device's** list on that device:
+evict the resting sessions at once (`tidy`), evict one session (`evict`), or bring them all back (`restore`).
+Every other device's list is unchanged, so two devices can show different sessions. Nothing is evicted
+automatically: only these cmds evict.
 
 ```text
-cmd  { 0: 25 (tidy) }          device → daemon: no sid (key 1), no arg; vector cmd_tidy
-     {0: 8, 1: 33, 3: {0: 25}}  = a3000801182103a1001819
+cmd  { 0: 25 (tidy) }             device → daemon: no sid (key 1), no arg; vector cmd_tidy
+     {0: 8, 1: 33, 3: {0: 25}}        = a3000801182103a1001819
+cmd  { 0: 26 (evict), 1: sid }    device → daemon: vector cmd_evict
+     {0: 8, 1: 34, 3: {0: 26, 1: 2}}  = a3000801182203a200181a0102
+cmd  { 0: 27 (restore) }          device → daemon: no sid, no arg; vector cmd_restore
+     {0: 8, 1: 35, 3: {0: 27}}        = a3000801182303a100181b
 ```
 
-- **Answer.** `result ok` (`re` = the cmd's id), after the `gone`s. From a device below 0.36: `unsupported`.
-  Send it only to a daemon ≥ 0.36; gate it on the welcome's minor.
-- **What it hides.** Each *resting* session: its state is not `work` (1) or `input` (2), it has no pending
-  request (no open `attention`), and it is not the selection (§6k). The daemon sends `gone {sid}` for each to this
-  link only, exactly as when a session ends, and keeps it off this device. A second tidy sends `gone` only for
-  sessions that are not hidden already, so a burst of tidies is harmless.
-- **Per device.** Hidden sessions are kept per hello `uid`, in the daemon's memory: they stay hidden across
-  a relink or a reboot of the device, not across a daemon restart.
-- **What brings one back.** The session starts working or waits for input, gets a request (`attention`), or
-  becomes the selection. The daemon then sends a full `session_upd` (every key, as for a new session) before the
-  attention or `sel`, and the session stays visible until the next tidy. A session that starts after the tidy
-  is never hidden. While hidden, the session's deltas are not sent; its real end is not sent either (the
-  device already had its `gone`).
-- **Snapshots.** A snapshot (after hello, or a resync) leaves the hidden sessions out, and puts back any that
-  woke while the device was away.
-- **Devices.** Nothing new to decode: a tidy only produces `gone`, `session_upd` and `result`, which every
-  device already handles. A device may drop the sessions from its list on its own right away; the `gone`s
+- **Answers.** `result` (`re` = the cmd's id) after the `gone`s or `session_upd`s the cmd causes: `ok`;
+  `stale` for an `evict` of a session the daemon does not know; `unsupported` from a device below 0.36. Send
+  them only to a daemon ≥ 0.36; gate them on the welcome's minor.
+- **`tidy`** evicts each *resting* session: its state is not `work` (1) or `input` (2), it has no pending
+  request (no open `attention`), and it is not the selection (§6k). The daemon sends `gone {sid}` for each to
+  this link only, exactly as when a session ends. Sessions already evicted get no second `gone`, so a burst of
+  tidies is harmless.
+- **`evict`** evicts session `sid` whatever its state, working or not: `gone {sid}` to this link only. When
+  `sid` is the selection, the selection is cleared **for this device only**: it gets `sel {0: 0}` (§6k) after
+  the `gone`, and the other devices get nothing. Evicting an evicted session again is `ok` and sends nothing.
+- **`restore`** brings back every session evicted from this device: a full `session_upd` for each (every key,
+  as for a new session), then the result.
+- **What brings one back on its own.** Only a need for the user: the session waits for input (state `input`),
+  or gets a request (`attention`); or another device selects it (`sel`, §6k). The daemon then sends a full
+  `session_upd` before the attention or `sel`, and the session stays on the list until it is evicted again.
+  Work alone does not bring it back: while evicted, the session's deltas are not sent, nor is its real end (the
+  device already had its `gone`). A session that starts after an eviction always shows.
+- **Per device.** The evicted sessions are kept per hello `uid`, in the daemon's memory: they stay evicted
+  across a relink or a reboot of the device, not across a daemon restart.
+- **Snapshots.** A snapshot (after hello, or a resync) leaves the evicted sessions out, and puts back any that
+  came to need the user while the device was away. When the selection is an evicted session, the device gets
+  `sel {0: 0}` on link instead.
+- **Devices.** Nothing new to decode: these cmds only produce `gone`, `session_upd`, `sel` and `result`, which
+  every device ≥ 0.34 already handles. A device may drop or add the sessions on its own at once; the messages
   confirm it.
 
 ## 7. Misc

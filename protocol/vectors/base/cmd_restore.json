@@ -1,0 +1,11 @@
+{
+  "desc": "Device: bring back every session evicted from this device (proto 0.36)",
+  "symbolic": {
+    "t": "cmd",
+    "id": 35,
+    "b": {
+      "op": "restore"
+    }
+  },
+  "cbor_hex": "a3000801182303a100181b"
+}

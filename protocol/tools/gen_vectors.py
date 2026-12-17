@@ -2210,9 +2210,19 @@ VECTORS = {
         env("cmd", 31, {0: 23, 1: 2}),
     ),
     "cmd_tidy": (
-        "Device: clear this device's list of resting sessions (proto 0.36); no sid, no arg",
+        "Device: evict the resting sessions from this device's list (proto 0.36); no sid, no arg",
         {"t": "cmd", "id": 33, "b": {"op": "tidy"}},
         env("cmd", 33, {0: 25}),
+    ),
+    "cmd_evict": (
+        "Device: evict session 2 from this device's list, whatever its state (proto 0.36)",
+        {"t": "cmd", "id": 34, "b": {"op": "evict", "sid": 2}},
+        env("cmd", 34, {0: 26, 1: 2}),
+    ),
+    "cmd_restore": (
+        "Device: bring back every session evicted from this device (proto 0.36)",
+        {"t": "cmd", "id": 35, "b": {"op": "restore"}},
+        env("cmd", 35, {0: 27}),
     ),
     "sel": (
         "Daemon: session 2 is the selection, made on a desk device (proto 0.34)",

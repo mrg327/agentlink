@@ -471,7 +471,7 @@ cmd_op = cmd_op_focus / cmd_op_ack / cmd_op_snooze / cmd_op_approve / cmd_op_den
   cmd_op_type / cmd_op_dictate / cmd_op_kb_pick / cmd_op_kb_del / cmd_op_kb_send / cmd_op_kb_end /
   cmd_op_rerun / cmd_op_unqueue / cmd_op_answer / cmd_op_pointer / cmd_op_graph / cmd_op_review /
   cmd_op_kb_reply / cmd_op_kb_sel / cmd_op_kb_text / cmd_op_view / cmd_op_blob /
-  cmd_op_tidy
+  cmd_op_tidy / cmd_op_evict / cmd_op_restore
 cmd_op_focus = 0    ; with a `rid` (proto 0.11): also hand that request back to the terminal at once
 cmd_op_ack = 1
 cmd_op_snooze = 2
@@ -509,10 +509,16 @@ cmd_op_blob = 24    ; fetch an attachment of session `sid`'s last message (proto
                     ; `bl`, no rid. The daemon sends `blob` chunks from `off` to the end, then a result. stale: lm
                     ; moved on or the file is gone (msg "gone"); denied: privacy meta, over att_max or a type the
                     ; device did not list; unsupported: no caps.rich. Only to a daemon >= 0.35
-cmd_op_tidy = 25    ; clear this device's session list (proto 0.36, PROTOCOL.md §6m): no sid, no arg. The daemon
-                    ; sends `gone` for each resting session (not work or input, no pending request, not the
-                    ; selection) to this link only, and keeps it off this device (by hello uid) until it works,
-                    ; asks or is selected, then sends it again in full. A result follows. Only to a daemon >= 0.36
+cmd_op_tidy = 25    ; evict every resting session from this device's list (proto 0.36, PROTOCOL.md §6m): no
+                    ; sid, no arg. Resting: not work or input, no pending request, not the selection. The daemon
+                    ; sends `gone` for each to this link only and keeps it off this device (by hello uid) until it
+                    ; needs the user (input, a request) or another device selects it; then it is sent in full
+                    ; again. Work alone does not bring it back. A result follows. Only to a daemon >= 0.36
+cmd_op_evict = 26   ; evict session `sid` from this device's list whatever its state (proto 0.36, §6m): `gone` to
+                    ; this link, as for tidy. The selection, if it is `sid`, is cleared for this device only
+                    ; (`sel` sid 0 to this link). ok; stale for an unknown session. Only to a daemon >= 0.36
+cmd_op_restore = 27 ; bring back every session evicted from this device (proto 0.36, §6m): no sid, no arg. Each
+                    ; is sent in full (session_upd), then a result. Only to a daemon >= 0.36
 cmd_op_kb_reply = 32 ; extension keys (proto 0.28): put quick-reply tile `arg` of the latest kb_replies into
                      ; the line (after a space when it is not empty); kb_send sends it. Only to a daemon >= 0.28
 cmd_op_kb_sel = 33   ; extension keys (proto 0.32): select the word at byte `arg` of the composition, or clear
