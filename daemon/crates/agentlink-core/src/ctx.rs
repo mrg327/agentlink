@@ -39,6 +39,9 @@ pub struct CoreCtx {
     pub jobs: Arc<crate::jobs::Jobs>,
     /// Connected, handshaken devices keyed by device uid, for `agentlink status`.
     pub devices: Mutex<BTreeMap<String, Value>>,
+    /// Every live link's entry per device uid, oldest first; `devices` shows the newest, so a
+    /// device on USB and BLE at once stays listed when one of them ends (device.rs `list`).
+    pub device_links: Mutex<BTreeMap<String, Vec<(u64, Value)>>>,
     /// The machine's pointer, driven by the watch's trackpad (pointer.rs, EXPERIMENTS.md).
     pub pointer: Arc<dyn crate::pointer::Pointer>,
     /// Trackpad failures answer at most once a second.
@@ -95,6 +98,7 @@ impl CoreCtx {
             queue: crate::queue::Queue::default(),
             host: host_info(),
             devices: Mutex::default(),
+            device_links: Mutex::default(),
             pointer: crate::pointer::system(),
             pointer_err: crate::pointer::ErrGate::default(),
             next_link: AtomicU64::new(1),

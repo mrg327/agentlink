@@ -651,13 +651,36 @@ pub async fn run_link(
     result
 }
 
-/// Drops the link's entry from the device list, unless a newer link for the same device has
-/// already replaced it.
+/// Lists link `link_id` as device `key`, in place of what the link listed before (a re-handshake).
+/// The device's newest live link is the one shown.
+fn list(shared: &CoreCtx, key: &str, link_id: u64, entry: Value) {
+    let mut links = shared.device_links.lock().unwrap();
+    let mut devices = shared.devices.lock().unwrap();
+    let live = links.entry(key.to_owned()).or_default();
+    live.retain(|(id, _)| *id != link_id);
+    live.push((link_id, entry.clone()));
+    devices.insert(key.to_owned(), entry);
+}
+
+/// Drops the link's entry from the device list. Another live link of the same device stays listed:
+/// a BLE link ended because its device is on USB (issue 20261218-91b0) leaves the USB link shown,
+/// whichever of the two handshook last.
 fn unlist(shared: &CoreCtx, dev_key: Option<String>, link_id: u64) {
     let Some(key) = dev_key else { return };
+    let mut links = shared.device_links.lock().unwrap();
     let mut devices = shared.devices.lock().unwrap();
-    if devices.get(&key).and_then(|d| d["link"].as_u64()) == Some(link_id) {
-        devices.remove(&key);
+    let Some(live) = links.get_mut(&key) else {
+        return;
+    };
+    live.retain(|(id, _)| *id != link_id);
+    match live.last() {
+        Some((_, entry)) => {
+            devices.insert(key, entry.clone());
+        }
+        None => {
+            links.remove(&key);
+            devices.remove(&key);
+        }
     }
 }
 
@@ -814,16 +837,11 @@ async fn handshake(
     // before the welcome: a device that has its snapshot is in `agentlink status` (issue 20261209-af11).
     let key = hex::encode(hello.1.dev.uid);
     let dev = serde_json::to_value(&hello.1.dev).unwrap_or_default();
-    {
-        let mut devices = shared.devices.lock().unwrap();
-        if let Some(old) = dev_key.take().filter(|k| *k != key) {
-            devices.remove(&old);
-        }
-        devices.insert(
-            key.clone(),
-            json!({"transport": info.transport, "peer": peer, "dev": dev, "link": link_id}),
-        );
+    if let Some(old) = dev_key.take().filter(|k| *k != key) {
+        unlist(shared, Some(old), link_id);
     }
+    let entry = json!({"transport": info.transport, "peer": peer, "dev": dev, "link": link_id});
+    list(shared, &key, link_id, entry);
     *dev_key = Some(key.clone());
     let w = welcome(&shared.host, replies, voice, keys, pointer, c.done_buzz);
     c.privacy = w.cfg.privacy.unwrap_or(Privacy::Meta);
@@ -7095,6 +7113,70 @@ mod tests {
         drop(usb);
         assert!(matches!(ble.next().await.msg, Message::Welcome(_)));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Issue 20261218-91b0: a device's USB and BLE links listed in either order; ending one leaves
+    /// the other shown, and the entry goes only with the last.
+    #[test]
+    fn ending_one_of_a_devices_links_leaves_the_other_listed() {
+        let (shared, _home) = shared_ble("list");
+        let shown = |s: &CoreCtx| {
+            s.devices
+                .lock()
+                .unwrap()
+                .get("k")
+                .map(|d| (d["transport"].clone(), d["link"].as_u64()))
+        };
+        for (first, second) in [(1, 2), (2, 1)] {
+            let at = |id| json!({"transport": if id == 1 { "usb" } else { "ble" }, "link": id});
+            list(&shared, "k", first, at(first));
+            list(&shared, "k", second, at(second));
+            unlist(&shared, Some("k".into()), 2); // the BLE duplicate ends
+            assert_eq!(
+                shown(&shared),
+                Some((json!("usb"), Some(1))),
+                "{first} then {second}"
+            );
+            unlist(&shared, Some("k".into()), 2); // twice: nothing more
+            assert_eq!(shown(&shared), Some((json!("usb"), Some(1))));
+            unlist(&shared, Some("k".into()), 1);
+            assert_eq!(shown(&shared), None);
+            assert!(shared.device_links.lock().unwrap().is_empty());
+        }
+    }
+
+    /// Issue 20261218-91b0, from the integrator's log: the watch's USB and BLE hellos 1 ms apart. The
+    /// BLE link is served or waits, then ends or stays on standby; the USB link stays in `status`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn usb_and_ble_hellos_at_once_leave_the_usb_link_listed() {
+        for round in 0..20 {
+            let (shared, home) = shared_ble(&format!("race{round}"));
+            let mut usb = spawn_on(&shared, "usb");
+            let mut ble = spawn_on(&shared, "ble");
+            if round % 2 == 0 {
+                usb.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+                ble.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+            } else {
+                ble.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+                usb.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+            }
+            assert!(matches!(usb.next().await.msg, Message::Welcome(_)));
+            // the BLE link ends (served first) or stays silent (standby)
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(300);
+            while let Ok(Some(_)) = tokio::time::timeout_at(deadline, ble.from_daemon.recv()).await
+            {
+            }
+            let listed = shared.devices.lock().unwrap().clone();
+            let dev = listed.get("0102030405060708");
+            assert_eq!(
+                dev.map(|d| d["transport"].clone()),
+                Some(json!("usb")),
+                "round {round}: {listed:?}"
+            );
+            drop(ble);
+            drop(usb);
+            let _ = std::fs::remove_dir_all(&home);
+        }
     }
 
     /// Issue 20261217-d74c: a USB link that stops answering is closed, and the same device's BLE link,
