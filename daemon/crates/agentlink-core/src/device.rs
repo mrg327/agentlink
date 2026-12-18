@@ -829,7 +829,9 @@ async fn handshake(
     c.send(Some(hello.0), Message::Welcome(w)).await?;
     let sessions = unnested(shared, c, sessions);
     let sessions = untidied(shared, c, sessions);
-    let sessions = c.sessions_for_peer(sessions);
+    let mut sessions = c.sessions_for_peer(sessions);
+    // capped only now, so the sessions this device does not show leave room for the ones it does
+    sessions.truncate(crate::registry::MAX_SESSIONS);
     c.send(
         None,
         Message::Snapshot(Snapshot {
@@ -1061,9 +1063,11 @@ async fn resync(shared: &CoreCtx, c: &mut Conn) -> Result<()> {
     if let Some(dev) = c.hello.as_ref().map(|h| h.dev.clone()) {
         c.nested = (!shared.nested.shows(&dev)).then_some(dev.uid);
     }
-    let sessions = unnested(shared, c, shared.registry.snapshot());
+    let sessions = unnested(shared, c, shared.registry.sessions());
     let sessions = untidied(shared, c, sessions);
-    let sessions = c.sessions_for_peer(sessions);
+    let mut sessions = c.sessions_for_peer(sessions);
+    // capped only now, so the sessions this device does not show leave room for the ones it does
+    sessions.truncate(crate::registry::MAX_SESSIONS);
     c.send(
         None,
         Message::Snapshot(Snapshot {
@@ -1797,7 +1801,7 @@ async fn tidy_cmd(shared: &CoreCtx, c: &mut Conn) -> Result<CmdResult> {
     let sel = shared.registry.selection().map(|s| s.sid);
     let rest = shared
         .registry
-        .snapshot()
+        .sessions()
         .into_iter()
         .filter(|s| crate::tidy::resting(s, &pending, sel) && !c.nested_held.contains(&s.sid))
         .map(|s| s.sid);
@@ -1815,7 +1819,7 @@ async fn evict_cmd(shared: &CoreCtx, c: &mut Conn, sid: Option<u64>) -> Result<C
     let Some(uid) = c.tidy else {
         return Ok(fail(ResultErr::Unsupported, "evict needs proto 0.36"));
     };
-    let known = sid.filter(|sid| shared.registry.snapshot().iter().any(|s| s.sid == *sid));
+    let known = sid.filter(|sid| shared.registry.sessions().iter().any(|s| s.sid == *sid));
     let Some(sid) = known else {
         return Ok(fail(ResultErr::Stale, "unknown session"));
     };
@@ -1837,7 +1841,7 @@ async fn restore_cmd(shared: &CoreCtx, c: &mut Conn) -> Result<CmdResult> {
     };
     let back = shared.tidy.restore(uid);
     curated(shared, c, "restore", back.len());
-    for s in shared.registry.snapshot() {
+    for s in shared.registry.sessions() {
         if back.contains(&s.sid) && !c.nested_held.contains(&s.sid) {
             c.send_delta(s).await?;
         }
@@ -1915,7 +1919,7 @@ async fn surface(shared: &CoreCtx, c: &mut Conn, sid: u64) -> Result<()> {
         Some(uid) => reveal(shared, c, uid, sid).await,
         None => match shared
             .registry
-            .snapshot()
+            .sessions()
             .into_iter()
             .find(|s| s.sid == sid)
         {
@@ -1930,7 +1934,7 @@ async fn reveal(shared: &CoreCtx, c: &mut Conn, uid: crate::tidy::Uid, sid: u64)
     shared.tidy.reveal(uid, sid);
     match shared
         .registry
-        .snapshot()
+        .sessions()
         .into_iter()
         .find(|s| s.sid == sid)
     {
@@ -4085,6 +4089,56 @@ mod tests {
         put(&shared, "claude:top", SessState::Done);
         let (seen, _) = until(&mut a, upd_of(top)).await;
         assert!(!gones(&seen).contains(&held), "{seen:?}");
+    }
+
+    /// Issue 20261218-cda4: the sessions a device does not show (withheld nested ones, its
+    /// evictions) are left out before the snapshot is capped, so they never push the older
+    /// sessions it does show out of it. A device that shows them all still gets the cap.
+    #[tokio::test]
+    async fn sessions_a_device_does_not_show_leave_room_in_its_snapshot() {
+        let shared = shared_nested("hide\nshow 0202020202020202");
+        let old: Vec<u64> = (0..3)
+            .map(|i| put(&shared, &format!("claude:old{i}"), SessState::Idle))
+            .collect();
+        for (i, sid) in old.iter().enumerate() {
+            shared.registry.set_tst(*sid, 100 + i as u64);
+        }
+        for i in 0..40 {
+            let sid = put_nested(&shared, &format!("copilot:kid{i}"), SessState::Work);
+            shared.registry.set_tst(sid, 1000 + i);
+        }
+        let (_a, snap) = link_as(&shared, 36, 1).await;
+        let mut want = old.clone();
+        want.reverse();
+        assert_eq!(snap, want, "only the top-level ones, all of them");
+        let (_b, snap) = link_as(&shared, 36, 2).await;
+        assert_eq!(snap.len(), crate::registry::MAX_SESSIONS);
+        assert!(
+            !snap.iter().any(|s| old.contains(s)),
+            "newest first, capped"
+        );
+
+        // evictions too: 40 newer resting sessions tidied away let the older ones back in
+        let shared = shared_nested("");
+        let work: Vec<u64> = (0..2)
+            .map(|i| put(&shared, &format!("claude:w{i}"), SessState::Work))
+            .collect();
+        for (i, sid) in work.iter().enumerate() {
+            shared.registry.set_tst(*sid, 100 + i as u64);
+        }
+        for i in 0..40 {
+            let sid = put(&shared, &format!("claude:d{i}"), SessState::Done);
+            shared.registry.set_tst(sid, 1000 + i);
+        }
+        let (mut a, snap) = link_as(&shared, 36, 1).await;
+        assert!(
+            !snap.iter().any(|s| work.contains(s)),
+            "capped away at first"
+        );
+        a.to_daemon.send(curate(1, CmdOp::Tidy, None)).unwrap();
+        assert!(answer(&mut a, 1).await.1.ok);
+        let (_, snap) = link_as(&shared, 36, 1).await;
+        assert_eq!(snap, vec![work[1], work[0]]);
     }
 
     fn rule_req() -> crate::broker::Request {

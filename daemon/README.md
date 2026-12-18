@@ -118,7 +118,8 @@ Which finished sessions buzz on the watch (PROTOCOL §6j, issue 20261126-27b7). 
 
 Devices show only top-level sessions (issue 20261218-cda4, `nested.rs`). A session another session started, such
 as a child session a Copilot app Project coordinates, is withheld from them until it needs the user (input, a
-request, or another device selects it), then it stays like any other (PROTOCOL §6m; no wire change). The app
+request, or another device selects it), then it stays like any other (PROTOCOL §6m; no wire change). Withheld and evicted sessions are left out before
+a snapshot is capped at the 32 newest, so they never push a shown session out. The app
 marks a child's first prompt (`<copilot_coordinated_child>`, or a forwarded `<cross_session_message>` with
 `forwarded_from_coordinator: true`; hook_source.rs `marked`), read from the hooks, or from `events.jsonl` for a
 session found again after a restart. Runtime sub-agents (Copilot `task` agents, Claude Code subagents) are folded

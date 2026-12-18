@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use tokio::sync::broadcast;
 
 /// Snapshot limit from the CDDL (`[0*32 session]`).
-const MAX_SESSIONS: usize = 32;
+pub const MAX_SESSIONS: usize = 32;
 
 /// Longest snooze a device may ask for.
 const MAX_SNOOZE_MIN: u64 = 24 * 60;
@@ -973,21 +973,36 @@ impl Registry {
         })
     }
 
-    /// Current sessions (newest state change first, capped) and a receiver that sees every
-    /// update applied after this snapshot.
+    /// Every session (newest state change first, not capped: a device leaves out the ones it does
+    /// not show before it caps its snapshot) and a receiver that sees every update applied after it.
     pub fn subscribe(&self) -> (Vec<Session>, broadcast::Receiver<Update>) {
         let st = self.state.lock().unwrap();
-        (Self::list(&st), self.tx.subscribe())
+        (Self::all(&st), self.tx.subscribe())
     }
 
+    /// Current sessions, newest state change first, capped as a snapshot is.
     pub fn snapshot(&self) -> Vec<Session> {
-        Self::list(&self.state.lock().unwrap())
+        let mut v = self.sessions();
+        v.truncate(MAX_SESSIONS);
+        v
     }
 
-    fn list(st: &State) -> Vec<Session> {
+    /// Backdates session `sid`'s last state change (tests: the clock counts whole seconds).
+    #[cfg(test)]
+    pub fn set_tst(&self, sid: u64, tst: u64) {
+        if let Some(r) = self.state.lock().unwrap().sessions.get_mut(&sid) {
+            r.session.tst = Some(tst);
+        }
+    }
+
+    /// Every session, newest state change first, not capped.
+    pub fn sessions(&self) -> Vec<Session> {
+        Self::all(&self.state.lock().unwrap())
+    }
+
+    fn all(st: &State) -> Vec<Session> {
         let mut v: Vec<Session> = st.sessions.values().map(|r| r.session.clone()).collect();
         v.sort_by_key(|s| std::cmp::Reverse(s.tst));
-        v.truncate(MAX_SESSIONS);
         v
     }
 

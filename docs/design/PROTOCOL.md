@@ -851,7 +851,8 @@ cmd  { 0: 27 (restore) }          device → daemon: no sid, no arg; vector cmd_
   sent as `sel {0: 0}`. It comes in, in full, on the same needs (input, a request, another device's `sel`) and
   then stays like any other session (`tidy` may evict it). A session found nested after it was shown gets
   `gone`. Which devices show them is the daemon's setting (`~/.agentlink/nested`, daemon/README.md); it works
-  for every proto, as it only withholds messages a device already handles.
+  for every proto, as it only withholds messages a device already handles. A snapshot's cap (the 32 newest)
+  counts only the sessions the device shows: withheld and evicted ones are left out first.
 
 ## 7. Misc
 
