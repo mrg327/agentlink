@@ -646,6 +646,7 @@ pub async fn run_link(
     unlist(&shared, dev_key, link_id);
     c.served.owner.link_down(link_id);
     shared.ota.link_down(link_id);
+    shared.say.link_down(link_id);
     tracing::info!("device disconnected: {peer}");
     result
 }
@@ -884,6 +885,18 @@ async fn handshake(
     Ok(updates)
 }
 
+/// Offers the link the narrator's spoken lines when its hello claims `say` at 0.37 (say.rs).
+fn say_attach(shared: &CoreCtx, c: &Conn, link_id: u64, tx: &crate::module::LinkTx) {
+    match &c.hello {
+        Some(h) if c.has(crate::say::SAY_MINOR, Feature::Say) => {
+            shared
+                .say
+                .attach(link_id, h.dev.class, h.caps.max_msg, tx.clone());
+        }
+        _ => shared.say.link_down(link_id),
+    }
+}
+
 async fn serve(
     shared: &CoreCtx,
     c: &mut Conn,
@@ -907,7 +920,8 @@ async fn serve(
     let (mtx, mut mrx) = tokio::sync::mpsc::unbounded_channel();
     c.served.owner.on_link(link_id, &mtx);
     // core's firmware updates send through the same inbox (ota.rs)
-    shared.ota.attach(link_id, mtx);
+    shared.ota.attach(link_id, mtx.clone());
+    say_attach(shared, c, link_id, &mtx);
     loop {
         let deferred_due = sc.deferred_due();
         let deltas_due = c.deltas.next_due();
@@ -932,6 +946,7 @@ async fn serve(
                         return Ok(());
                     }
                     *updates = handshake(shared, c, (id, h), link_id, info, dev_key).await?;
+                    say_attach(shared, c, link_id, &mtx);
                     tracing::info!("device re-handshake: {peer} ({transport})");
                 }
                 // held: the module answers every command, nothing reaches an agent or a terminal
@@ -948,7 +963,10 @@ async fn serve(
                         Some(dev) => c.served.owner.on_message(&dev, msg),
                         None => Some(msg),
                     };
-                    if let Some(msg) = msg {
+                    if let Some(Message::Said(s)) = msg {
+                        // the device's answer to a spoken line: no reply (PROTOCOL.md §6n)
+                        shared.say.said(link_id, s);
+                    } else if let Some(msg) = msg {
                         handle(shared, c, Envelope { id, re, msg }, &mut sc, &mut inflight, &mut vs).await?;
                     }
                 }
@@ -6711,6 +6729,77 @@ mod tests {
             h.caps.feats = Feats::from(feats.to_vec());
         }
         env.to_bytes().unwrap()
+    }
+
+    /// Proto 0.37: only a link whose hello claims `say` takes spoken lines; its `said` reaches the
+    /// line in flight, and a link that goes is no longer offered one (PROTOCOL.md §6n).
+    #[tokio::test]
+    async fn from_0_37_a_device_that_claims_say_takes_the_narrators_lines() {
+        use crate::narrator::{Kind, Line, Said as Item, Source};
+        use agentlink_proto::{Said, SaidStatus, SayEnd};
+        let shared = shared();
+        let sim = vec!["sim".to_string()];
+        for (minor, feats, served) in [
+            (36, &[Feature::Say][..], false),
+            (37, &[][..], false),
+            (37, &[Feature::Say][..], true),
+        ] {
+            let mut d = spawn_link(&shared);
+            d.to_daemon.send(hello_feats(minor, feats)).unwrap();
+            assert!(matches!(d.next().await.msg, Message::Welcome(_)));
+            assert!(matches!(d.next().await.msg, Message::Snapshot(_)));
+            assert_eq!(
+                shared.say.targets(&sim).len(),
+                usize::from(served),
+                "minor {minor}"
+            );
+            if !served {
+                continue;
+            }
+            let line = Line {
+                text: "Core finished.".into(),
+                clip: None,
+                items: vec![Item {
+                    sid: 1,
+                    rid: None,
+                    kind: Kind::Done,
+                }],
+                source: Source::Template,
+                to: sim.clone(),
+            };
+            let hub = Arc::clone(&shared.say);
+            let spoken = tokio::spawn(async move { hub.speak(&line, &|| false).await });
+            let Message::SayStart(st) = d.next().await.msg else {
+                panic!("say_start")
+            };
+            assert_eq!((st.text.as_str(), st.ms), ("Core finished.", 0));
+            let said = |st, next| Envelope::new(9, Message::Said(Said { cid: 0, st, next }));
+            let mut want = said(SaidStatus::Want, Some(0));
+            if let Message::Said(s) = &mut want.msg {
+                s.cid = st.cid;
+            }
+            d.to_daemon.send(want.to_bytes().unwrap()).unwrap();
+            assert!(matches!(
+                d.next().await.msg,
+                Message::SayEnd(SayEnd { cancel: None, .. })
+            ));
+            let mut heard = said(SaidStatus::Heard, None);
+            if let Message::Said(s) = &mut heard.msg {
+                s.cid = st.cid;
+            }
+            d.to_daemon.send(heard.to_bytes().unwrap()).unwrap();
+            let out = spoken.await.unwrap();
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].1, crate::say::Outcome::Said(SaidStatus::Heard));
+            drop(d);
+            for _ in 0..100 {
+                if shared.say.targets(&sim).is_empty() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert!(shared.say.targets(&sim).is_empty(), "link down");
+        }
     }
 
     /// PROTO-20 from proto 0.26 (`CAPS_MINOR`): an optional group reaches only a device that claims

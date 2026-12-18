@@ -9,7 +9,9 @@
 //!   plays each line in turn, so two lines never overlap. A line whose requests were all answered
 //!   while it waited is dropped; one with some answered is rewritten from the template.
 //! - **Route.** A [`Line`] is text, a WAV clip and the sid/rid of what it says, addressed to the
-//!   device classes in `speak_to`. Phase 0 plays it on the PC's speakers as a stand-in.
+//!   device classes in `speak_to`. Phase 1: it is spoken on the linked devices of those classes that
+//!   claim `say` (say.rs, PROTOCOL.md §6n) and withdrawn there once its requests settle; when no such
+//!   device is linked it plays on the PC's speakers (`fallback = pc`, the default) or not at all.
 //!
 //! Off by default: `~/.agentlink/narrator` (`key = value` lines), `AGENTLINK_NARRATOR=1|0` overrides
 //! `enabled`. Read at start. Traces carry counts, sources and timings, never the line or agent text.
@@ -30,6 +32,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{timeout, Instant};
 
 use crate::registry::{Registry, Update};
+use crate::say::SayHub;
 
 /// The settings file under the daemon's home.
 pub const FILE: &str = "narrator";
@@ -64,8 +67,10 @@ pub struct Config {
     /// Plays a WAV, its path appended as the last argument.
     pub play_cmd: Vec<String>,
     /// Device classes that get spoken lines ("Only the watch gets spoken responses": `watch`).
-    /// Phase 0 plays them on the PC. Empty = nothing is spoken.
+    /// Empty = nothing is spoken.
     pub speak_to: Vec<String>,
+    /// Play a line on the PC's speakers when no device in `speak_to` that claims `say` is linked.
+    pub fallback: bool,
     /// Speak needs-you events (question, approval, error).
     pub needs: bool,
     /// Speak finished turns.
@@ -87,6 +92,7 @@ impl Default for Config {
             tts_timeout: Duration::from_secs(20),
             play_cmd: vec!["afplay".into()],
             speak_to: vec!["watch".into()],
+            fallback: true,
             needs: true,
             done: true,
             private: false,
@@ -123,6 +129,11 @@ impl Config {
                 "tts_timeout_ms" => ms(&mut c.tts_timeout),
                 "play_cmd" => c.play_cmd = argv(v),
                 "speak_to" => c.speak_to = list(v),
+                "fallback" => match v.to_ascii_lowercase().as_str() {
+                    "pc" | "mac" => c.fallback = true,
+                    "none" | "off" => c.fallback = false,
+                    _ => {}
+                },
                 "speak" => {
                     let l = list(v);
                     c.needs = l.iter().any(|w| w == "needs");
@@ -259,10 +270,11 @@ pub trait Voice: Send + Sync {
     async fn synth(&self, text: &str) -> Result<Vec<u8>>;
 }
 
-/// Delivers a line; returns when it has been heard, so the next waits.
+/// Delivers a line; returns when it has been heard, so the next waits. `stale` turns true once
+/// every request the line names has settled: a sink that can still withdraw it does.
 #[async_trait]
 pub trait Sink: Send + Sync {
-    async fn play(&self, line: &Line) -> Result<()>;
+    async fn play(&self, line: &Line, stale: &(dyn Fn() -> bool + Send + Sync)) -> Result<()>;
 }
 
 /// The narrator's writer, voice and sink.
@@ -280,8 +292,9 @@ impl std::fmt::Debug for Parts {
     }
 }
 
-/// Starts the narrator on the registry's updates with the real LLM, TTS and speakers.
-pub fn spawn(reg: &Registry, cfg: Config) {
+/// Starts the narrator on the registry's updates with the real LLM and TTS, speaking on the devices
+/// in `hub` (else the PC's speakers, as `fallback` says).
+pub fn spawn(reg: &Registry, cfg: Config, hub: Arc<SayHub>) {
     let writer: Option<Arc<dyn Writer>> = if cfg.llm_on() {
         match HttpWriter::new(&cfg.llm_url, &cfg.llm_model) {
             Ok(w) => Some(Arc::new(w)),
@@ -294,14 +307,15 @@ pub fn spawn(reg: &Registry, cfg: Config) {
         None
     };
     tracing::info!(
-        "narrator: on, window {} s, llm {}, to {:?}",
+        "narrator: on, window {} s, llm {}, to {:?}, pc fallback {}",
         cfg.window.as_secs(),
         if writer.is_some() {
             &cfg.llm_model
         } else {
             "off"
         },
-        cfg.speak_to
+        cfg.speak_to,
+        cfg.fallback
     );
     let parts = Parts {
         writer,
@@ -309,8 +323,13 @@ pub fn spawn(reg: &Registry, cfg: Config) {
             argv: cfg.tts_cmd.clone(),
             limit: cfg.tts_timeout,
         }),
-        sink: Arc::new(Speaker {
-            argv: cfg.play_cmd.clone(),
+        sink: Arc::new(DeviceSink {
+            hub,
+            fallback: cfg.fallback.then(|| {
+                Arc::new(Speaker {
+                    argv: cfg.play_cmd.clone(),
+                }) as Arc<dyn Sink>
+            }),
         }),
     };
     let (snap, rx) = reg.subscribe();
@@ -577,7 +596,11 @@ async fn worker(
             line.clip.is_some(),
             t0.elapsed().as_millis()
         );
-        if let Err(e) = parts.sink.play(&line).await {
+        let rids: Vec<u64> = line.items.iter().filter_map(|s| s.rid).collect();
+        let m = Arc::clone(&mirror);
+        // stale once every request it names was answered; a line with none never is
+        let stale = move || !rids.is_empty() && rids.iter().all(|r| !lock(&m).open.contains_key(r));
+        if let Err(e) = parts.sink.play(&line, &stale).await {
             tracing::warn!("narrator: could not play a line: {e:#}");
         }
     }
@@ -1034,7 +1057,37 @@ impl Voice for CmdVoice {
     }
 }
 
-/// Phase 0's stand-in for the routed device: the PC's speakers.
+/// Speaks a line on the devices it is routed to (say.rs); when none is linked, on `fallback`.
+pub struct DeviceSink {
+    pub hub: Arc<SayHub>,
+    pub fallback: Option<Arc<dyn Sink>>,
+}
+
+impl std::fmt::Debug for DeviceSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceSink")
+            .field("fallback", &self.fallback.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl Sink for DeviceSink {
+    async fn play(&self, line: &Line, stale: &(dyn Fn() -> bool + Send + Sync)) -> Result<()> {
+        let outs = self.hub.speak(line, stale).await;
+        if outs.is_empty() {
+            if let Some(f) = &self.fallback {
+                return f.play(line, stale).await;
+            }
+            tracing::info!("narrator: no device takes the line, and no fallback");
+        } else {
+            tracing::info!("narrator: line on {} devices: {outs:?}", outs.len());
+        }
+        Ok(())
+    }
+}
+
+/// The PC's speakers: the fallback when no routed device is linked.
 #[derive(Debug)]
 struct Speaker {
     argv: Vec<String>,
@@ -1042,7 +1095,7 @@ struct Speaker {
 
 #[async_trait]
 impl Sink for Speaker {
-    async fn play(&self, line: &Line) -> Result<()> {
+    async fn play(&self, line: &Line, _: &(dyn Fn() -> bool + Send + Sync)) -> Result<()> {
         let Some(clip) = &line.clip else {
             return Ok(());
         };
@@ -1133,11 +1186,14 @@ mod tests {
         lines: Mutex<Vec<(Instant, Line)>>,
         busy: AtomicUsize,
         most: AtomicUsize,
+        /// `stale()` as each line started and as it ended.
+        stale: Mutex<Vec<(bool, bool)>>,
     }
 
     #[async_trait]
     impl Sink for FakeSink {
-        async fn play(&self, line: &Line) -> Result<()> {
+        async fn play(&self, line: &Line, stale: &(dyn Fn() -> bool + Send + Sync)) -> Result<()> {
+            let at_start = stale();
             let n = self.busy.fetch_add(1, Ordering::SeqCst) + 1;
             self.most.fetch_max(n, Ordering::SeqCst);
             self.lines
@@ -1145,6 +1201,7 @@ mod tests {
                 .unwrap()
                 .push((Instant::now(), line.clone()));
             tokio::time::sleep(Duration::from_secs(4)).await;
+            self.stale.lock().unwrap().push((at_start, stale()));
             self.busy.fetch_sub(1, Ordering::SeqCst);
             Ok(())
         }
@@ -1501,6 +1558,55 @@ mod tests {
         assert_eq!(r.lines().len(), 0);
     }
 
+    /// A line already playing is told once its requests settle, so a device can withdraw it; a
+    /// line that names no request never goes stale.
+    #[tokio::test(start_paused = true)]
+    async fn a_playing_line_goes_stale_when_its_requests_settle() {
+        let r = Rig::new(None, Duration::ZERO, cfg());
+        r.send(att(20, 2, AttKind::Approval, "Run tests"));
+        while r.lines().is_empty() {
+            wait(1).await;
+        }
+        r.send(clear(20));
+        wait(10).await;
+        r.send(up(3, Some("core"), SessState::Work));
+        r.send(up(3, None, SessState::Done));
+        wait(30).await;
+        assert_eq!(r.lines().len(), 2);
+        assert_eq!(
+            *r.sink.stale.lock().unwrap(),
+            [(false, true), (false, false)]
+        );
+    }
+
+    /// No device in the route: the line plays on the fallback, unless there is none.
+    #[tokio::test]
+    async fn with_no_device_linked_the_line_plays_on_the_fallback() {
+        let line = Line {
+            text: "Core finished.".into(),
+            clip: None,
+            items: vec![],
+            source: Source::Template,
+            to: vec!["watch".into()],
+        };
+        let pc = Arc::new(FakeSink::default());
+        let hub = Arc::new(SayHub::default());
+        let sink = DeviceSink {
+            hub: Arc::clone(&hub),
+            fallback: Some(Arc::clone(&pc) as Arc<dyn Sink>),
+        };
+        sink.play(&line, &|| false).await.unwrap();
+        assert_eq!(pc.lines.lock().unwrap().len(), 1);
+        let quiet = DeviceSink {
+            hub,
+            fallback: None,
+        };
+        quiet.play(&line, &|| false).await.unwrap();
+        assert_eq!(pc.lines.lock().unwrap().len(), 1);
+        assert!(!Config::parse("fallback = none").fallback);
+        assert!(Config::parse("fallback = pc").fallback && Config::default().fallback);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn lines_never_overlap() {
         let r = Rig::new(
@@ -1605,7 +1711,7 @@ mod tests {
             Speaker {
                 argv: cfg.play_cmd.clone(),
             }
-            .play(&line)
+            .play(&line, &|| false)
             .await
             .unwrap();
         }

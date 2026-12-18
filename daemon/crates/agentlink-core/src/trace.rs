@@ -223,8 +223,15 @@ impl Trace {
         let mut private = msg.get_mut("b").is_some_and(redact_sum);
         let kind = msg["t"].as_str().unwrap_or("?").to_owned();
         // voice: the user's recorded speech and its transcript never reach the logs
-        // and a last message's image (rich.rs): its id, type and size stay
-        for (t, key) in [("audio", "data"), ("transcript", "text"), ("blob", "data")] {
+        // and a last message's image (rich.rs): its id, type and size stay; a narrator line's
+        // caption and clip (say, NARRATOR.md): its items, length and source stay
+        for (t, key) in [
+            ("audio", "data"),
+            ("transcript", "text"),
+            ("blob", "data"),
+            ("say_start", "text"),
+            ("say", "data"),
+        ] {
             if kind == t {
                 if let Some(x) = msg.pointer_mut(&format!("/b/{key}")) {
                     *x = Value::String("<private>".into());
@@ -412,6 +419,50 @@ mod tests {
         assert_eq!(line["msg"]["b"]["data"], "<private>");
         assert!(line.get("bytes").is_none(), "nor the raw bytes");
         assert_eq!(line["msg"]["b"]["total"], 6);
+    }
+
+    #[test]
+    fn a_narrator_lines_caption_and_clip_never_reach_the_trace() {
+        use agentlink_proto::{Message, Say, SayCodec, SayItem, SayKind, SayPri, SayStart};
+        let d = std::env::temp_dir().join(format!("al-trace-say-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let t = Trace::new(d.join("trace"), d.join("audit.jsonl"));
+        let start = Message::SayStart(SayStart {
+            cid: 1,
+            pri: SayPri::Needs,
+            items: vec![SayItem {
+                sid: 3,
+                rid: Some(9),
+                kind: SayKind::Question,
+            }],
+            text: "secret question".into(),
+            ms: 900,
+            codec: SayCodec::Adpcm16k,
+            source: None,
+        });
+        let chunk = Message::Say(Say {
+            cid: 1,
+            seq: 0,
+            data: b"secret".to_vec(),
+        });
+        for (id, m) in [(1, start), (2, chunk)] {
+            let env = Envelope::new(id, m);
+            t.proto("ws", Dir::Out, &env, &env.to_bytes().unwrap());
+        }
+        let text = std::fs::read_dir(d.join("trace"))
+            .unwrap()
+            .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
+            .collect::<String>();
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(!text.contains("secret"), "{text}");
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines[0]["msg"]["b"]["text"], "<private>");
+        assert_eq!(lines[0]["msg"]["b"]["items"][0]["rid"], 9);
+        assert_eq!(lines[1]["msg"]["b"]["data"], "<private>");
+        assert!(lines.iter().all(|l| l.get("bytes").is_none()));
     }
 
     #[test]

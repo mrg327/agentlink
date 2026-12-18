@@ -64,6 +64,7 @@ mod registry;
 mod remote;
 mod review;
 mod rich;
+mod say;
 mod scroll;
 mod seen;
 mod sel;
@@ -317,7 +318,7 @@ impl Core {
         queue::spawn_delivery(Arc::clone(&ctx), queue::SETTLE);
         let narr = narrator::Config::load();
         if narr.enabled {
-            narrator::spawn(&ctx.registry, narr);
+            narrator::spawn(&ctx.registry, narr, Arc::clone(&ctx.say));
         }
         let awake = keepawake::spawn(
             Arc::clone(&ctx.registry),

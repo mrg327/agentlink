@@ -3,14 +3,15 @@ status: implemented
 owner: daemon
 issue: 20261218-3f98
 last_reviewed: 2026-12-18
-summary: Hear what needs you and what finished, in one short spoken line (agent mode Phase 0)
+summary: Hear what needs you and what finished, in one short spoken line (agent mode Phases 0-1)
 ---
 
 # Narrator: hear what needs you and what finished
 
-No wire change. Code: `daemon/crates/agentlink-core/src/narrator.rs`, `daemon/tools/kokoro_tts.py`.
-Phase 0 of agent mode: the daemon writes and speaks the lines on the PC's speakers, as a stand-in for
-the watch that will play them in Phase 1.
+Code: `daemon/crates/agentlink-core/src/narrator.rs`, `say.rs`, `daemon/tools/kokoro_tts.py`.
+Phase 0 of agent mode: the daemon writes the lines and speaks them on the PC's speakers. Phase 1
+(proto 0.37, issue 20261218-9715): it sends them to the linked devices that claim `say` and match
+`speak_to`, as extension `say` (PROTOCOL.md §6n); the PC's speakers are the fallback.
 
 ## 1. Problem
 
@@ -49,6 +50,11 @@ Not goals:
 - Decided (user, 2026-12-18): Kokoro-82M for speech, installed locally (kokoro-onnx).
 - Decided (user, 2026-12-18): routing is configuration; the example rule is "Only the watch gets
   spoken responses". Phase 0 plays every routed line on the Mac as the stand-in.
+- Decided (user, 2026-12-18): Phase 1 sends routed lines to the devices that claim feature `say`
+  (the watch's Fun > Agent voice) and match `speak_to`; the Mac plays a line only when no such device
+  is linked (configurable). A line is withdrawn (`say_end` cancel) once all its requests settle.
+- Decided (daemon, 2026-12-18): the StopWatch's provisional frames keep their keys, but take the
+  extension numbers (PROTO-13): mt 34-37 and flag 32, not 40-43 and 14.
 - Decided (user, 2026-12-18): drop a queued line whose request settled before it was spoken; never
   speak two lines at once.
 - Decided (user, 2026-12-18): off by default, turned on in the configuration.
@@ -103,7 +109,7 @@ again. All settled: the line is dropped. Some settled: the template rewrites it 
 is synthesized again. Then the sink plays it and the worker waits until it has finished before it
 takes the next batch, so lines never overlap.
 
-**Line.** What the worker hands the sink, and what a device will get in Phase 1:
+**Line.** What the worker hands the sink, and what a device gets in `say_start` (all but `to`):
 
 | Field | Meaning |
 |---|---|
@@ -128,7 +134,8 @@ start. `AGENTLINK_NARRATOR=1` or `0` overrides `enabled`.
 | `tts_cmd` | (macOS `say`) | Text on stdin; the WAV path is appended as the last argument |
 | `tts_timeout_ms` | `20000` | Past this the line has no clip |
 | `play_cmd` | `afplay` | Plays a WAV; its path is appended |
-| `speak_to` | `watch` | Device classes that get spoken lines; `none` = nothing is spoken |
+| `speak_to` | `watch` | Device classes that get spoken lines (`watch`, `desk`, `pad`, `sim`); `none` = nothing is spoken |
+| `fallback` | `pc` | With no routed device linked that claims `say`: `pc` plays the line on `play_cmd`, `none` drops it |
 | `speak` | `needs, done` | Which events: `needs`, `done` or both |
 | `private` | `false` | Names, kinds and counts only: no question, title, error or summary text |
 
@@ -174,18 +181,29 @@ back with `plutil -replace EnvironmentVariables.OLLAMA_MAX_LOADED_MODELS -string
 - Traces carry counts, sources and timings, never a line or agent text.
 - A TTS or play command is killed at its timeout (play: 120 s); scratch WAVs are removed.
 - The narrator only reads registry updates: it cannot answer, focus or change a session.
+- On a device the clip is cut to 24 s; the caption to 360 bytes. Neither reaches a trace or a log
+  (`say_start.text` and `say.data` are redacted).
+
+### 3.4 Devices (Phase 1)
+
+`say.rs` keeps the links whose hello claims feature `say` (32) at proto ≥ 0.37, with their class and
+`max_msg`. For each line it sends the clip, converted to 16 kHz mono and IMA ADPCM, to every routed
+link at once and waits for each one's final `said` (or 10 s of silence), withdrawing the line once its
+requests settle. The flow (4 chunks in flight, resend, `say_end`) is in PROTOCOL.md §6n. When no link
+takes the line, the sink plays it on the PC (`fallback`); a device that skips it does not.
 
 ## 4. Checks
 
 | Size | Test | Command |
 |---|---|---|
 | small | Configuration, loopback URLs, HTTP replies (length and chunked), grounding, templates | `cargo test -p agentlink-core narrator` |
-| medium | Batching, the fallback (ungrounded, slow, failed LLM), drop on settle, no overlap, a local HTTP server; fake LLM, TTS and sink on tokio's paused clock | `cargo test -p agentlink-core narrator` |
+| medium | Batching, the fallback (ungrounded, slow, failed LLM), drop on settle, no overlap, stale while playing, the PC fallback, a local HTTP server; fake LLM, TTS and sink on tokio's paused clock | `cargo test -p agentlink-core narrator` |
+| medium | The `say` flow on fake links: pacing, a lost chunk, an early `said`, replace, cancel on settle, silence, routing; WAV to ADPCM | `cargo test -p agentlink-core say::` |
+| medium | A device claiming `say` at 0.37 takes a line end to end; below 0.37 or without the flag it does not | `cargo test -p agentlink-core from_0_37` |
 | large | The real Ollama and Kokoro | `cargo test -p agentlink-core narrator_setup -- --ignored --nocapture` |
 
 ## 5. Later
 
-- Phase 1 (the StopWatch): send the line to the watch (`say_*` frames, an ADPCM clip, captions) and
-  answer by voice; route per device class instead of the Mac stand-in.
+- Answer a spoken line by voice on the watch.
 - Keep Kokoro loaded between lines (a small local server) if 1-3 s per line is too slow.
 - Per-kind routing (`needs` to the watch, `done` to the speaker) if one `speak_to` is not enough.

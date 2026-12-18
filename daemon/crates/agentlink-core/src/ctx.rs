@@ -53,6 +53,8 @@ pub struct CoreCtx {
     pub usb: crate::arbiter::UsbUids,
     /// Firmware updates: the devices that take one, and the update running (ota.rs).
     pub ota: Arc<crate::ota::Ota>,
+    /// The links that take the narrator's spoken lines (proto 0.37, say.rs).
+    pub say: Arc<crate::say::SayHub>,
     /// The power report log (power.rs); `None` writes nothing (tests).
     pub power: Option<crate::power::PowerLog>,
     /// The sessions each device has tidied away (proto 0.36, tidy.rs).
@@ -100,6 +102,7 @@ impl CoreCtx {
             trust_home: None,
             usb: crate::arbiter::UsbUids::default(),
             power: None,
+            say: Arc::default(),
             tidy: crate::tidy::Tidy::default(),
             nested: crate::nested::Nested::default(),
             modules: RwLock::default(),
