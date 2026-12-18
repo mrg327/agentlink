@@ -377,6 +377,8 @@ impl Mirror {
                     SessState::Input if s.sub == Some(InputSub::Approval) => (Kind::Approval, None),
                     SessState::Input => (Kind::Question, s.q.clone()),
                     SessState::Error => (Kind::Error, s.er.clone()),
+                    // `hush` from the registry: a parent back to its own done, not a new finish
+                    SessState::Done if d.hush == Some(true) => return None,
                     SessState::Done => (Kind::Done, None),
                     _ => return None,
                 };
@@ -1645,6 +1647,50 @@ mod tests {
         r.send(up(1, Some("core"), SessState::Done));
         wait(30).await;
         assert_eq!(r.lines().len(), 0);
+    }
+
+    /// Issue 20261218-cda4: a coordinator shown busy for its child and back to its own done has not
+    /// finished a turn; its own turn ending under the roll-up has.
+    #[test]
+    fn a_coordinator_back_to_its_own_done_is_no_finished_turn() {
+        use crate::registry::{HostCtx, Registry, SessionEvent, SessionPatch, Via};
+        let reg = Registry::new(crate::trace::Trace::null());
+        let put = |key: &str, st: SessState, parent: Option<&str>| {
+            let mut p = SessionPatch::new(agentlink_proto::Agent::Copilot);
+            (p.state, p.parent) = (Some(st), parent.map(str::to_owned));
+            p.nested = parent.is_some();
+            reg.apply(SessionEvent::Update {
+                key: key.into(),
+                via: Via::Local,
+                patch: p,
+                ctx: HostCtx::default(),
+            });
+        };
+        let (snap, mut rx) = reg.subscribe();
+        assert!(snap.is_empty());
+        let mut m = Mirror::default();
+        let mut said = |rx: &mut broadcast::Receiver<Update>| {
+            let mut out = Vec::new();
+            while let Ok(u) = rx.try_recv() {
+                out.extend(m.observe(&u).map(|it| (it.sid, it.kind())));
+            }
+            out
+        };
+        put("coord", SessState::Done, None);
+        let coord = reg.sid_of("coord").unwrap();
+        assert_eq!(said(&mut rx), [(coord, Kind::Done)], "its own end");
+        put("kid", SessState::Work, Some("coord"));
+        put("kid", SessState::Idle, Some("coord"));
+        assert!(said(&mut rx).is_empty(), "back to done: nothing to say");
+        put("kid", SessState::Work, Some("coord"));
+        put("coord", SessState::Work, None);
+        put("coord", SessState::Done, None);
+        put("kid", SessState::Idle, Some("coord"));
+        assert_eq!(
+            said(&mut rx),
+            [(coord, Kind::Done)],
+            "its own turn ended meanwhile"
+        );
     }
 
     #[test]

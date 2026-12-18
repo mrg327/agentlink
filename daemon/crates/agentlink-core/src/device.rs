@@ -1006,10 +1006,12 @@ async fn serve(
                         // nested, on a device that hides them: not a word of it, not even a buzz
                         c.nested_held.insert(s.sid);
                     } else {
-                        if enters_finished(&s) {
+                        // `hush` from the registry: back to a done that is no new finish (roll-up)
+                        let back = s.hush == Some(true);
+                        if enters_finished(&s) && !back {
                             c.send_notify(crate::notify::mode()).await?;
                         }
-                        if c.peer_minor >= PRESENCE_MINOR {
+                        if c.peer_minor >= PRESENCE_MINOR && !back {
                             s.hush = finished_hush(shared, &s).await;
                         }
                         match c.tidy.filter(|u| shared.tidy.hidden(*u, s.sid)) {
@@ -4031,6 +4033,62 @@ mod tests {
             ctx: crate::registry::HostCtx::default(),
         });
         shared.registry.sid_of(key).unwrap()
+    }
+
+    fn put_kid(shared: &CoreCtx, key: &str, parent: &str, st: SessState) -> u64 {
+        use crate::registry::{SessionEvent, SessionPatch};
+        let mut p = SessionPatch::new(Agent::Copilot);
+        (p.state, p.nested, p.parent) = (Some(st), true, Some(parent.into()));
+        shared.registry.apply(SessionEvent::Update {
+            key: key.into(),
+            via: crate::registry::Via::Local,
+            patch: p,
+            ctx: crate::registry::HostCtx::default(),
+        });
+        shared.registry.sid_of(key).unwrap()
+    }
+
+    /// Issue 20261218-cda4: a coordinator shown busy for its hidden child goes back to its own done
+    /// with `hush` (no buzz, no notify cfg); only its own turn ending under the roll-up is a finish.
+    #[tokio::test]
+    async fn a_coordinator_back_to_its_own_done_does_not_buzz_but_a_real_end_does() {
+        let shared = shared_nested("");
+        let top = put(&shared, "claude:top", SessState::Done);
+        let (mut a, _) = link_as(&shared, 36, 1).await;
+        put_kid(&shared, "copilot:kid", "claude:top", SessState::Work);
+        let (_, m) = until(&mut a, upd_of(top)).await;
+        let Message::SessionUpd(s) = m else {
+            unreachable!()
+        };
+        assert_eq!(s.st, Some(SessState::Work));
+        put_kid(&shared, "copilot:kid", "claude:top", SessState::Done);
+        let (seen, m) = until(&mut a, upd_of(top)).await;
+        let Message::SessionUpd(s) = m else {
+            unreachable!()
+        };
+        assert_eq!(
+            (s.st, s.hush, s.seen),
+            (Some(SessState::Done), Some(true), None)
+        );
+        assert!(
+            !seen.iter().any(|m| matches!(m, Message::Cfg(_))),
+            "no notify cfg: {seen:?}"
+        );
+
+        // its own turn runs and ends while the child works: a finish once the child stops
+        put_kid(&shared, "copilot:kid", "claude:top", SessState::Work);
+        put(&shared, "claude:top", SessState::Work);
+        put(&shared, "claude:top", SessState::Done);
+        put_kid(&shared, "copilot:kid", "claude:top", SessState::Idle);
+        let mut last = None;
+        while let (_, Message::SessionUpd(s)) = until(&mut a, upd_of(top)).await {
+            if s.st == Some(SessState::Done) {
+                last = Some(s);
+                break;
+            }
+        }
+        let s = last.unwrap();
+        assert_eq!((s.hush, s.seen), (None, Some(false)), "a real finish");
     }
 
     /// Issue 20261218-cda4: a nested session stays off a device that hides them (the default),

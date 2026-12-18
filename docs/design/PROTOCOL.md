@@ -856,6 +856,8 @@ cmd  { 0: 27 (restore) }          device → daemon: no sid, no arg; vector cmd_
   While a nested session works, the session that started it (its coordinator, named by the
   `from_session_id` of the child's `<cross_session_message>`) shows `work` if it rests (start, idle or done),
   and its own state comes back once no child works: a bare `st`/`tst` delta, nothing of the child's.
+  Back to a `done` it already had, that delta carries `hush: true`: no finished buzz and no narrator
+  line. Only the coordinator's own turn ending, also while it showed `work`, is a finish.
 
 ## 6n. Agent voice (proto 0.37, [NARRATOR.md](NARRATOR.md))
 

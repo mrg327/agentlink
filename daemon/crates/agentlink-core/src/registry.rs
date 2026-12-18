@@ -236,7 +236,17 @@ struct Record {
     parent: Option<String>,
     /// `Some`: this session shows `work` only because a child works; its own state, put back when
     /// no child works any more. Only the state rolls up: no child text, request or delta.
-    own: Option<SessState>,
+    own: Option<Own>,
+}
+
+/// A parent's own state while a child's work shows over it ([`Registry::roll`]).
+#[derive(Debug, Clone, Copy)]
+struct Own {
+    st: SessState,
+    /// When its own state last changed.
+    tst: Option<u64>,
+    /// Its own turn ended (entered done) under the roll-up: putting it back is a finish.
+    ended: bool,
 }
 
 /// A state a working child shows its parent busy over (not input or error: those need the user).
@@ -484,18 +494,33 @@ impl Registry {
         let busy = Self::kids_work(st, key);
         let rec = st.sessions.get_mut(st.by_key.get(key)?)?;
         let s = &mut rec.session;
-        let to = if busy && rec.own.is_none() && rests(s.st) {
-            rec.own = s.st;
-            SessState::Work
+        let mut d = Session::delta(s.sid);
+        if busy && rec.own.is_none() && rests(s.st) {
+            rec.own = Some(Own {
+                st: s.st?,
+                tst: s.tst,
+                ended: false,
+            });
+            (s.st, s.tst, s.sub) = (Some(SessState::Work), Some(now_unix()), None);
         } else if !busy && rec.own.is_some() {
-            rec.own.take()?
+            let own = rec.own.take()?;
+            s.st = Some(own.st);
+            if own.ended {
+                // its own turn ended under the roll-up: a finish now, as the hook's would have been
+                s.tst = Some(now_unix());
+                (s.seen, d.seen) = (Some(false), Some(false));
+                if s.ntf == Some(true) {
+                    (s.ntf, d.ntf) = (Some(false), Some(false));
+                }
+                d.dur = s.dur;
+            } else {
+                // back where it was: not a finish, so no buzz (`hush`, PROTOCOL §6m) and no line
+                s.tst = own.tst;
+                d.hush = (own.st == SessState::Done).then_some(true);
+            }
         } else {
             return None;
-        };
-        s.st = Some(to);
-        s.tst = Some(now_unix());
-        s.sub = None;
-        let mut d = Session::delta(s.sid);
+        }
         (d.st, d.tst) = (s.st, s.tst);
         Some(Update::Upsert(d))
     }
@@ -736,7 +761,17 @@ impl Registry {
         // its own state: at rest while a child works, it stays (or turns) busy
         let state = match p.state {
             Some(own) if kids_work && rests(Some(own)) => {
-                rec.own = Some(own);
+                let shown = rec.session.st;
+                let was = rec.own.map_or(shown, |o| Some(o.st));
+                let o = rec.own.get_or_insert(Own {
+                    st: own,
+                    tst: rec.session.tst,
+                    ended: false,
+                });
+                if was != Some(own) {
+                    (o.st, o.tst) = (own, Some(now));
+                    o.ended |= own == SessState::Done;
+                }
                 Some(SessState::Work)
             }
             Some(own) => {

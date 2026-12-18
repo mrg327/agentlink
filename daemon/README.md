@@ -121,7 +121,8 @@ as a child session a Copilot app Project coordinates, is withheld from them unti
 request, or another device selects it), then it stays like any other (PROTOCOL §6m; no wire change). Withheld and evicted sessions are left out before
 a snapshot is capped at the 32 newest, so they never push a shown session out. While a child works, its
 coordinator (the `from_session_id` of the child's `<cross_session_message>`) shows busy if it rests, and goes
-back to its own state once no child works (registry.rs `roll`): only the state rolls up, never the child's text. The app
+back to its own state once no child works (registry.rs `roll`): only the state rolls up, never the child's text. Going back
+to a done it already had is no finish (no buzz, no narrator line); only its own turn ending is. The app
 marks a child's first prompt (`<copilot_coordinated_child>`, or a forwarded `<cross_session_message>` with
 `forwarded_from_coordinator: true`; hook_source.rs `marked`), read from the hooks, or from `events.jsonl` for a
 session found again after a restart. Runtime sub-agents (Copilot `task` agents, Claude Code subagents) are folded
