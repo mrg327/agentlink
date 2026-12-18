@@ -47,6 +47,11 @@ struct Conn {
     /// The device's hello uid, from proto 0.36: the key of the sessions it evicted (tidy.rs,
     /// `CoreCtx::tidy`), kept apart from `hidden`.
     tidy: Option<crate::tidy::Uid>,
+    /// The device's hello uid when it hides nested sessions (nested.rs, `CoreCtx::nested`), kept
+    /// apart from `hidden` and the evictions.
+    nested: Option<crate::tidy::Uid>,
+    /// The nested sessions withheld from this link.
+    nested_held: HashSet<u64>,
     /// Requests this link has sent the device and not yet cleared: after a lag, the ones no longer
     /// pending get the `clear` the device missed (issue 20261109-2ec5).
     rids: HashSet<u64>,
@@ -583,6 +588,8 @@ pub async fn run_link(
         deltas: DeltaQueue::default(),
         hidden: HashSet::new(),
         tidy: None,
+        nested: None,
+        nested_held: HashSet::new(),
         rids: HashSet::new(),
         linked: None,
         shows: crate::broker::Shows::OLD,
@@ -788,6 +795,7 @@ async fn handshake(
     c.deltas.clear(); // the snapshot below carries them
     c.hidden.clear();
     c.tidy = (c.peer_minor >= crate::tidy::TIDY_MINOR).then_some(hello.1.dev.uid);
+    c.nested = (!shared.nested.shows(&hello.1.dev)).then_some(hello.1.dev.uid);
     c.rids.clear(); // the welcome drops the device's cards; the pending ones are re-sent below
 
     // Subscribe before taking the snapshot so no update is lost in between.
@@ -819,6 +827,7 @@ async fn handshake(
     let w = welcome(&shared.host, replies, voice, keys, pointer, c.done_buzz);
     c.privacy = w.cfg.privacy.unwrap_or(Privacy::Meta);
     c.send(Some(hello.0), Message::Welcome(w)).await?;
+    let sessions = unnested(shared, c, sessions);
     let sessions = untidied(shared, c, sessions);
     let sessions = c.sessions_for_peer(sessions);
     c.send(
@@ -839,7 +848,8 @@ async fn handshake(
     // (an evicted one is no selection for this device: §6m)
     if let Some(sel) = shared.registry.selection() {
         if c.peer_minor >= crate::sel::SEL_MINOR {
-            let sel = Some(sel).filter(|s| !evicted(shared, c, s.sid));
+            let sel =
+                Some(sel).filter(|s| !evicted(shared, c, s.sid) && !c.nested_held.contains(&s.sid));
             c.send(None, Message::Sel(crate::sel::wire(sel.as_ref())))
                 .await?;
         }
@@ -971,26 +981,46 @@ async fn serve(
                 // held for the bench: dropped here, the resync at the end brings the watch up to date
                 Ok(_) | Err(RecvError::Lagged(_)) if c.served.held => {}
                 Ok(Update::Upsert(mut s)) => {
-                    if enters_finished(&s) {
-                        c.send_notify(crate::notify::mode()).await?;
-                    }
-                    if c.peer_minor >= PRESENCE_MINOR {
-                        s.hush = finished_hush(shared, &s).await;
-                    }
-                    match c.tidy.filter(|u| shared.tidy.hidden(*u, s.sid)) {
-                        // evicted: only a need for the user brings it back, in full; work does not
-                        Some(uid) if crate::tidy::wants(&s) => reveal(shared, c, uid, s.sid).await?,
-                        Some(_) => {}
-                        None => c.send_delta(s).await?,
+                    let nested = held(shared, c, s.sid);
+                    if nested && !crate::tidy::wants(&s) {
+                        // nested, on a device that hides them: not a word of it, not even a buzz
+                        c.nested_held.insert(s.sid);
+                    } else {
+                        if enters_finished(&s) {
+                            c.send_notify(crate::notify::mode()).await?;
+                        }
+                        if c.peer_minor >= PRESENCE_MINOR {
+                            s.hush = finished_hush(shared, &s).await;
+                        }
+                        match c.tidy.filter(|u| shared.tidy.hidden(*u, s.sid)) {
+                            // a need for the user brings it in, in full
+                            _ if nested => surface(shared, c, s.sid).await?,
+                            // evicted: only a need for the user brings it back, in full; work does not
+                            Some(uid) if crate::tidy::wants(&s) => reveal(shared, c, uid, s.sid).await?,
+                            Some(_) => {}
+                            None => c.send_delta(s).await?,
+                        }
                     }
                 }
                 Ok(Update::Gone(sid)) => {
                     let tidied = c.tidy.is_some_and(|u| shared.tidy.reveal(u, sid));
-                    if !c.hidden.remove(&sid) && !tidied {
+                    let nested = c.nested_held.remove(&sid);
+                    shared.nested.forget(sid);
+                    if !c.hidden.remove(&sid) && !tidied && !nested {
+                        c.send(None, Message::Gone(Gone { sid })).await?
+                    }
+                }
+                Ok(Update::Nested(sid)) => {
+                    // shown already, then found nested: gone from a device that hides them
+                    let shown = !c.hidden.contains(&sid) && !evicted(shared, c, sid);
+                    if held(shared, c, sid) && c.nested_held.insert(sid) && shown {
                         c.send(None, Message::Gone(Gone { sid })).await?
                     }
                 }
                 Ok(Update::Attention(a)) => {
+                    if held(shared, c, a.sid) {
+                        surface(shared, c, a.sid).await?;
+                    }
                     if let Some(uid) = c.tidy.filter(|u| shared.tidy.hidden(*u, a.sid)) {
                         reveal(shared, c, uid, a.sid).await?;
                     }
@@ -1002,6 +1032,9 @@ async fn serve(
                 Ok(Update::Sel(sel)) => {
                     // selected (on another device): an evicted session comes back to follow it
                     let picked = sel.as_ref().map(|s| s.sid);
+                    if let Some(sid) = picked.filter(|s| held(shared, c, *s)) {
+                        surface(shared, c, sid).await?;
+                    }
                     if let Some((uid, sid)) =
                         c.tidy.zip(picked).filter(|(u, s)| shared.tidy.hidden(*u, *s))
                     {
@@ -1025,7 +1058,11 @@ async fn serve(
 /// A full replacement of what the device shows: after missed updates, or after a bench run held the link.
 async fn resync(shared: &CoreCtx, c: &mut Conn) -> Result<()> {
     c.deltas.clear();
-    let sessions = untidied(shared, c, shared.registry.snapshot());
+    if let Some(dev) = c.hello.as_ref().map(|h| h.dev.clone()) {
+        c.nested = (!shared.nested.shows(&dev)).then_some(dev.uid);
+    }
+    let sessions = unnested(shared, c, shared.registry.snapshot());
+    let sessions = untidied(shared, c, sessions);
     let sessions = c.sessions_for_peer(sessions);
     c.send(
         None,
@@ -1066,7 +1103,7 @@ async fn resync(shared: &CoreCtx, c: &mut Conn) -> Result<()> {
     let sel = shared
         .registry
         .selection()
-        .filter(|s| !evicted(shared, c, s.sid));
+        .filter(|s| !evicted(shared, c, s.sid) && !c.nested_held.contains(&s.sid));
     if crate::sel::reaches(sel.as_ref(), c.peer_minor, c.served.id) {
         c.send(None, Message::Sel(crate::sel::wire(sel.as_ref())))
             .await?;
@@ -1762,7 +1799,7 @@ async fn tidy_cmd(shared: &CoreCtx, c: &mut Conn) -> Result<CmdResult> {
         .registry
         .snapshot()
         .into_iter()
-        .filter(|s| crate::tidy::resting(s, &pending, sel))
+        .filter(|s| crate::tidy::resting(s, &pending, sel) && !c.nested_held.contains(&s.sid))
         .map(|s| s.sid);
     let gone = shared.tidy.hide(uid, rest);
     curated(shared, c, "tidy", gone.len());
@@ -1801,7 +1838,7 @@ async fn restore_cmd(shared: &CoreCtx, c: &mut Conn) -> Result<CmdResult> {
     let back = shared.tidy.restore(uid);
     curated(shared, c, "restore", back.len());
     for s in shared.registry.snapshot() {
-        if back.contains(&s.sid) {
+        if back.contains(&s.sid) && !c.nested_held.contains(&s.sid) {
             c.send_delta(s).await?;
         }
     }
@@ -1836,6 +1873,56 @@ fn untidied(shared: &CoreCtx, c: &Conn, sessions: Vec<Session>) -> Vec<Session> 
     shared
         .tidy
         .filter(uid, sessions, |s| crate::tidy::needs(s, &pending))
+}
+
+/// Whether `sid` is a nested session this device hides and has not been shown (nested.rs).
+fn held(shared: &CoreCtx, c: &Conn, sid: u64) -> bool {
+    c.nested
+        .is_some_and(|u| shared.registry.nested(sid) && !shared.nested.contains(u, sid))
+}
+
+/// A snapshot for a device that hides nested sessions: without the ones it has not been shown,
+/// except those that need the user or are the selection, which it is shown from now on.
+fn unnested(shared: &CoreCtx, c: &mut Conn, sessions: Vec<Session>) -> Vec<Session> {
+    c.nested_held.clear();
+    let Some(uid) = c.nested else {
+        return sessions;
+    };
+    let pending = pending_sids(shared);
+    let sel = shared.registry.selection().map(|s| s.sid);
+    let mut out = Vec::with_capacity(sessions.len());
+    for s in sessions {
+        if !shared.registry.nested(s.sid) || shared.nested.contains(uid, s.sid) {
+            out.push(s);
+        } else if crate::tidy::needs(&s, &pending) || sel == Some(s.sid) {
+            shared.nested.insert(uid, s.sid);
+            out.push(s);
+        } else {
+            c.nested_held.insert(s.sid);
+        }
+    }
+    out
+}
+
+/// Shows a nested session to this device from now on: in full, as a new one (an eviction of it ends
+/// too, it needs the user).
+async fn surface(shared: &CoreCtx, c: &mut Conn, sid: u64) -> Result<()> {
+    if let Some(uid) = c.nested {
+        shared.nested.insert(uid, sid);
+    }
+    c.nested_held.remove(&sid);
+    match c.tidy {
+        Some(uid) => reveal(shared, c, uid, sid).await,
+        None => match shared
+            .registry
+            .snapshot()
+            .into_iter()
+            .find(|s| s.sid == sid)
+        {
+            Some(s) => c.send_delta(s).await,
+            None => Ok(()),
+        },
+    }
 }
 
 /// Shows an evicted session to this device again: in full, as a new one.
@@ -2726,6 +2813,8 @@ mod tests {
                 deltas: DeltaQueue::default(),
                 hidden: HashSet::new(),
                 tidy: None,
+                nested: None,
+                nested_held: HashSet::new(),
                 rids: HashSet::new(),
                 linked: None,
                 shows: crate::broker::Shows::OLD,
@@ -3026,6 +3115,8 @@ mod tests {
                 deltas: DeltaQueue::default(),
                 hidden: HashSet::new(),
                 tidy: None,
+                nested: None,
+                nested_held: HashSet::new(),
                 rids: HashSet::new(),
                 linked: None,
                 shows: crate::broker::Shows::OLD,
@@ -3051,6 +3142,8 @@ mod tests {
             deltas: DeltaQueue::default(),
             hidden: HashSet::new(),
             tidy: None,
+            nested: None,
+            nested_held: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
@@ -3896,6 +3989,104 @@ mod tests {
         );
     }
 
+    /// A daemon whose nested setting is `rules` (nested.rs), not the machine's.
+    fn shared_nested(rules: &str) -> Arc<CoreCtx> {
+        let mut s = shared();
+        Arc::get_mut(&mut s).unwrap().nested.rules = Some(rules.into());
+        s
+    }
+
+    /// Like `put`, for a session another session started (a Project's child session).
+    fn put_nested(shared: &CoreCtx, key: &str, st: SessState) -> u64 {
+        use crate::registry::{SessionEvent, SessionPatch};
+        let mut p = SessionPatch::new(Agent::Copilot);
+        p.state = Some(st);
+        p.nested = true;
+        shared.registry.apply(SessionEvent::Update {
+            key: key.into(),
+            via: crate::registry::Via::Local,
+            patch: p,
+            ctx: crate::registry::HostCtx::default(),
+        });
+        shared.registry.sid_of(key).unwrap()
+    }
+
+    /// Issue 20261218-cda4: a nested session stays off a device that hides them (the default),
+    /// through work and done (so the watch does not buzz), until it waits for input; from then on that device keeps it, also
+    /// after a relink. A device the setting names shows it all along, of any proto.
+    #[tokio::test]
+    async fn a_nested_session_reaches_a_hiding_device_only_when_it_needs_the_user() {
+        let shared = shared_nested("hide\nshow 0202020202020202");
+        let top = put(&shared, "claude:top", SessState::Idle);
+        let kid = put_nested(&shared, "copilot:kid", SessState::Work);
+        let (mut a, snap) = link_as(&shared, 36, 1).await;
+        assert_eq!(snap, vec![top]);
+        let (_b, snap) = link_as(&shared, 35, 2).await;
+        assert!(snap.contains(&kid), "shown where the setting says so");
+
+        put_nested(&shared, "copilot:kid", SessState::Done);
+        put(&shared, "claude:top", SessState::Work); // a marker after kid's done, in order
+        let (seen, _) = until(&mut a, upd_of(top)).await;
+        assert!(
+            !seen.iter().any(upd_of(kid)),
+            "nothing of it, so no buzz: {seen:?}"
+        );
+
+        put_nested(&shared, "copilot:kid", SessState::Input);
+        let (_, m) = until(&mut a, upd_of(kid)).await;
+        let Message::SessionUpd(s) = m else {
+            unreachable!()
+        };
+        assert_eq!(
+            (s.st, s.ag.is_some()),
+            (Some(SessState::Input), true),
+            "in full"
+        );
+        put_nested(&shared, "copilot:kid", SessState::Work);
+        until(&mut a, upd_of(kid)).await;
+        let (_, snap) = link_as(&shared, 36, 1).await;
+        assert!(snap.contains(&kid), "it stays once shown");
+    }
+
+    /// Issue 20261218-cda4: a session shown, then found nested, is gone from a hiding device; a
+    /// request brings it back before its attention; a withheld session that ends sends no `gone`;
+    /// tidy leaves a withheld session alone.
+    #[tokio::test]
+    async fn a_session_found_nested_later_leaves_and_a_request_brings_it_back() {
+        let shared = shared_nested("");
+        let c = put(&shared, "copilot:c", SessState::Work);
+        let held = put_nested(&shared, "copilot:held", SessState::Done);
+        let top = put(&shared, "claude:top", SessState::Work);
+        let (mut a, snap) = link_as(&shared, 36, 1).await;
+        assert!(snap.contains(&c) && !snap.contains(&held));
+
+        put_nested(&shared, "copilot:c", SessState::Work);
+        let (_, m) = until(&mut a, |m| matches!(m, Message::Gone(_))).await;
+        assert!(matches!(m, Message::Gone(g) if g.sid == c));
+        put_nested(&shared, "copilot:c", SessState::Work); // already nested: no second gone
+
+        a.to_daemon.send(curate(1, CmdOp::Tidy, None)).unwrap();
+        let (seen, r) = answer(&mut a, 1).await;
+        assert!(r.ok);
+        assert!(gones(&seen).is_empty(), "withheld, not shown: {seen:?}");
+
+        let req = crate::broker::Request {
+            sid: c,
+            key: "copilot:c".into(),
+            ..rule_req()
+        };
+        let (_rid, _wait) = shared.broker.open(req);
+        let (seen, _) = until(&mut a, |m| matches!(m, Message::Attention(_))).await;
+        assert_eq!(upserts(&seen), vec![c], "in full, before its attention");
+
+        shared.registry.apply(crate::registry::SessionEvent::End {
+            key: "copilot:held".into(),
+        });
+        put(&shared, "claude:top", SessState::Done);
+        let (seen, _) = until(&mut a, upd_of(top)).await;
+        assert!(!gones(&seen).contains(&held), "{seen:?}");
+    }
+
     fn rule_req() -> crate::broker::Request {
         let payload = json!({"tool_name": "Bash", "tool_input": {"command": "npm test"},
             "permission_suggestions": [
@@ -4197,6 +4388,8 @@ mod tests {
             deltas: DeltaQueue::default(),
             hidden: HashSet::new(),
             tidy: None,
+            nested: None,
+            nested_held: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
@@ -5173,6 +5366,8 @@ mod tests {
             deltas: DeltaQueue::default(),
             hidden: HashSet::new(),
             tidy: None,
+            nested: None,
+            nested_held: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
@@ -5215,6 +5410,8 @@ mod tests {
             deltas: DeltaQueue::default(),
             hidden: HashSet::new(),
             tidy: None,
+            nested: None,
+            nested_held: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
@@ -5900,6 +6097,8 @@ mod tests {
             deltas: DeltaQueue::default(),
             hidden: HashSet::new(),
             tidy: None,
+            nested: None,
+            nested_held: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
@@ -5934,6 +6133,8 @@ mod tests {
             deltas: DeltaQueue::default(),
             hidden: HashSet::new(),
             tidy: None,
+            nested: None,
+            nested_held: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
@@ -5979,6 +6180,8 @@ mod tests {
             deltas: DeltaQueue::default(),
             hidden: HashSet::new(),
             tidy: None,
+            nested: None,
+            nested_held: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,

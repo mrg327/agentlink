@@ -57,6 +57,8 @@ pub struct CoreCtx {
     pub power: Option<crate::power::PowerLog>,
     /// The sessions each device has tidied away (proto 0.36, tidy.rs).
     pub tidy: crate::tidy::Tidy,
+    /// Which devices show nested sessions, and the ones each was shown (nested.rs).
+    pub nested: crate::nested::Nested,
     /// The device modules, registered before the first link is served.
     modules: RwLock<Modules>,
 }
@@ -99,6 +101,7 @@ impl CoreCtx {
             usb: crate::arbiter::UsbUids::default(),
             power: None,
             tidy: crate::tidy::Tidy::default(),
+            nested: crate::nested::Nested::default(),
             modules: RwLock::default(),
         }
     }

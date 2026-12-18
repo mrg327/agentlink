@@ -74,6 +74,8 @@ pub struct SessionPatch {
     /// The turn's done summary as the agent's own log tells it (Copilot; DONE-SUMMARY.md), stored when
     /// the turn ends (done or error).
     pub done: Option<DoneSummary>,
+    /// `true`: another session started this one (nested.rs). Sticky: never cleared once set.
+    pub nested: bool,
 }
 
 /// What an event did to the session's last message.
@@ -134,6 +136,7 @@ impl SessionPatch {
             seen: None,
             gauges: None,
             done: None,
+            nested: false,
         }
     }
 }
@@ -207,6 +210,9 @@ pub enum Update {
     Usage(Usage),
     /// The selection changed (sel.rs; devices with proto >= 0.34); `None` = the selected session ended.
     Sel(Option<crate::sel::Selection>),
+    /// A session shown already turned out to be nested (nested.rs): a device that hides nested
+    /// sessions drops it. Device-internal, nothing goes on the wire as such.
+    Nested(u64),
 }
 
 struct Record {
@@ -220,6 +226,8 @@ struct Record {
     last: Option<(u64, String)>,
     /// The same message as markdown with its images, for a `caps.rich` device (rich.rs).
     rich: Option<std::sync::Arc<crate::rich::Rich>>,
+    /// Another session started this one (nested.rs); kept off the wire.
+    nested: bool,
 }
 
 struct RemoteHost {
@@ -389,6 +397,7 @@ impl Registry {
     }
 
     pub fn apply(&self, ev: SessionEvent) {
+        let mut nested = None;
         let update = {
             let mut st = self.state.lock().unwrap();
             match ev {
@@ -405,7 +414,12 @@ impl Registry {
                     {
                         patch.seen = Some(true);
                     }
-                    Self::upsert(&mut st, key, via, patch, ctx)
+                    let was = Self::nested_key(&st, &key);
+                    let u = Self::upsert(&mut st, key.clone(), via, patch, ctx);
+                    nested = (was == Some(false) && Self::nested_key(&st, &key) == Some(true))
+                        .then(|| st.by_key.get(&key).copied())
+                        .flatten();
+                    u
                 }
                 SessionEvent::End { key } => {
                     self.seen.lock().unwrap().clear(&key);
@@ -418,6 +432,19 @@ impl Registry {
         if let Some(u) = update {
             self.publish(u);
         }
+        if let Some(sid) = nested {
+            self.publish(Update::Nested(sid));
+        }
+    }
+
+    fn nested_key(st: &State, key: &str) -> Option<bool> {
+        Some(st.sessions.get(st.by_key.get(key)?)?.nested)
+    }
+
+    /// Whether another session started session `sid` (nested.rs).
+    pub fn nested(&self, sid: u64) -> bool {
+        let st = self.state.lock().unwrap();
+        st.sessions.get(&sid).is_some_and(|r| r.nested)
     }
 
     /// Keeps the seen marks in `path` from now on, starting from what it holds (seen.rs).
@@ -490,6 +517,7 @@ impl Registry {
                 None,
                 serde_json::to_value(s).unwrap_or_default(),
             ),
+            Update::Nested(sid) => ("nested", *sid, None, serde_json::json!({"sid": sid})),
         };
         self.trace.record(
             "registry",
@@ -624,6 +652,7 @@ impl Registry {
                     tally: None,
                     last: None,
                     rich: None,
+                    nested: false,
                 },
             );
         }
@@ -634,6 +663,7 @@ impl Registry {
             id
         });
         let rec = st.sessions.get_mut(&sid)?;
+        rec.nested |= p.nested;
         rec.origin = origin; // the latest attach a session's lines arrived on wins
         let old = std::mem::replace(&mut rec.ctx, ctx);
         // A hook that failed to capture identity must not erase what an earlier one found.

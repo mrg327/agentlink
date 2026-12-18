@@ -845,6 +845,14 @@ cmd  { 0: 27 (restore) }          device → daemon: no sid, no arg; vector cmd_
   every device ≥ 0.34 already handles. A device may drop or add the sessions on its own at once; the messages
   confirm it.
 
+- **Nested sessions** (daemon only, no wire change; issue 20261218-cda4, `nested.rs`). A session another
+  session started, such as a Copilot app Project's child session, is withheld from a device that hides them
+  (the default) the way an evicted one is: no `session_upd`, no `gone`, left out of snapshots, the selection
+  sent as `sel {0: 0}`. It comes in, in full, on the same needs (input, a request, another device's `sel`) and
+  then stays like any other session (`tidy` may evict it). A session found nested after it was shown gets
+  `gone`. Which devices show them is the daemon's setting (`~/.agentlink/nested`, daemon/README.md); it works
+  for every proto, as it only withholds messages a device already handles.
+
 ## 7. Misc
 
 - `batt { pct, chg: bool }` (device → daemon, on change ≥ 5% or on charge state change) is shown in the tray. The current firmware does not send it; the power report (§6f) carries more.

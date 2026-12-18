@@ -120,6 +120,7 @@ Avoid also: **Glance** (DESIGN.md's first screen, now HOME), **Deck** for HOME o
 | Model (C) | The device's store of sessions and requests | C `model.c`, `model_*` | FIRMWARE.md §2 |
 | Multi-link | One watch linked to two machines at once | C `HAL_LINK_BLE2` | MULTI-LINK.md |
 | Nav | The state machine from gestures to screens and actions | C `nav.c`, `nav_*`, `NAV_*` | UI-V3.md §5 |
+| Nested session | A session another session started (a Copilot app Project's child session); devices show only top-level ones unless it needs the user | Rust `nested.rs`, `SessionPatch::nested`, `Update::Nested` | PROTOCOL.md §6m |
 | Notify when done | Buzz when this session finishes | wire `cmd_op_notify_done`, `session.ntf`; C `AG_NOTIFY` | PROTOCOL.md §4 |
 | Orbit | A menu: discs on a circle round a subject | C `ui_orbit_*` | GLYPHS.md §3.5 |
 | Peer minor | The proto minor the other side sent; gates what is sent to it | C `model_peer_minor()`; Rust `peer_minor`, `*_MINOR` | protocol.md §5 |

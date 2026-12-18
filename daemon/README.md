@@ -114,6 +114,26 @@ docs/design/PRESENCE.md. The daemon asks whether the user is at the keyboard (sc
 
 Which finished sessions buzz on the watch (PROTOCOL §6j, issue 20261126-27b7). `~/.agentlink/notify` (or `AGENTLINK_NOTIFY`) holds `all`, the default: every turn of 30 s or more that ends done, every error, and the sessions armed with Notify; or `armed`: only armed sessions, jobs and the session open on the watch, as before. `agentlink notify [all|armed]` writes the file and prints the setting; `agentlink status` prints it too (`notify:`, and `--json`). The daemon reads it at every welcome and before every delta that enters done / error, and sends it as `device_cfg.done_buzz` to watches with proto 0.25 (`notify.rs`, gate `NOTIFY_MINOR`); the watch applies the 30 s minimum itself. End to end: `uv run --with cbor2 --with websockets python daemon/tools/notify_e2e.py "$PWD"`.
 
+## Nested sessions
+
+Devices show only top-level sessions (issue 20261218-cda4, `nested.rs`). A session another session started, such
+as a child session a Copilot app Project coordinates, is withheld from them until it needs the user (input, a
+request, or another device selects it), then it stays like any other (PROTOCOL §6m; no wire change). The app
+marks a child's first prompt (`<copilot_coordinated_child>`, or a forwarded `<cross_session_message>` with
+`forwarded_from_coordinator: true`; hook_source.rs `marked`), read from the hooks, or from `events.jsonl` for a
+session found again after a restart. Runtime sub-agents (Copilot `task` agents, Claude Code subagents) are folded
+into their parent session already; Claude Code, pi, cloud and jobs have no parent signal and count as top level.
+`~/.agentlink/nested` (or `AGENTLINK_NESTED`, `;` between rules) holds rules `show` or `hide` with an optional
+selector: a board (`m5stopwatch`, `smartipi`), a class (`watch`, `desk`, `pad`, `sim`, `other`) or a hello uid in
+hex. A bare word sets the default; the last rule naming the device wins. Missing or empty: `hide` everywhere. Read
+at every handshake and resync, so an edit reaches a device when it next links. For example, nested sessions on
+the dashboard only:
+
+```text
+hide
+show desk
+```
+
 ## Review bodies
 
 What a device may read before it answers a request (PROTOCOL §4 and §5, proto 0.30,

@@ -51,6 +51,7 @@ mod keepawake;
 mod keys;
 mod lastmsg;
 mod module;
+mod nested;
 mod notify;
 mod paths;
 mod pointer;

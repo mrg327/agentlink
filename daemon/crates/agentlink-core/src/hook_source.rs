@@ -96,6 +96,7 @@ pub(crate) fn rediscover(registry: &Registry, root: &std::path::Path, alive: imp
         p.repo = o.ws.name.or_else(|| o.ws.repo.clone()).or(fallback);
         p.branch = o.ws.repo;
         copilot_gauges(&mut p, &o.dir, chrono::Utc::now().timestamp_millis());
+        p.nested = copilot_state::first_prompt(&o.dir).is_some_and(|t| marked(&t));
         let ctx = HostCtx {
             cwd: o.cwd,
             inbox: Some(key.clone()),
@@ -142,6 +143,20 @@ fn typed_by_user(payload: &Value) -> bool {
     ]
     .iter()
     .any(|tag| text.starts_with(tag))
+}
+
+/// Whether a prompt is the one the Copilot app starts a Project's child session with, or a message
+/// a coordinator forwards to it: the session is nested (nested.rs). The app adds a
+/// `<copilot_coordinated_child>` block (from app 1.0.119); before that, only a forwarded
+/// `<cross_session_message>` with `forwarded_from_coordinator: true` told it. The markers must start
+/// a line, so a prompt that only talks about them does not count.
+pub(crate) fn marked(prompt: &str) -> bool {
+    let mut lines = prompt.lines().map(str::trim);
+    let forwarded = prompt.trim_start().starts_with("<cross_session_message");
+    lines.any(|l| {
+        l.starts_with("<copilot_coordinated_child>")
+            || (forwarded && l == "forwarded_from_coordinator: true")
+    })
 }
 
 pub struct HookSource {
@@ -1060,9 +1075,13 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
         .as_str()
         .or_else(|| payload["tool_name"].as_str());
     match event.as_str() {
-        "sessionstart" => p.state = Some(SessState::Start),
+        "sessionstart" => {
+            p.state = Some(SessState::Start);
+            p.nested = payload["initialPrompt"].as_str().is_some_and(marked);
+        }
         "userpromptsubmitted" | "userpromptsubmit" => {
             p.state = Some(SessState::Work);
+            p.nested = payload["prompt"].as_str().is_some_and(marked);
             p.step = Step::Reset;
             p.ask = Some(Default::default()); /* the question was answered (or moved past) */
             p.turn = Turn::Prompt;
@@ -1378,6 +1397,37 @@ pub fn host_ctx(v: &Value, cwd: Option<String>) -> HostCtx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_child_is_marked_by_its_first_prompt_not_by_talk_of_it() {
+        let kick = "<cross_session_message>\nforwarded_from_coordinator: true\nbody\n</cross_session_message>";
+        assert!(marked(kick));
+        assert!(marked(
+            "do it\n\n<copilot_coordinated_child>\nx\n</copilot_coordinated_child>"
+        ));
+        assert!(!marked(
+            "<cross_session_message>\nfrom: kid\n</cross_session_message>"
+        ));
+        assert!(!marked(
+            "why does forwarded_from_coordinator: true hide <copilot_coordinated_child>?"
+        ));
+        assert!(
+            !marked("forwarded_from_coordinator: true"),
+            "only in a forwarded message"
+        );
+
+        let ev = |event: &str, field: &str, text: &str| {
+            let v = json!({"agent": "copilot", "event": event,
+                "payload": {"sessionId": "s1", field: text}});
+            match to_session_event(&v, &Via::Local) {
+                Some(SessionEvent::Update { patch, .. }) => patch.nested,
+                _ => panic!("an update"),
+            }
+        };
+        assert!(ev("sessionStart", "initialPrompt", kick));
+        assert!(ev("userPromptSubmitted", "prompt", kick));
+        assert!(!ev("userPromptSubmitted", "prompt", "hello"));
+    }
     use serde_json::json;
 
     use crate::broker::Decision;

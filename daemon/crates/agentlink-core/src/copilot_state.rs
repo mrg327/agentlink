@@ -190,6 +190,35 @@ pub(crate) fn activity(dir: &Path) -> Activity {
     activity_of(text)
 }
 
+/// How much of the start of `events.jsonl` is searched for the first prompt.
+const HEAD_BYTES: u64 = 1024 * 1024;
+
+/// The first prompt of the session in `dir` as the agent got it (`transformedContent`, which keeps
+/// the app's blocks), for a session found again after a restart (nested.rs). `None` when the log
+/// has none in its first MB or cannot be read.
+pub(crate) fn first_prompt(dir: &Path) -> Option<String> {
+    use std::io::{BufRead, Read};
+    let f = std::fs::File::open(dir.join("events.jsonl")).ok()?;
+    let head = std::io::BufReader::new(f.take(HEAD_BYTES));
+    first_prompt_of(head.lines().map_while(Result::ok))
+}
+
+fn first_prompt_of(lines: impl Iterator<Item = String>) -> Option<String> {
+    for line in lines {
+        let Ok(e) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if e["type"] == "user.message" {
+            let d = &e["data"];
+            let text = d["transformedContent"]
+                .as_str()
+                .or_else(|| d["content"].as_str());
+            return text.map(str::to_owned);
+        }
+    }
+    None
+}
+
 /// The state the last turn event in `log` leaves the session in, and the last tool started.
 fn activity_of(log: &str) -> Activity {
     let mut out = Activity::default();
@@ -368,6 +397,21 @@ fn unquote(s: &str, quote: char) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_prompt_is_the_first_user_message_as_transformed() {
+        let log = [
+            r#"{"type":"session.start","data":{}}"#,
+            "not json",
+            r#"{"type":"user.message","data":{"content":"hi","transformedContent":"hi\n<copilot_coordinated_child>"}}"#,
+            r#"{"type":"user.message","data":{"content":"later"}}"#,
+        ];
+        let first = first_prompt_of(log.iter().map(|l| (*l).to_owned()));
+        assert_eq!(first.as_deref(), Some("hi\n<copilot_coordinated_child>"));
+        let plain = [r#"{"type":"user.message","data":{"content":"hi"}}"#.to_owned()];
+        assert_eq!(first_prompt_of(plain.into_iter()).as_deref(), Some("hi"));
+        assert_eq!(first_prompt_of(std::iter::empty()), None);
+    }
 
     #[test]
     fn the_app_name_and_repository_are_read() {
