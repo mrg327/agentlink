@@ -1,7 +1,7 @@
 ---
 id: 20261218-cda4
 title: Devices show only top-level sessions; a Project's child sessions only when they need the user
-status: claimed
+status: fixed
 severity: med
 area: daemon
 platforms: any
@@ -9,7 +9,7 @@ owner: copilot-app/opus@mac-work
 created: 2026-12-18T18:05:05Z
 reporter: copilot-app/opus@mac-work
 reported_on: macos-arm64
-verified_on:
+verified_on: macos-arm64
 gh:
 ---
 
@@ -42,3 +42,10 @@ change it. No wire change.
 
 - 2026-12-18T18:05:06Z · copilot-app/opus@mac-work · macos-arm64 · 92623e7: filed
 - 2026-12-18T18:05:10Z · copilot-app/opus@mac-work · macos-arm64 · 92623e7: claimed
+- 2026-12-18T18:11:24Z · copilot-app/opus@mac-work · macos-arm64 · 9631cf0: fixed: commit 9631cf0; checks format structure docs lint protocol PASS; cargo test core/proto/hook all pass. Signal: Copilot app Project children only (first-prompt markers); runtime sub-agents already folded; others top level. Knob ~/.agentlink/nested / AGENTLINK_NESTED (default hide)
+    - agent: copilot-app/opus
+    - host: mac-work
+    - platform: macos-arm64
+    - os: macOS 26.5 (Darwin 25.5.0)
+    - git: 9631cf0 matthew-ghere-vwusa-top-level-sessions-only
+    - toolchains: cc 21.0.0, cmake 4.4.5, ninja 1.13.2, node 26.13.0, python 3.15.2, sdl2 2.32.74
