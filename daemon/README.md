@@ -114,6 +114,10 @@ docs/design/PRESENCE.md. The daemon asks whether the user is at the keyboard (sc
 
 Which finished sessions buzz on the watch (PROTOCOL §6j, issue 20261126-27b7). `~/.agentlink/notify` (or `AGENTLINK_NOTIFY`) holds `all`, the default: every turn of 30 s or more that ends done, every error, and the sessions armed with Notify; or `armed`: only armed sessions, jobs and the session open on the watch, as before. `agentlink notify [all|armed]` writes the file and prints the setting; `agentlink status` prints it too (`notify:`, and `--json`). The daemon reads it at every welcome and before every delta that enters done / error, and sends it as `device_cfg.done_buzz` to watches with proto 0.25 (`notify.rs`, gate `NOTIFY_MINOR`); the watch applies the 30 s minimum itself. End to end: `uv run --with cbor2 --with websockets python daemon/tools/notify_e2e.py "$PWD"`.
 
+## Narrator
+
+Agent mode Phase 0 ([NARRATOR.md](../docs/design/NARRATOR.md), issue 20261218-3f98), off by default. With `enabled = true` in `~/.agentlink/narrator` (or `AGENTLINK_NARRATOR=1`) the daemon speaks what needs you (a question, an approval, an error) and finished turns, never progress: the events of a 15 s window become one line that a local LLM writes (`qwen3:4b-instruct` in Ollama, loopback only) or, when it is slow, fails or names something not in the facts, a template. Kokoro-82M (`tools/kokoro_tts.py`) or `say` voices it, and in Phase 0 it plays on the PC as a stand-in for the watch. A line whose requests were answered first is dropped, and lines never overlap (`narrator.rs`). Check the setup with `cargo test -p agentlink-core narrator_setup -- --ignored --nocapture`.
+
 ## Review bodies
 
 What a device may read before it answers a request (PROTOCOL §4 and §5, proto 0.30,
