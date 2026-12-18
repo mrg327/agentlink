@@ -81,10 +81,14 @@ new link) is not a new event.
 
 **Batch.** The first event opens the window; at its end the unsettled events go to the worker as
 one batch, with their facts read from the session then: its name (the session label with `-`, `_`
-and `.` as spaces, else "session N"), the question, approval title or error, the agent's summary
-(`sum`, else the last message preview), and the done summary (`fc`, `la`, `lr`, `tp`, `dur`).
-Words that are file names, paths or code are left out of the agent text, since they read badly
-aloud.
+and `.` as spaces, else "session N"), the question, approval title or error, and for a finished turn what the
+agent returned and the done summary (`fc`, `la`, `lr`, `tp`, `dur`). What it returned is its final
+message, the registry's cleaned `last` text (LAST-MESSAGE.md), else the preview `lp`, as running
+sentences: code blocks, tables and list markers dropped, at most 400 characters. It is never `sum`:
+that is the last tool step, and a line built on it named the tools, not the result. Words that are
+file names, paths or code are left out of the agent text, since they read badly aloud. The LLM is
+told to say what the agent concluded or returned and never to list its tools or steps; words from
+the message are grounded like any other fact.
 
 **Write.** One worker takes a batch at a time. With an LLM it posts the facts to
 `{llm_url}/chat/completions` (`stream: false`, temperature 0.2, at most 80 tokens) with a
@@ -101,7 +105,7 @@ A reply that fails, an error or a timeout: the template writes the line instead.
 | one question | "{name} asks: {question}", private "{name} has a question." |
 | one approval | "{name} needs approval for {title}.", private "{name} needs approval." |
 | one error | "{name} hit an error." |
-| one finish | "{name} finished: 3 files changed, tests passed." |
+| one finish | "{name} finished: 3 files changed, tests passed. {first sentences it returned}", private without the sentences |
 | several | "{a} and {b} need you." then "{c}, {d} and 2 more finished." |
 
 **Speak.** The worker synthesizes the line (`tts_cmd`, else macOS `say`), then checks the events

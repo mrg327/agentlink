@@ -40,8 +40,13 @@ pub const FILE: &str = "narrator";
 /// The instruction the narrator LLM gets before the events.
 const SYSTEM: &str = "You read coding-agent events aloud to someone away from the screen. \
 Write one or two short sentences, under 30 words in all. First who needs the user and for what, \
-then who finished and how it went. Each event already happened; do not link them. Use only the \
-names and numbers given; add no others. Plain words: no file names, paths, code or symbols.";
+then who finished and what it concluded or returned, from its summary. Never list the tools, \
+commands or steps it used. Each event already happened; do not link them. Use only the names and \
+numbers given; add no others. Plain words: no file names, paths, code or symbols.";
+
+/// Longest part of a finished turn's message the LLM reads, and the template speaks, in chars.
+const SUMMARY_MAX: usize = 400;
+const SAID_MAX: usize = 160;
 
 /// Longest line the LLM may write, in bytes and in words.
 const MAX_LEN: usize = 300;
@@ -216,7 +221,7 @@ pub struct Item {
     /// The question, the approval's title, or the error.
     pub detail: Option<String>,
     pub name: String,
-    /// The agent's own summary of the turn.
+    /// What the agent returned: its final message made speakable (a finished turn only).
     pub summary: Option<String>,
     pub fc: Option<u64>,
     pub la: Option<u64>,
@@ -277,9 +282,13 @@ pub trait Sink: Send + Sync {
     async fn play(&self, line: &Line, stale: &(dyn Fn() -> bool + Send + Sync)) -> Result<()>;
 }
 
-/// The narrator's writer, voice and sink.
+/// A session's last message, cleaned (`Registry::last_message`).
+pub type LastFn = Arc<dyn Fn(u64) -> Option<String> + Send + Sync>;
+
+/// The narrator's writer, voice and sink, and where it reads a finished turn's last message.
 pub struct Parts {
     pub writer: Option<Arc<dyn Writer>>,
+    pub last: Option<LastFn>,
     pub voice: Arc<dyn Voice>,
     pub sink: Arc<dyn Sink>,
 }
@@ -294,7 +303,7 @@ impl std::fmt::Debug for Parts {
 
 /// Starts the narrator on the registry's updates with the real LLM and TTS, speaking on the devices
 /// in `hub` (else the PC's speakers, as `fallback` says).
-pub fn spawn(reg: &Registry, cfg: Config, hub: Arc<SayHub>) {
+pub fn spawn(reg: &Arc<Registry>, cfg: Config, hub: Arc<SayHub>) {
     let writer: Option<Arc<dyn Writer>> = if cfg.llm_on() {
         match HttpWriter::new(&cfg.llm_url, &cfg.llm_model) {
             Ok(w) => Some(Arc::new(w)),
@@ -317,8 +326,12 @@ pub fn spawn(reg: &Registry, cfg: Config, hub: Arc<SayHub>) {
         cfg.speak_to,
         cfg.fallback
     );
+    let lookup = Arc::clone(reg);
     let parts = Parts {
         writer,
+        last: Some(Arc::new(move |sid| {
+            lookup.last_message(sid).map(|(_, text)| text)
+        })),
         voice: Arc::new(CmdVoice {
             argv: cfg.tts_cmd.clone(),
             limit: cfg.tts_timeout,
@@ -341,6 +354,7 @@ pub fn spawn(reg: &Registry, cfg: Config, hub: Arc<SayHub>) {
 struct Mirror {
     sess: HashMap<u64, Session>,
     open: HashMap<u64, u64>,
+    last: Option<LastFn>,
 }
 
 impl Mirror {
@@ -433,11 +447,17 @@ impl Mirror {
     fn facts(&self, mut it: Item) -> Item {
         let s = self.sess.get(&it.sid);
         it.name = name(it.sid, s.and_then(|s| s.repo.as_deref()));
+        if it.kind() != Kind::Done {
+            return it;
+        }
+        // what the agent returned, never `sum`: that is its last tool step, not the result
+        let last = self.last.as_ref().and_then(|f| f(it.sid));
+        it.summary = last
+            .or_else(|| s.and_then(|s| s.lp.clone()))
+            .map(|t| speakable(&t))
+            .filter(|t| !t.is_empty());
         if let Some(s) = s {
-            it.summary = s.sum.clone().or_else(|| s.lp.clone());
-            if it.kind() == Kind::Done {
-                (it.fc, it.la, it.lr, it.tp, it.dur) = (s.fc, s.la, s.lr, s.tp, s.dur);
-            }
+            (it.fc, it.la, it.lr, it.tp, it.dur) = (s.fc, s.la, s.lr, s.tp, s.dur);
         }
         it
     }
@@ -485,6 +505,7 @@ pub fn start(
     let mirror = Arc::new(Mutex::new(Mirror {
         sess: snap.into_iter().map(|s| (s.sid, s)).collect(),
         open: HashMap::new(),
+        last: parts.last.clone(),
     }));
     let (tx, lines) = mpsc::unbounded_channel();
     let a = tokio::spawn(intake(rx, Arc::clone(&cfg), Arc::clone(&mirror), tx));
@@ -680,13 +701,61 @@ pub fn facts(items: &[Item], private: bool) -> String {
                     let _ = write!(out, ". took: {m} minutes");
                 }
                 if let Some(s) = it.summary.as_deref().filter(|_| !private) {
-                    let _ = write!(out, ". summary: {}", clip(s, 300));
+                    let _ = write!(out, ". summary: {}", clip(s, SUMMARY_MAX));
                 }
             }
         }
         out.push('\n');
     }
     out
+}
+
+/// The prose of a cleaned last message (LAST-MESSAGE.md §2.2) as running sentences: code, tables
+/// and "… more lines" left out, list markers dropped, each line ended as a sentence. Words that are
+/// paths or code go later, in [`clip`].
+fn speakable(cleaned: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for line in cleaned.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('…') || t.contains(" · ") || codeish(t) {
+            continue;
+        }
+        let t = t.strip_prefix("• ").unwrap_or(t);
+        let digits = t.chars().take_while(char::is_ascii_digit).count();
+        let t = match t[digits..]
+            .strip_prefix(". ")
+            .or(t[digits..].strip_prefix(") "))
+        {
+            Some(rest) if digits > 0 => rest,
+            _ => t,
+        };
+        let t = t.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.ends_with(['.', '!', '?', ':', ';', ',']) {
+            out.push(t.to_owned());
+        } else {
+            out.push(format!("{t}."));
+        }
+    }
+    out.join(" ")
+}
+
+/// A line of code more than of prose: ends like a statement, or most of its words are code.
+fn codeish(t: &str) -> bool {
+    if t.ends_with(['{', '}', ';', '(', ')', '=']) && !t.ends_with(" )") {
+        let words = t.split_whitespace().count();
+        if words < 4 || t.ends_with(['{', '}', ';', '=']) {
+            return true;
+        }
+    }
+    let words: Vec<&str> = t.split_whitespace().collect();
+    let code = words
+        .iter()
+        .filter(|w| w.contains(['/', '\\', '`', '{', '}', '<', '>', '=', '(', '_']))
+        .count();
+    words.len() >= 2 && code * 2 > words.len()
 }
 
 /// Agent text made speakable and cut to `max` chars: words that are file names, paths or code
@@ -750,12 +819,56 @@ fn single(it: &Item, private: bool) -> String {
                 Some(false) => stats.push("tests failed".to_owned()),
                 None => {}
             }
-            if stats.is_empty() {
+            let head = if stats.is_empty() {
                 format!("{n} finished.")
             } else {
                 format!("{n} finished: {}.", stats.join(", "))
+            };
+            match it.summary.as_deref().filter(|_| !private).map(said) {
+                Some(s) if !s.is_empty() => format!("{head} {s}"),
+                _ => head,
             }
         }
+    }
+}
+
+/// The start of what the agent returned, for the template: its first sentences up to
+/// [`SAID_MAX`] chars, else the first [`SAID_MAX`] cut between words.
+fn said(summary: &str) -> String {
+    let s = clip(summary, SUMMARY_MAX);
+    let mut end = 0;
+    for (i, c) in s.char_indices() {
+        if s[..i].chars().count() >= SAID_MAX {
+            break;
+        }
+        if matches!(c, '.' | '!' | '?') && s[i + 1..].starts_with(' ')
+            || i + c.len_utf8() == s.len()
+        {
+            end = i + c.len_utf8();
+        }
+    }
+    if end > 0 {
+        let t = s[..end].trim().trim_end_matches([',', ';', ':']);
+        return if t.ends_with(['.', '!', '?', '…']) {
+            t.to_owned()
+        } else {
+            format!("{t}.")
+        };
+    }
+    let mut out = String::new();
+    for w in s.split_whitespace() {
+        if out.chars().count() + w.chars().count() + 1 > SAID_MAX {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    if out.is_empty() {
+        out
+    } else {
+        format!("{}.", out.trim_end_matches([',', ';', ':']))
     }
 }
 
@@ -1160,12 +1273,17 @@ mod tests {
         reply: Result<String, String>,
         delay: Duration,
         calls: AtomicUsize,
+        seen: Mutex<Vec<(String, String)>>,
     }
 
     #[async_trait]
     impl Writer for FakeWriter {
-        async fn write(&self, _: &str, _: &str) -> Result<String> {
+        async fn write(&self, system: &str, facts: &str) -> Result<String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            self.seen
+                .lock()
+                .unwrap()
+                .push((system.to_owned(), facts.to_owned()));
             tokio::time::sleep(self.delay).await;
             self.reply.clone().map_err(|e| anyhow::anyhow!(e))
         }
@@ -1218,11 +1336,21 @@ mod tests {
 
     impl Rig {
         fn new(writer: Option<FakeWriter>, voice_delay: Duration, cfg: Config) -> Rig {
+            Rig::with_last(writer, voice_delay, cfg, None)
+        }
+
+        fn with_last(
+            writer: Option<FakeWriter>,
+            voice_delay: Duration,
+            cfg: Config,
+            last: Option<LastFn>,
+        ) -> Rig {
             let (tx, rx) = broadcast::channel(256);
             let sink = Arc::new(FakeSink::default());
             let writer = writer.map(Arc::new);
             let parts = Parts {
                 writer: writer.clone().map(|w| w as Arc<dyn Writer>),
+                last,
                 voice: Arc::new(FakeVoice { delay: voice_delay }),
                 sink: Arc::clone(&sink) as Arc<dyn Sink>,
             };
@@ -1257,6 +1385,7 @@ mod tests {
             reply: Ok(reply.into()),
             delay: Duration::from_millis(300),
             calls: AtomicUsize::new(0),
+            seen: Mutex::default(),
         }
     }
 
@@ -1387,6 +1516,10 @@ mod tests {
     fn templates_say_one_event_or_a_count() {
         assert_eq!(
             template(&[done_item()], false),
+            "agentlink finished: 3 files changed, tests passed. Fixed the USB timeout in."
+        );
+        assert_eq!(
+            template(&[done_item()], true),
             "agentlink finished: 3 files changed, tests passed."
         );
         let q = |sid, name: &str| Item {
@@ -1406,7 +1539,8 @@ mod tests {
         );
         assert_eq!(
             template(&[q(2, "pi"), q(3, "core"), done_item()], false),
-            "pi and core need you. agentlink finished: 3 files changed, tests passed."
+            "pi and core need you. agentlink finished: 3 files changed, tests passed. Fixed the USB \
+             timeout in."
         );
         assert_eq!(
             name(7, Some("m5-stopwatch_agentlink")),
@@ -1441,6 +1575,119 @@ mod tests {
         r.send(att(11, 2, AttKind::Question, "Which?"));
         wait(30).await;
         assert_eq!(r.lines().len(), 2);
+    }
+
+    /// The user's report: a computer-use session's finished line named its tools, not what it
+    /// returned. A finished turn is told from its last message, never from its last tool step.
+    #[tokio::test(start_paused = true)]
+    async fn a_finished_turn_is_told_from_its_last_message_not_its_last_tool() {
+        let msg = crate::lastmsg::clean(
+            "## Result\n\nThe Settings window now shows Dark mode, and the Wi-Fi toggle is back \
+             on. I left Bluetooth off as you asked.\n\n- Opened `System Settings.app`\n\
+             - Checked the display panel\n\n```js\nawait cua.click({x: 10, y: 20});\n```\n\n\
+             | Item | State |\n|---|---|\n| Wi-Fi | on |\n",
+        );
+        let last: LastFn = Arc::new(move |sid| (sid == 1).then(|| msg.clone()));
+        let reply = "Desk finished: Dark mode is on and Wi-Fi is back on.";
+        let r = Rig::with_last(
+            Some(llm(reply)),
+            Duration::ZERO,
+            cfg(),
+            Some(Arc::clone(&last)),
+        );
+        let mut d = Session::delta(1);
+        (d.repo, d.st) = (Some("desk".into()), Some(SessState::Work));
+        d.sum = Some("exec_js: cua.screenshot() computer use".into());
+        d.lp = Some("Result".into());
+        r.send(Update::Upsert(d));
+        r.send(up(1, None, SessState::Done));
+        wait(40).await;
+        let lines = r.lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].1.text, reply);
+        assert_eq!(lines[0].1.source, Source::Llm);
+        let seen = r.writer.as_ref().unwrap().seen.lock().unwrap().clone();
+        let (system, f) = &seen[0];
+        assert!(
+            system.contains("concluded or returned") && system.contains("Never list the tools")
+        );
+        assert!(
+            f.contains(
+                "summary: Result. The Settings window now shows Dark mode, and the Wi-Fi toggle is \
+                 back on. I left Bluetooth off as you asked. Opened System Checked the display panel."
+            ),
+            "{f}"
+        );
+        for tool in ["exec_js", "screenshot", "computer use", "cua", "click", "·"] {
+            assert!(!f.contains(tool), "{tool} in {f}");
+        }
+        // the template, when the LLM is off or wrong, says it too
+        let mut m = Mirror {
+            last: Some(last),
+            ..Mirror::default()
+        };
+        let mut d = Session::delta(1);
+        (d.repo, d.sum) = (Some("desk".into()), Some("exec_js computer use".into()));
+        m.observe(&Update::Upsert(d));
+        let it = m.facts(Item {
+            sid: 1,
+            kind: Some(Kind::Done),
+            ..Item::default()
+        });
+        assert_eq!(
+            template(&[it], false),
+            "desk finished. Result. The Settings window now shows Dark mode, and the Wi-Fi toggle \
+             is back on. I left Bluetooth off as you asked. Opened System Checked the display panel."
+        );
+        // a question still says its question, and no message at all leaves the stats
+        let q = m.facts(Item {
+            sid: 1,
+            kind: Some(Kind::Question),
+            ..Item::default()
+        });
+        assert_eq!(q.summary, None);
+        m.last = None;
+        let it = m.facts(Item {
+            sid: 1,
+            kind: Some(Kind::Done),
+            ..Item::default()
+        });
+        assert_eq!(template(&[it], false), "desk finished.");
+    }
+
+    #[test]
+    fn grounding_accepts_the_words_of_the_last_message() {
+        let it = Item {
+            summary: Some(speakable(&crate::lastmsg::clean(
+                "Merged the Kokoro voice into Narrator; latency is now 340 ms.",
+            ))),
+            ..done_item()
+        };
+        let f = facts(&[it], false);
+        assert_eq!(
+            grounded("Agentlink merged the Kokoro voice, latency 340 ms.", &f, 1),
+            Ok(())
+        );
+        assert!(grounded("Agentlink merged the Piper voice.", &f, 1).is_err());
+    }
+
+    #[test]
+    fn speakable_keeps_the_prose_of_a_final_message() {
+        let msg = crate::lastmsg::clean(
+            "I pushed the fix and the tests pass.\n\nWhat changed:\n1. The timeout now counts \
+             from the last said\n2. A held line gets 30 s more\n\n```rust\nlet due = now + ms;\n\
+             if x { y(); }\n```\n\nNext, install it",
+        );
+        assert_eq!(
+            speakable(&msg),
+            "I pushed the fix and the tests pass. What changed: The timeout now counts from the \
+             last said. A held line gets 30 s more. Next, install it."
+        );
+        assert_eq!(
+            said(&"word ".repeat(80)).split_whitespace().count(),
+            32,
+            "a long sentence is cut between words"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -1483,11 +1730,13 @@ mod tests {
                 reply: Ok("Core finished.".into()),
                 delay: Duration::from_secs(30), // over llm_timeout
                 calls: AtomicUsize::new(0),
+                seen: Mutex::default(),
             }),
             Some(FakeWriter {
                 reply: Err("connection refused".into()),
                 delay: Duration::ZERO,
                 calls: AtomicUsize::new(0),
+                seen: Mutex::default(),
             }),
         ] {
             let r = Rig::new(w, Duration::ZERO, cfg());
