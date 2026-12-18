@@ -39,7 +39,7 @@ uint_enum!(InputKind { Touch = 0, Btn = 1, Rotary = 2, Imu = 3 });
 // CDDL `feature`.
 uint_enum!(Feature {
     Focus = 0, Ack = 1, Approve = 2, Reply = 3, Voice = 4, Badge = 5, Debug = 6, Scroll = 7,
-    Keys = 8, Ota = 9, Power = 10, Pointer = 11, Graph = 12, Usage = 13,
+    Keys = 8, Ota = 9, Power = 10, Pointer = 11, Graph = 12, Usage = 13, Say = 32,
 });
 // CDDL `done_buzz`.
 uint_enum!(DoneBuzz { Armed = 0, All = 1 });
@@ -102,5 +102,15 @@ uint_enum!(InputEvent {
 uint_enum!(FwStatus { Go = 0, Done = 1, Busy = 2, Bad = 3, Fail = 4, Stopped = 5 });
 // CDDL `pointer_btn` (extension `pointer`).
 uint_enum!(PointerBtn { Left = 0, Right = 1 });
+// CDDL `say_pri` (extension `say`).
+uint_enum!(SayPri { Needs = 0, Done = 1, Info = 2 });
+// CDDL `say_kind` (extension `say`).
+uint_enum!(SayKind { Approval = 0, Question = 1, Error = 2, Done = 3 });
+// CDDL `say_codec` (extension `say`).
+uint_enum!(SayCodec { Adpcm16k = 0 });
+// CDDL `say_source` (extension `say`).
+uint_enum!(SaySource { Llm = 0, Template = 1 });
+// CDDL `said_status` (extension `say`).
+uint_enum!(SaidStatus { Want = 0, Heard = 1, Skipped = 2, Cut = 3 });
 // CDDL `audio_codec` (extension `voice`).
 uint_enum!(AudioCodec { Adpcm16k = 0, Opus16k = 1 });

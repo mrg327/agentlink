@@ -1,0 +1,13 @@
+{
+  "desc": "Device wants line 7 from chunk 2 (the same next twice: resend from it)",
+  "symbolic": {
+    "t": "said",
+    "id": 30,
+    "b": {
+      "cid": 7,
+      "st": "want",
+      "next": 2
+    }
+  },
+  "cbor_hex": "a300182501181e03a3000701000202"
+}

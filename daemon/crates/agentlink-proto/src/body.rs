@@ -911,6 +911,45 @@ body!(Transcript {
     autosend_ms: u64,
 });
 
+// ── say: agent voice (proto 0.37, extension `say`) ──
+body!(
+    /// A narrator line: the caption and what it says; the clip follows in [`Say`] chunks.
+    SayStart {
+    #[n(0)] cid: u64,
+    #[n(1)] pri: SayPri,
+    #[n(2)] items: Vec<SayItem>,
+    /// The caption, <= 360 bytes.
+    #[n(4)] text: String,
+    /// The clip's length in ms.
+    #[n(5)] ms: u64,
+    #[n(6)] codec: SayCodec,
+    #[n(7)] #[serde(skip_serializing_if = "Option::is_none")] source: Option<SaySource>,
+});
+body!(SayItem {
+    #[n(0)] sid: u64,
+    #[n(1)] #[serde(skip_serializing_if = "Option::is_none")] rid: Option<u64>,
+    #[n(2)] kind: SayKind,
+});
+body!(
+    /// Up to 16 whole 240-byte adpcm16k blocks of the clip.
+    Say {
+    #[n(0)] cid: u64,
+    #[n(1)] seq: u64,
+    #[n(2)] #[cbor(with = "minicbor::bytes")] #[serde(serialize_with = "hex_ser")] data: Vec<u8>,
+});
+body!(SayEnd {
+    #[n(0)] cid: u64,
+    /// The daemon withdrew the line (its requests settled).
+    #[n(1)] #[serde(skip_serializing_if = "Option::is_none")] cancel: Option<bool>,
+});
+body!(
+    /// The device's answer: `want` (send from `next`) or the line's one final status.
+    Said {
+    #[n(0)] cid: u64,
+    #[n(1)] st: SaidStatus,
+    #[n(2)] #[serde(skip_serializing_if = "Option::is_none")] next: Option<u64>,
+});
+
 // ── firmware update (proto 0.15) ──
 body!(FwBegin {
     /// The image's length in bytes; 0 stops the transfer in progress.

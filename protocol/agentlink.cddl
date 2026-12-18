@@ -161,7 +161,7 @@ input_kind_imu = 3
 ; extension flags 32-63 for new ones; a flag names the extension (ext/*.cddl) or base group it claims.
 feature = feature_focus / feature_ack / feature_approve / feature_reply /
   feature_voice / feature_badge / feature_debug / feature_scroll / feature_keys /
-  feature_ota / feature_power / feature_pointer / feature_graph / feature_usage
+  feature_ota / feature_power / feature_pointer / feature_graph / feature_usage / feature_say
 feature_focus = 0
 feature_ack = 1
 feature_approve = 2
@@ -176,6 +176,7 @@ feature_power = 10   ; extension power: the device sends power reports
 feature_pointer = 11 ; extension pointer: the device sends cmd_op_pointer (its trackpad)
 feature_graph = 12   ; extension graph: the device asks for and shows agent graphs (cmd_op_graph)
 feature_usage = 13   ; extension usage: the device shows plan usage (usage)
+feature_say = 32     ; extension say (proto 0.37): the device speaks narrator lines (say_*); Agent voice on
 
 welcome = {
   0 => [major: uint, minor: uint],   ; proto

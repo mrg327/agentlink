@@ -854,6 +854,58 @@ cmd  { 0: 27 (restore) }          device → daemon: no sid, no arg; vector cmd_
   for every proto, as it only withholds messages a device already handles. A snapshot's cap (the 32 newest)
   counts only the sessions the device shows: withheld and evicted ones are left out first.
 
+## 6n. Agent voice (proto 0.37, [NARRATOR.md](NARRATOR.md))
+
+The narrator's spoken lines go to the devices that want them: extension `say` (`protocol/ext/say.cddl`,
+vectors in `vectors/ext/say/`). A device opts in by claiming **feature `say` (32)** in `caps.feats_more`
+(key 10), which it sends only while its Agent voice setting is on; the daemon sends `say_*` only to a link at
+proto ≥ 0.37 that claims it, and only when the narrator routes the line to the device's class (`speak_to`).
+The StopWatch's provisional numbers (mt 40-43, flag 14) were renumbered into the extension ranges (PROTO-13):
+mt 34-37 and flag 32; the keys and values are the watch's.
+
+```text
+say_start (mt 34) daemon → device  { 0: cid, 1: pri, 2: [1*8 {0: sid, ?1: rid, 2: kind}], 4: text,
+                                     5: ms, 6: codec, ?7: source }
+  pri   needs 0 (any item approval/question/error), done 1, info 2 (never sent today)
+  kind  approval 0, question 1, error 2, done 3      codec adpcm16k 0      source llm 0, template 1
+  text  the caption, ≤ 360 bytes      ms  the clip, ≤ 24000; 0 = a caption with no audio
+  {0: 34, 1: 50, 3: {0: 7, 1: 0, 2: [{0: 3, 1: 9, 2: 1}, {0: 5, 2: 3}],
+                     4: "Core asks which branch to use. Widgets finished.", 5: 2400, 6: 0, 7: 0}}
+    = a300182201183203a7000701000282a3000301090201a200050203047830436f72652061736b73207768696368206272
+      616e636820746f207573652e20576964676574732066696e69736865642e0519096006000700     (say_start)
+say      (mt 35) daemon → device  { 0: cid, 1: seq, 2: data }   data = whole 240-byte IMA ADPCM blocks
+                                     (473 samples at 16 kHz, voice.cddl); only the clip's last may be short
+  {0: 35, 1: 52, 3: {0: 7, 1: 1, 2: h'0000000012345678'}} = a300182301183403a30007010002480000000012345678
+say_end  (mt 36) daemon → device  { 0: cid, ?1: cancel }
+  {0: 36, 1: 53, 3: {0: 7}}          = a300182401183503a10007          the device has every chunk
+  {0: 36, 1: 54, 3: {0: 7, 1: true}} = a300182401183603a2000701f5      withdrawn: stop it (cut)
+said     (mt 37) device → daemon  { 0: cid, 1: st, ?2: next }  st want 0, heard 1, skipped 2, cut 3
+  {0: 37, 1: 30, 3: {0: 7, 1: 0, 2: 2}} = a300182501181e03a3000701000202   want, next = seq 2
+  {0: 37, 1: 31, 3: {0: 7, 1: 1}}       = a300182501181f03a200070101       heard (final)
+```
+
+- **No reply.** None of the four gets a `result`; `said` is the device's only answer.
+- **Flow.** The daemon sends `say_start` and no audio until the first `want`. It then keeps at most **4**
+  chunks unanswered (it sends seq while seq < next + 4). When a `want` asks for next = the chunk count, the
+  device holds every chunk and the daemon sends `say_end`. A line with no clip (`ms` 0) has no chunks: the
+  first `want` (next 0) brings `say_end`.
+- **Resend.** The same `next` twice, with next below the last chunk sent, means a lost chunk: the daemon
+  resends from `next`. The `want`s still due for the chunks in flight at that moment are not taken as another
+  loss.
+- **Final.** Exactly one final `said` (heard, skipped or cut) per line; it may come at any time, also before
+  any audio, and the daemon stops sending that line. A `said` for an older `cid` is ignored.
+- **Chunk size.** Whole 240-byte blocks that fit in `caps.max_msg` − 64, at most 16 (3840 bytes); 16 when
+  `max_msg` is 0.
+- **Stale.** When every item with a `rid` has settled (its `clear`), the daemon sends `say_end {1: true}` and
+  is done with the line; it does not wait for the device's `cut`. A line with no `rid` never goes stale.
+- **One at a time.** The daemon speaks one line at a time, on every routed device at once. A new `say_start`
+  replaces a line still arriving or playing (the device ends that one `cut`). With no `said` for 10 s, the
+  daemon gives the line up and goes on.
+- **Fallback.** When no linked device takes the line (none routed claims `say`), it plays on the PC's speakers
+  (`fallback = pc`, the default) or nowhere (`fallback = none`). A device that answers `skipped` does not send
+  it to the PC.
+- **Privacy.** The trace and the logs never hold the caption or the audio (`text` and `data` are redacted).
+
 ## 7. Misc
 
 - `batt { pct, chg: bool }` (device → daemon, on change ≥ 5% or on charge state change) is shown in the tray. The current firmware does not send it; the power report (§6f) carries more.

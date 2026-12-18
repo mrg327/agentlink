@@ -1,0 +1,22 @@
+{
+  "desc": "Narrator line from the template, a finished turn only (no rid: never stale)",
+  "symbolic": {
+    "t": "say_start",
+    "id": 51,
+    "b": {
+      "cid": 8,
+      "pri": "done",
+      "items": [
+        {
+          "sid": 5,
+          "kind": "done"
+        }
+      ],
+      "text": "Widgets finished.",
+      "ms": 900,
+      "codec": "adpcm16k",
+      "source": "template"
+    }
+  },
+  "cbor_hex": "a300182201183303a7000801010281a2000502030471576964676574732066696e69736865642e0519038406000701"
+}

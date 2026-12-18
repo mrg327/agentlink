@@ -1,0 +1,27 @@
+{
+  "desc": "Narrator line (proto 0.37, extension say): session 3 asks a question (request 9), session 5 finished; 2.4 s of adpcm16k, written by the narrator LLM",
+  "symbolic": {
+    "t": "say_start",
+    "id": 50,
+    "b": {
+      "cid": 7,
+      "pri": "needs",
+      "items": [
+        {
+          "sid": 3,
+          "rid": 9,
+          "kind": "question"
+        },
+        {
+          "sid": 5,
+          "kind": "done"
+        }
+      ],
+      "text": "Core asks which branch to use. Widgets finished.",
+      "ms": 2400,
+      "codec": "adpcm16k",
+      "source": "llm"
+    }
+  },
+  "cbor_hex": "a300182201183203a7000701000282a3000301090201a200050203047830436f72652061736b73207768696368206272616e636820746f207573652e20576964676574732066696e69736865642e0519096006000700"
+}
