@@ -853,6 +853,9 @@ cmd  { 0: 27 (restore) }          device → daemon: no sid, no arg; vector cmd_
   `gone`. Which devices show them is the daemon's setting (`~/.agentlink/nested`, daemon/README.md); it works
   for every proto, as it only withholds messages a device already handles. A snapshot's cap (the 32 newest)
   counts only the sessions the device shows: withheld and evicted ones are left out first.
+  While a nested session works, the session that started it (its coordinator, named by the
+  `from_session_id` of the child's `<cross_session_message>`) shows `work` if it rests (start, idle or done),
+  and its own state comes back once no child works: a bare `st`/`tst` delta, nothing of the child's.
 
 ## 6n. Agent voice (proto 0.37, [NARRATOR.md](NARRATOR.md))
 

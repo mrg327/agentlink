@@ -96,7 +96,12 @@ pub(crate) fn rediscover(registry: &Registry, root: &std::path::Path, alive: imp
         p.repo = o.ws.name.or_else(|| o.ws.repo.clone()).or(fallback);
         p.branch = o.ws.repo;
         copilot_gauges(&mut p, &o.dir, chrono::Utc::now().timestamp_millis());
-        p.nested = copilot_state::first_prompt(&o.dir).is_some_and(|t| marked(&t));
+        let first = copilot_state::first_prompt(&o.dir);
+        p.nested = first.as_deref().is_some_and(marked);
+        p.parent = first
+            .as_deref()
+            .and_then(coordinator)
+            .map(|id| format!("copilot:{id}"));
         let ctx = HostCtx {
             cwd: o.cwd,
             inbox: Some(key.clone()),
@@ -162,6 +167,31 @@ pub(crate) fn marked(prompt: &str) -> bool {
         l.starts_with("<copilot_coordinated_child>")
             || (forwarded && l == "forwarded_from_coordinator: true")
     })
+}
+
+/// The Copilot session id of the coordinator that sent a nested session's prompt: the
+/// `from_session_id` (else `from_project_session_id`; the app sets both to its Copilot session id)
+/// of its `<cross_session_message>`. `None` for a prompt that is not [`marked`].
+pub(crate) fn coordinator(prompt: &str) -> Option<String> {
+    if !marked(prompt) {
+        return None;
+    }
+    let block = prompt
+        .lines()
+        .map(str::trim)
+        .skip_while(|l| !l.starts_with("<cross_session_message"))
+        .take_while(|l| *l != "</cross_session_message>");
+    let mut ids = (None, None);
+    for l in block {
+        if let Some(id) = l.strip_prefix("from_session_id:") {
+            ids.0.get_or_insert(id.trim());
+        } else if let Some(id) = l.strip_prefix("from_project_session_id:") {
+            ids.1.get_or_insert(id.trim());
+        }
+    }
+    let id = ids.0.or(ids.1)?;
+    (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .then(|| id.to_owned())
 }
 
 pub struct HookSource {
@@ -1083,10 +1113,12 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
         "sessionstart" => {
             p.state = Some(SessState::Start);
             p.nested = payload["initialPrompt"].as_str().is_some_and(marked);
+            p.parent = payload["initialPrompt"].as_str().and_then(coordinator);
         }
         "userpromptsubmitted" | "userpromptsubmit" => {
             p.state = Some(SessState::Work);
             p.nested = payload["prompt"].as_str().is_some_and(marked);
+            p.parent = payload["prompt"].as_str().and_then(coordinator);
             p.step = Step::Reset;
             p.ask = Some(Default::default()); /* the question was answered (or moved past) */
             p.turn = Turn::Prompt;
@@ -1232,6 +1264,11 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
     if let (LastMsg::Set(_), Some(text)) = (&p.last, payload["last_assistant_message"].as_str()) {
         p.rich = Some(std::sync::Arc::new(rich_of(text, payload, via, &ctx)));
     }
+    // the coordinator is a session of the same agent, met through the same attach
+    p.parent = p
+        .parent
+        .take()
+        .map(|id| via.key(&format!("{agent_name}:{id}")));
     Some(SessionEvent::Update {
         key,
         via: via.clone(),
@@ -1760,6 +1797,98 @@ mod tests {
             (Some(SessState::Input), Some(InputSub::Approval))
         );
         assert_eq!(patch.repo.as_deref(), Some("proj"));
+    }
+
+    /// Issue 20261218-cda4: a child names its coordinator, which shows busy while the child works,
+    /// from its hooks and, after a restart, from its `events.jsonl`.
+    #[test]
+    fn a_child_names_its_coordinator_which_shows_busy_while_it_works_even_after_a_restart() {
+        let kick = "<current_datetime>2026-12-18T10:02:19-08:00</current_datetime>\n\n\
+            <cross_session_message>\nfrom_session_id: coord-1\nforwarded_from_coordinator: true\n\
+            </cross_session_message>\n\n<copilot_coordinated_child>\nx\n</copilot_coordinated_child>";
+        assert_eq!(coordinator(kick).as_deref(), Some("coord-1"));
+        assert_eq!(
+            coordinator(
+                "<cross_session_message>\nfrom_project_session_id: p-2\n\
+                forwarded_from_coordinator: true\n</cross_session_message>"
+            )
+            .as_deref(),
+            Some("p-2")
+        );
+        assert_eq!(
+            coordinator("<cross_session_message>\nfrom_session_id: peer\n</cross_session_message>"),
+            None,
+            "a peer's message names no coordinator"
+        );
+        assert_eq!(
+            coordinator("<copilot_coordinated_child>\nx\n</copilot_coordinated_child>"),
+            None,
+            "nested, its coordinator unknown"
+        );
+
+        let hook = |id: &str, event: &str, prompt: Option<&str>| {
+            let mut payload = json!({"sessionId": id});
+            if let Some(p) = prompt {
+                payload["prompt"] = p.into();
+            }
+            to_session_event(
+                &json!({"agent": "copilot", "event": event, "payload": payload}),
+                &Via::Local,
+            )
+            .unwrap()
+        };
+        let reg = Registry::new(Trace::null());
+        let st = |reg: &Registry, key: &str| {
+            let sid = reg.sid_of(key)?;
+            reg.sessions().into_iter().find(|s| s.sid == sid)?.st
+        };
+        reg.apply(hook("coord-1", "userPromptSubmitted", Some("go")));
+        reg.apply(hook("coord-1", "agentStop", None));
+        assert_eq!(st(&reg, "copilot:coord-1"), Some(SessState::Done));
+        reg.apply(hook("kid", "userPromptSubmitted", Some(kick)));
+        assert_eq!(st(&reg, "copilot:coord-1"), Some(SessState::Work));
+        reg.apply(hook("kid", "agentStop", None));
+        assert_eq!(st(&reg, "copilot:coord-1"), Some(SessState::Done));
+
+        // the daemon restarts with the child mid-turn and its coordinator resting
+        let state = std::env::temp_dir()
+            .join(format!("agentlink-coord-{}", std::process::id()))
+            .join("session-state");
+        let me = std::process::id();
+        let first =
+            json!({"type": "user.message", "data": {"content": "x", "transformedContent": kick}});
+        for (id, log) in [
+            (
+                "coord-1",
+                "{\"type\":\"assistant.turn_end\",\"data\":{}}\n".to_owned(),
+            ),
+            (
+                "kid",
+                format!("{first}\n{{\"type\":\"assistant.turn_start\",\"data\":{{}}}}\n"),
+            ),
+        ] {
+            let d = state.join(id);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("events.jsonl"), log).unwrap();
+            std::fs::write(
+                d.join("workspace.yaml"),
+                "cwd: /w\nlast_client_name: github/autopilot\n",
+            )
+            .unwrap();
+            std::fs::write(d.join(format!("inuse.{me}.lock")), "").unwrap();
+        }
+        let reg = Registry::new(Trace::null());
+        rediscover(&reg, &state, |pid| pid == me);
+        assert_eq!(st(&reg, "copilot:kid"), Some(SessState::Work));
+        assert!(reg.nested(reg.sid_of("copilot:kid").unwrap()));
+        assert_eq!(
+            st(&reg, "copilot:coord-1"),
+            Some(SessState::Work),
+            "busy for its child"
+        );
+        reg.apply(hook("kid", "agentStop", None));
+        assert_eq!(st(&reg, "copilot:coord-1"), Some(SessState::Idle));
+        std::fs::remove_dir_all(state.parent().unwrap()).unwrap();
     }
 
     #[test]

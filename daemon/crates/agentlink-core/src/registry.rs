@@ -76,6 +76,9 @@ pub struct SessionPatch {
     pub done: Option<DoneSummary>,
     /// `true`: another session started this one (nested.rs). Sticky: never cleared once set.
     pub nested: bool,
+    /// The key of the session that started this one, when known: it shows `work` while this one
+    /// works (its own state at rest), so a coordinator waiting on its children still looks busy.
+    pub parent: Option<String>,
 }
 
 /// What an event did to the session's last message.
@@ -137,6 +140,7 @@ impl SessionPatch {
             gauges: None,
             done: None,
             nested: false,
+            parent: None,
         }
     }
 }
@@ -228,6 +232,19 @@ struct Record {
     rich: Option<std::sync::Arc<crate::rich::Rich>>,
     /// Another session started this one (nested.rs); kept off the wire.
     nested: bool,
+    /// The key of the session that started this one ([`SessionPatch::parent`]).
+    parent: Option<String>,
+    /// `Some`: this session shows `work` only because a child works; its own state, put back when
+    /// no child works any more. Only the state rolls up: no child text, request or delta.
+    own: Option<SessState>,
+}
+
+/// A state a working child shows its parent busy over (not input or error: those need the user).
+fn rests(s: Option<SessState>) -> bool {
+    matches!(
+        s,
+        Some(SessState::Start | SessState::Idle | SessState::Done)
+    )
 }
 
 struct RemoteHost {
@@ -398,6 +415,7 @@ impl Registry {
 
     pub fn apply(&self, ev: SessionEvent) {
         let mut nested = None;
+        let mut rolled = Vec::new();
         let update = {
             let mut st = self.state.lock().unwrap();
             match ev {
@@ -415,26 +433,71 @@ impl Registry {
                         patch.seen = Some(true);
                     }
                     let was = Self::nested_key(&st, &key);
-                    let u = Self::upsert(&mut st, key.clone(), via, patch, ctx);
+                    let busy = Self::kids_work(&st, &key);
+                    let u = Self::upsert(&mut st, key.clone(), via, patch, busy, ctx);
                     nested = (was == Some(false) && Self::nested_key(&st, &key) == Some(true))
                         .then(|| st.by_key.get(&key).copied())
                         .flatten();
+                    let parent = st
+                        .by_key
+                        .get(&key)
+                        .and_then(|sid| st.sessions.get(sid)?.parent.clone());
+                    // as a parent (found after its children, say) and then its parent's view of it
+                    rolled.extend(Self::roll(&mut st, &key));
+                    rolled.extend(parent.and_then(|p| Self::roll(&mut st, &p)));
                     u
                 }
                 SessionEvent::End { key } => {
                     self.seen.lock().unwrap().clear(&key);
-                    st.by_key
-                        .remove(&key)
-                        .and_then(|sid| st.sessions.remove(&sid).map(|_| Update::Gone(sid)))
+                    let gone = st.by_key.remove(&key).and_then(|sid| {
+                        let rec = st.sessions.remove(&sid)?;
+                        Some((sid, rec.parent))
+                    });
+                    gone.map(|(sid, parent)| {
+                        rolled.extend(parent.and_then(|p| Self::roll(&mut st, &p)));
+                        Update::Gone(sid)
+                    })
                 }
             }
         };
         if let Some(u) = update {
             self.publish(u);
         }
+        for u in rolled {
+            self.publish(u);
+        }
         if let Some(sid) = nested {
             self.publish(Update::Nested(sid));
         }
+    }
+
+    /// Whether a session `key` started (its child) is working.
+    fn kids_work(st: &State, key: &str) -> bool {
+        st.sessions
+            .values()
+            .any(|r| r.parent.as_deref() == Some(key) && r.session.st == Some(SessState::Work))
+    }
+
+    /// Shows session `key` busy while a child works and it rests, or puts its own state back once
+    /// none works: the delta, if its shown state changed.
+    fn roll(st: &mut State, key: &str) -> Option<Update> {
+        let busy = Self::kids_work(st, key);
+        let rec = st.sessions.get_mut(st.by_key.get(key)?)?;
+        let s = &mut rec.session;
+        let to = if busy && rec.own.is_none() && rests(s.st) {
+            rec.own = s.st;
+            SessState::Work
+        } else if !busy && rec.own.is_some() {
+            rec.own.take()?
+        } else {
+            return None;
+        };
+        s.st = Some(to);
+        s.tst = Some(now_unix());
+        s.sub = None;
+        let mut d = Session::delta(s.sid);
+        (d.st, d.tst) = (s.st, s.tst);
+        Some(Update::Upsert(d))
     }
 
     fn nested_key(st: &State, key: &str) -> Option<bool> {
@@ -623,6 +686,7 @@ impl Registry {
         key: String,
         via: Via,
         p: SessionPatch,
+        kids_work: bool,
         ctx: HostCtx,
     ) -> Option<Update> {
         let now = now_unix();
@@ -653,6 +717,8 @@ impl Registry {
                     last: None,
                     rich: None,
                     nested: false,
+                    parent: None,
+                    own: None,
                 },
             );
         }
@@ -664,6 +730,21 @@ impl Registry {
         });
         let rec = st.sessions.get_mut(&sid)?;
         rec.nested |= p.nested;
+        if p.parent.is_some() {
+            rec.parent.clone_from(&p.parent);
+        }
+        // its own state: at rest while a child works, it stays (or turns) busy
+        let state = match p.state {
+            Some(own) if kids_work && rests(Some(own)) => {
+                rec.own = Some(own);
+                Some(SessState::Work)
+            }
+            Some(own) => {
+                rec.own = None;
+                Some(own)
+            }
+            None => None,
+        };
         rec.origin = origin; // the latest attach a session's lines arrived on wins
         let old = std::mem::replace(&mut rec.ctx, ctx);
         // A hook that failed to capture identity must not erase what an earlier one found.
@@ -690,7 +771,7 @@ impl Registry {
                 }
             };
         }
-        upd!(st, p.state);
+        upd!(st, state);
         if d.st.is_some() {
             s.tst = Some(now);
             d.tst = s.tst;
@@ -1075,6 +1156,7 @@ impl Registry {
     /// and not waiting for the user) for more than `max_idle` s, and a local one that `gone(ctx)`
     /// says its agent has dropped.
     pub fn prune(&self, now: u64, max_idle: u64, gone: impl Fn(&HostCtx) -> bool) {
+        let rolled: Vec<Update>;
         let dropped: Vec<u64> = {
             let mut st = self.state.lock().unwrap();
             let st = &mut *st;
@@ -1092,14 +1174,19 @@ impl Registry {
                 })
                 .map(|(k, sid)| (k.clone(), *sid))
                 .collect();
+            let mut parents = Vec::new();
             for (key, sid) in &keys {
                 st.by_key.remove(key);
-                st.sessions.remove(sid);
+                parents.extend(st.sessions.remove(sid).and_then(|r| r.parent));
             }
+            rolled = parents.iter().filter_map(|p| Self::roll(st, p)).collect();
             keys.into_iter().map(|(_, sid)| sid).collect()
         };
         for sid in dropped {
             self.publish(Update::Gone(sid));
+        }
+        for u in rolled {
+            self.publish(u);
         }
     }
 
@@ -1186,6 +1273,100 @@ mod tests {
             patch: p,
             ctx: HostCtx::default(),
         }
+    }
+
+    fn kid(key: &str, parent: &str, state: SessState) -> SessionEvent {
+        let mut p = SessionPatch::new(Agent::Copilot);
+        p.state = Some(state);
+        p.nested = true;
+        p.parent = Some(parent.into());
+        SessionEvent::Update {
+            key: key.into(),
+            via: Via::Local,
+            patch: p,
+            ctx: HostCtx::default(),
+        }
+    }
+
+    fn st_of(r: &Registry, key: &str) -> Option<SessState> {
+        let sid = r.sid_of(key)?;
+        r.sessions().into_iter().find(|s| s.sid == sid)?.st
+    }
+
+    /// Issue 20261218-cda4: a coordinator resting while its children work shows busy; only `st`
+    /// rolls up, in a bare delta.
+    #[test]
+    fn a_working_child_shows_its_resting_parent_busy_until_no_child_works() {
+        let r = reg();
+        r.apply(ev(SessState::Idle)); // the parent, "k"
+        let (_, mut rx) = r.subscribe();
+        r.apply(kid("a", "k", SessState::Work));
+        let _ = rx.try_recv(); // the child's own
+        let Update::Upsert(d) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(d.sid, r.sid_of("k").unwrap());
+        let mut bare = Session::delta(d.sid);
+        (bare.st, bare.tst) = (Some(SessState::Work), d.tst);
+        assert_eq!(d, bare, "the state only, nothing of the child's");
+
+        // its own turn ends while the child works: still busy, no flicker
+        r.apply(ev(SessState::Work));
+        r.apply(ev(SessState::Idle));
+        assert_eq!(st_of(&r, "k"), Some(SessState::Work));
+
+        // two children: busy until both rest
+        r.apply(kid("b", "k", SessState::Work));
+        r.apply(kid("a", "k", SessState::Idle));
+        assert_eq!(st_of(&r, "k"), Some(SessState::Work));
+        r.apply(kid("b", "k", SessState::Done));
+        assert_eq!(st_of(&r, "k"), Some(SessState::Idle), "its own state back");
+
+        // a child that ends while working lets it go too; needing the user is not rolled up
+        r.apply(kid("a", "k", SessState::Work));
+        assert_eq!(st_of(&r, "k"), Some(SessState::Work));
+        r.apply(SessionEvent::End { key: "a".into() });
+        assert_eq!(st_of(&r, "k"), Some(SessState::Idle));
+        r.apply(kid("b", "k", SessState::Input));
+        assert_eq!(st_of(&r, "k"), Some(SessState::Idle));
+        r.apply(ev(SessState::Input));
+        r.apply(kid("b", "k", SessState::Work));
+        assert_eq!(
+            st_of(&r, "k"),
+            Some(SessState::Input),
+            "its own request wins"
+        );
+    }
+
+    #[test]
+    fn a_child_of_an_unknown_parent_changes_nothing_until_the_parent_comes() {
+        let r = reg();
+        r.apply(ev(SessState::Idle));
+        let (_, mut rx) = r.subscribe();
+        r.apply(kid("a", "elsewhere", SessState::Work));
+        assert!(matches!(rx.try_recv(), Ok(Update::Upsert(s)) if s.sid == r.sid_of("a").unwrap()));
+        assert!(rx.try_recv().is_err(), "no parent, no roll-up");
+        assert_eq!(st_of(&r, "k"), Some(SessState::Idle));
+        // the parent shows up later (found again after a restart, or its first hook)
+        let mut p = SessionPatch::new(Agent::Copilot);
+        p.state = Some(SessState::Idle);
+        r.apply(SessionEvent::Update {
+            key: "elsewhere".into(),
+            via: Via::Local,
+            patch: p,
+            ctx: HostCtx::default(),
+        });
+        assert_eq!(st_of(&r, "elsewhere"), Some(SessState::Work));
+        // the child's process is gone: pruned, it lets its parent rest again
+        let only_kid = |c: &HostCtx| c.cwd.as_deref() == Some("/kid");
+        let mut e = kid("a", "elsewhere", SessState::Work);
+        if let SessionEvent::Update { ctx, .. } = &mut e {
+            ctx.cwd = Some("/kid".into());
+        }
+        r.apply(e);
+        r.prune(now_unix(), 60, only_kid);
+        assert_eq!(st_of(&r, "a"), None);
+        assert_eq!(st_of(&r, "elsewhere"), Some(SessState::Idle));
     }
 
     #[test]
