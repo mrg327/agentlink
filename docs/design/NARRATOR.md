@@ -188,7 +188,8 @@ back with `plutil -replace EnvironmentVariables.OLLAMA_MAX_LOADED_MODELS -string
 
 `say.rs` keeps the links whose hello claims feature `say` (32) at proto ≥ 0.37, with their class and
 `max_msg`. For each line it sends the clip, converted to 16 kHz mono and IMA ADPCM, to every routed
-link at once and waits for each one's final `said` (or 10 s of silence), withdrawing the line once its
+link at once and waits for each one's final `said` (10 s of silence while the clip arrives; after
+`say_end`, at most `ms` + 30 s, so a long or held line is not cut), withdrawing the line once its
 requests settle. The flow (4 chunks in flight, resend, `say_end`) is in PROTOCOL.md §6n. When no link
 takes the line, the sink plays it on the PC (`fallback`); a device that skips it does not.
 

@@ -4,9 +4,10 @@
 //! A line goes to every such link at once: `say_start`, the clip as adpcm16k `say` chunks with at
 //! most [`WINDOW`] unanswered, then `say_end` once the device has every chunk. The device's `said`
 //! paces it (`want`, the same `next` twice = resend) and ends it (heard, skipped, cut). When every
-//! request the line names has settled, the daemon withdraws it (`say_end` cancel). A link that stays
-//! silent for [`QUIET`] has dropped the line. Traces carry the cid, counts and status, never the
-//! caption or the clip.
+//! request the line names has settled, the daemon withdraws it (`say_end` cancel). While the clip
+//! is still arriving, a link silent for [`QUIET`] since its last `said` has dropped the line; once it
+//! has the clip, the device may hold and play it, so only [`CAP`] past `ms` ends the wait. Traces
+//! carry the cid, counts and status, never the caption or the clip.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -37,8 +38,12 @@ const MAX_TEXT: usize = 360;
 const MAX_ITEMS: usize = 8;
 /// The longest clip a device holds.
 pub const MAX_MS: u64 = 24_000;
-/// A link that answers nothing this long has dropped the line (the watch reports skipped after 8 s).
+/// Before `say_end`: a link that answers nothing this long since its last `said` has dropped the
+/// line (the watch reports skipped after 8 s).
 pub const QUIET: Duration = Duration::from_secs(10);
+/// After `say_end`: the device has the clip and may hold it (up to 20 s on the watch, while the user
+/// dictates) before it plays; the line ends at the latest this long past its `ms`.
+pub const CAP: Duration = Duration::from_secs(30);
 /// How often a line in flight checks whether its requests settled.
 const TICK: Duration = Duration::from_millis(200);
 
@@ -49,7 +54,7 @@ pub enum Outcome {
     Said(SaidStatus),
     /// Its requests settled: the daemon sent `say_end` cancel.
     Cancelled,
-    /// No answer for [`QUIET`].
+    /// No answer for [`QUIET`] while the clip was arriving, or none [`CAP`] past `ms` after it.
     Silent,
     /// The link went down.
     Gone,
@@ -284,13 +289,16 @@ async fn run(
                     }
                     sent += 1;
                 }
+                if ended {
+                    continue; // a late want: the cap set at say_end stands
+                }
                 due = Instant::now() + QUIET;
-                if acked >= n && !ended {
+                if acked >= n {
                     ended = true;
                     if !send(tx, Message::SayEnd(SayEnd { cid, cancel: None })) {
                         return Outcome::Gone;
                     }
-                    due += Duration::from_millis(ms);
+                    due = Instant::now() + Duration::from_millis(ms) + CAP;
                 }
             }
             _ = tick.tick() => {
@@ -707,6 +715,76 @@ mod tests {
             second.await.unwrap(),
             [(1, Outcome::Said(SaidStatus::Heard))]
         );
+    }
+
+    /// Sends wants until the device holds every chunk of the line and gets its `say_end`.
+    async fn fetch_all(hub: &SayHub, rx: &mut UnboundedReceiver<ToLink>, cid: u64, mut have: u64) {
+        for _ in 0..200 {
+            hub.said(1, want(cid, have));
+            settle().await;
+            let got = sent(rx);
+            if got.iter().any(|m| matches!(m, Message::SayEnd(_))) {
+                return;
+            }
+            have += seqs(&got).len() as u64;
+        }
+        panic!("no say_end");
+    }
+
+    /// A 24 s clip, and a line the watch holds 20 s while the user dictates before it plays: the
+    /// device sends nothing after `say_end` until its `heard`, and the line is not given up.
+    #[tokio::test(start_paused = true)]
+    async fn a_long_or_held_line_is_not_given_up_after_say_end() {
+        for (secs, hold) in [(30.0, 0), (2.0, 20), (30.0, 20)] {
+            let hub = Arc::new(SayHub::default());
+            let mut rx = link(&hub, 1, DeviceClass::Watch);
+            let h = {
+                let hub = Arc::clone(&hub);
+                let l = line(None, Kind::Done, secs);
+                tokio::spawn(async move { hub.speak(&l, &never).await })
+            };
+            let Message::SayStart(st) = next(&mut rx).await else {
+                panic!()
+            };
+            fetch_all(&hub, &mut rx, st.cid, 0).await;
+            tokio::time::sleep(Duration::from_secs(hold) + Duration::from_millis(st.ms)).await;
+            assert!(!h.is_finished(), "{secs} s clip held {hold} s");
+            hub.said(1, fin(st.cid, SaidStatus::Heard));
+            assert_eq!(
+                h.await.unwrap(),
+                [(1, Outcome::Said(SaidStatus::Heard))],
+                "{secs} s clip held {hold} s"
+            );
+        }
+    }
+
+    /// While the clip arrives the 10 s run from the device's last `said`, not from `say_start`; after
+    /// `say_end` a device that never answers is given up `ms` + 30 s later.
+    #[tokio::test(start_paused = true)]
+    async fn silence_counts_from_the_last_said_and_the_wait_is_capped() {
+        let hub = Arc::new(SayHub::default());
+        let mut rx = link(&hub, 1, DeviceClass::Watch);
+        let h = {
+            let hub = Arc::clone(&hub);
+            let l = line(None, Kind::Done, 10.0);
+            tokio::spawn(async move { hub.speak(&l, &never).await })
+        };
+        let Message::SayStart(st) = next(&mut rx).await else {
+            panic!()
+        };
+        // slow wants, each under 10 s apart: 24 s in all, still alive
+        let mut have = 0;
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            hub.said(1, want(st.cid, have));
+            settle().await;
+            have += seqs(&sent(&mut rx)).len() as u64;
+        }
+        assert!(!h.is_finished());
+        fetch_all(&hub, &mut rx, st.cid, have).await;
+        let t = Instant::now();
+        assert_eq!(h.await.unwrap(), [(1, Outcome::Silent)]);
+        assert_eq!(t.elapsed(), Duration::from_millis(st.ms) + CAP);
     }
 
     #[tokio::test(start_paused = true)]

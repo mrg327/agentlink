@@ -904,8 +904,11 @@ said     (mt 37) device → daemon  { 0: cid, 1: st, ?2: next }  st want 0, hear
 - **Stale.** When every item with a `rid` has settled (its `clear`), the daemon sends `say_end {1: true}` and
   is done with the line; it does not wait for the device's `cut`. A line with no `rid` never goes stale.
 - **One at a time.** The daemon speaks one line at a time, on every routed device at once. A new `say_start`
-  replaces a line still arriving or playing (the device ends that one `cut`). With no `said` for 10 s, the
-  daemon gives the line up and goes on.
+  replaces a line still arriving or playing (the device ends that one `cut`).
+- **Timeouts.** Until `say_end`, a device that sends no `said` for 10 s since its last one (or since
+  `say_start`) has dropped the line: the daemon gives it up and goes on. After `say_end` the device holds the
+  clip and may keep it (the watch, up to 20 s while the user dictates) before it plays, so the daemon waits for
+  the final `said` until `ms` + 30 s past `say_end`, then gives the line up.
 - **Fallback.** When no linked device takes the line (none routed claims `say`), it plays on the PC's speakers
   (`fallback = pc`, the default) or nowhere (`fallback = none`). A device that answers `skipped` does not send
   it to the PC.
