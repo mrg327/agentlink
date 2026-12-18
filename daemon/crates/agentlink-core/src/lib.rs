@@ -51,6 +51,7 @@ mod keepawake;
 mod keys;
 mod lastmsg;
 mod module;
+mod narrator;
 mod nested;
 mod notify;
 mod paths;
@@ -314,6 +315,10 @@ impl Core {
             }));
         }
         queue::spawn_delivery(Arc::clone(&ctx), queue::SETTLE);
+        let narr = narrator::Config::load();
+        if narr.enabled {
+            narrator::spawn(&ctx.registry, narr);
+        }
         let awake = keepawake::spawn(
             Arc::clone(&ctx.registry),
             Box::new(keepawake::ChildInhibitor::system()),

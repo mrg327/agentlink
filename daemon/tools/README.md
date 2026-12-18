@@ -29,6 +29,7 @@ The exact line is in the comment at the top of each script. The StopWatch's own 
 | `presence_e2e.py` | Presence and keep-awake ([PRESENCE.md](../../docs/design/PRESENCE.md)) |
 | `standing_rules_e2e.py` | Standing rules ([STANDING-RULES.md](../../docs/design/STANDING-RULES.md)) |
 | `summary_e2e.py` | Done summary ([DONE-SUMMARY.md](../../docs/design/DONE-SUMMARY.md)) |
+| `kokoro_tts.py` | Kokoro-82M voice for the narrator's `tts_cmd`: text on stdin, a WAV to the path given ([NARRATOR.md](../../docs/design/NARRATOR.md)); `uv run --script`, not an e2e test |
 | `launchd.sh` | macOS: `cert`, `install`, `status`, `uninstall` the launchd agent |
 
 A new feature adds `<feature>_e2e.py` here (S-NEW-04); follow [python.md](../../docs/conventions/python.md)

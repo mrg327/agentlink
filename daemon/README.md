@@ -135,6 +135,10 @@ hide
 show desk
 ```
 
+## Narrator
+
+Agent mode Phase 0 ([NARRATOR.md](../docs/design/NARRATOR.md), issue 20261218-3f98), off by default. With `enabled = true` in `~/.agentlink/narrator` (or `AGENTLINK_NARRATOR=1`) the daemon speaks what needs you (a question, an approval, an error) and finished turns, never progress: the events of a 15 s window become one line that a local LLM writes (`qwen3:4b-instruct` in Ollama, loopback only) or, when it is slow, fails or names something not in the facts, a template. Kokoro-82M (`tools/kokoro_tts.py`) or `say` voices it, and in Phase 0 it plays on the PC as a stand-in for the watch. A line whose requests were answered first is dropped, and lines never overlap (`narrator.rs`). Check the setup with `cargo test -p agentlink-core narrator_setup -- --ignored --nocapture`.
+
 ## Review bodies
 
 What a device may read before it answers a request (PROTOCOL §4 and §5, proto 0.30,
