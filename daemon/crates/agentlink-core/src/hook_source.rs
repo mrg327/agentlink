@@ -149,10 +149,15 @@ fn typed_by_user(payload: &Value) -> bool {
 /// a coordinator forwards to it: the session is nested (nested.rs). The app adds a
 /// `<copilot_coordinated_child>` block (from app 1.0.119); before that, only a forwarded
 /// `<cross_session_message>` with `forwarded_from_coordinator: true` told it. The markers must start
-/// a line, so a prompt that only talks about them does not count.
+/// a line, so a prompt that only talks about them does not count. The prompt in `events.jsonl`
+/// (`transformedContent`) leads with one-line blocks such as `<current_datetime>`, which are skipped.
 pub(crate) fn marked(prompt: &str) -> bool {
+    let one_line_block = |l: &str| l.starts_with('<') && l.ends_with('>') && l.contains("</");
     let mut lines = prompt.lines().map(str::trim);
-    let forwarded = prompt.trim_start().starts_with("<cross_session_message");
+    let forwarded = lines
+        .clone()
+        .find(|l| !l.is_empty() && !one_line_block(l))
+        .is_some_and(|l| l.starts_with("<cross_session_message"));
     lines.any(|l| {
         l.starts_with("<copilot_coordinated_child>")
             || (forwarded && l == "forwarded_from_coordinator: true")
@@ -1402,6 +1407,15 @@ mod tests {
     fn a_project_child_is_marked_by_its_first_prompt_not_by_talk_of_it() {
         let kick = "<cross_session_message>\nforwarded_from_coordinator: true\nbody\n</cross_session_message>";
         assert!(marked(kick));
+        assert!(
+            marked(&format!(
+                "<current_datetime>2026-12-18T10:02:19-08:00</current_datetime>\n\n{kick}"
+            )),
+            "the transformed prompt a restart reads from events.jsonl"
+        );
+        assert!(!marked(
+            "<current_datetime>x</current_datetime>\nsee\n<cross_session_message>\nforwarded_from_coordinator: true"
+        ));
         assert!(marked(
             "do it\n\n<copilot_coordinated_child>\nx\n</copilot_coordinated_child>"
         ));
