@@ -178,6 +178,27 @@ followed by `brew services restart ollama` rewrites the service plist without th
 back with `plutil -replace EnvironmentVariables.OLLAMA_MAX_LOADED_MODELS -string 1
 ~/Library/LaunchAgents/sh.brew.ollama.plist` and restart the service.
 
+### 3.2a Setup on Linux
+
+Not yet tried on a Linux machine; the steps follow 3.2. Ollama's installer adds a systemd service:
+
+```sh
+curl -fsSL https://ollama.com/install.sh | sh
+ollama pull qwen3:4b-instruct
+```
+
+Kokoro and `daemon/tools/kokoro_tts.py` are as on macOS. Linux has no `say` or `afplay`, so set
+both commands in `~/.agentlink/narrator`. `play_cmd` plays the line on the PC only when no routed
+device takes it; `paplay` (PulseAudio or PipeWire) or `aplay` (ALSA) both play a WAV:
+
+```ini
+enabled = true
+tts_cmd = /home/YOU/.local/bin/uv run -q --script /PATH/TO/core/daemon/tools/kokoro_tts.py
+play_cmd = paplay
+```
+
+Check it with the same `narrator_setup` test, then restart the daemon.
+
 ### 3.3 Safety and limits
 
 - The LLM endpoint must be plain `http` to `127.0.0.1`, `::1` or `localhost`, which is never looked
