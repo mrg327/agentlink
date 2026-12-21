@@ -1,6 +1,7 @@
 //! USB before BLE for the devices core serves itself (issues 20261110-725e, 20261113-5946, for the
 //! watch; 20261205-8702 for every device). A device on the cable and on Bluetooth at once gets
-//! one link: the USB one. A BLE link whose device is on USB waits, silent, until the cable goes;
+//! one link: the USB one. A BLE link whose device is on USB waits, silent, until the cable goes
+//! or the USB link falls silent (usb.rs closes it then, issue 20261217-d74c);
 //! a served BLE link ends when its device says hello on USB (the transport links it again, and it
 //! waits then).
 //!

@@ -1,0 +1,11 @@
+{
+  "desc": "Line 7's clip is all sent",
+  "symbolic": {
+    "t": "say_end",
+    "id": 53,
+    "b": {
+      "cid": 7
+    }
+  },
+  "cbor_hex": "a300182401183503a10007"
+}

@@ -8,8 +8,9 @@
 //! decides: when the window ends the hook prints nothing and the terminal asks as usual.
 //!
 //! [`answer_window`] is the one place that decides the window for a request. Presence (PRESENCE.md) acts
-//! here and nowhere else: with the user at the keyboard the default window shortens to the table's cell;
-//! a window the user set explicitly (setting or the hook's own pin) is never touched by it.
+//! here and nowhere else: a session in the front window is not held at all, whatever the setting; with
+//! the user at the keyboard elsewhere the default window shortens to the table's cell, and a window the
+//! user set explicitly (setting or the hook's own pin) is not touched.
 
 use crate::presence::{cell, Cell, Event, Here};
 use serde_json::Value;
@@ -77,9 +78,13 @@ pub fn decide(
     hook_timeout: Option<Duration>,
     devices: usize,
 ) -> Duration {
+    // the session in front of the user is never held, whatever the setting
+    if cell(Event::Window, here) == Cell::Release {
+        return Duration::ZERO;
+    }
     let mut w = match configured {
         Some(d) if d.is_zero() => return Duration::ZERO,
-        // an explicit setting wins over presence
+        // otherwise an explicit setting wins over presence
         Some(d) => d.clamp(MIN, MAX),
         None => match cell(Event::Window, here) {
             Cell::Short(d) => d.min(DEFAULT),
@@ -256,17 +261,29 @@ mod tests {
     }
 
     #[test]
+    fn the_session_in_front_is_never_held() {
+        for configured in [None, Some(S(60)), Some(S(300)), Some(Duration::ZERO)] {
+            for devices in [0, 1] {
+                assert_eq!(
+                    decide(configured, Here::Focused, Some(S(600)), devices),
+                    Duration::ZERO,
+                    "{configured:?} {devices}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn presence_shortens_the_default_and_never_an_explicit_setting() {
-        use crate::presence::{FOCUSED_WINDOW, KEYBOARD_WINDOW};
-        assert_eq!(decide(None, Here::Focused, None, 1), FOCUSED_WINDOW);
+        use crate::presence::KEYBOARD_WINDOW;
         assert_eq!(decide(None, Here::AtKeyboard, None, 1), KEYBOARD_WINDOW);
         assert_eq!(
             decide(None, Here::Away, None, 1),
             DEFAULT,
             "away: the full window"
         );
-        // an explicit setting (or the hook's pin) wins, whatever presence says
-        for here in [Here::Focused, Here::AtKeyboard, Here::Away] {
+        // an explicit setting (or the hook's pin) wins over anything but focus
+        for here in [Here::AtKeyboard, Here::Away] {
             assert_eq!(decide(Some(S(90)), here, None, 1), S(90));
             assert_eq!(decide(Some(Duration::ZERO), here, None, 1), Duration::ZERO);
         }

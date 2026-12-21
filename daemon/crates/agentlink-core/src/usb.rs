@@ -33,6 +33,10 @@ const BAUD: u32 = 115_200;
 const POLL: Duration = Duration::from_secs(2);
 /// The device drops the link after ~12 s of silence, so keep this well below that.
 const PING_EVERY: Duration = Duration::from_secs(5);
+/// A greeted link that sends no frame for this long (three pings unanswered), or takes this long to
+/// take one write, is dead: the port can stay open while the device no longer talks on it. Ending
+/// the link frees the device for BLE (arbiter.rs standby) and the port is opened again.
+const SILENT_AFTER: Duration = Duration::from_secs(15);
 /// Ping ids live far above the ids the daemon allocates for its own messages (the device only takes 32-bit ids).
 const PING_ID_BASE: u64 = 1 << 30;
 
@@ -110,7 +114,19 @@ fn log_text(line: &str) {
     }
 }
 
-fn spawn_session<S>(stream: S, name: String, alive: Arc<()>, ping_every: Duration) -> Session
+/// How often a session pings, and after how long without a frame it ends.
+#[derive(Clone, Copy)]
+pub(crate) struct Timing {
+    ping_every: Duration,
+    silent_after: Duration,
+}
+
+const TIMING: Timing = Timing {
+    ping_every: PING_EVERY,
+    silent_after: SILENT_AFTER,
+};
+
+fn spawn_session<S>(stream: S, name: String, alive: Arc<()>, timing: Timing) -> Session
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
@@ -119,37 +135,53 @@ where
     let (tx, mut out_rx) = mpsc::channel::<Vec<u8>>(64);
     let greeted = Arc::new(AtomicBool::new(false));
 
-    let reader = tokio::spawn(async move {
-        let mut dec = Decoder::default();
-        let mut buf = [0u8; 1024];
-        loop {
-            match rd.read(&mut buf).await {
-                Ok(0) => break,
-                Ok(n) => {
-                    for ev in dec.feed(&buf[..n]) {
-                        match ev {
-                            Event::Text(l) => log_text(&l),
-                            Event::Frame(f) => {
-                                if in_tx.send(f).await.is_err() {
-                                    return;
+    let reader = tokio::spawn({
+        let greeted = Arc::clone(&greeted);
+        let name = name.clone();
+        async move {
+            let mut dec = Decoder::default();
+            let mut buf = [0u8; 1024];
+            let mut heard = tokio::time::Instant::now();
+            loop {
+                // Only frames count: log text can go on while the device's link is gone.
+                let greeted = greeted.load(Ordering::Relaxed);
+                let read = tokio::select! {
+                    r = rd.read(&mut buf) => r,
+                    () = tokio::time::sleep_until(heard + timing.silent_after), if greeted => {
+                        let secs = timing.silent_after.as_secs_f32();
+                        tracing::warn!("{name}: no frame for {secs:.0} s, closing the link");
+                        break;
+                    }
+                };
+                match read {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        for ev in dec.feed(&buf[..n]) {
+                            match ev {
+                                Event::Text(l) => log_text(&l),
+                                Event::Frame(f) => {
+                                    heard = tokio::time::Instant::now();
+                                    if in_tx.send(f).await.is_err() {
+                                        return;
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                Err(e) => {
-                    tracing::warn!("{name}: read failed: {e}");
-                    break;
+                    Err(e) => {
+                        tracing::warn!("{name}: read failed: {e}");
+                        break;
+                    }
                 }
             }
+            // Dropping `in_tx` ends the link.
         }
-        // Dropping `in_tx` ends the link.
     });
 
     let writer = tokio::spawn({
         let greeted = Arc::clone(&greeted);
         async move {
-            let mut tick = tokio::time::interval(ping_every);
+            let mut tick = tokio::time::interval(timing.ping_every);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut ping_id = PING_ID_BASE;
             loop {
@@ -170,8 +202,16 @@ where
                         }
                     }
                 };
-                if wr.write_all(&bytes).await.is_err() || wr.flush().await.is_err() {
-                    return;
+                // A write the device never takes ends the session too: dropping `out_rx` fails
+                // the link's next send, wherever the link is waiting.
+                let write = async { wr.write_all(&bytes).await.and(wr.flush().await) };
+                match tokio::time::timeout(timing.silent_after, write).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => return,
+                    Err(_) => {
+                        tracing::warn!("{name}: a write stalled, closing the link");
+                        return;
+                    }
                 }
             }
         }
@@ -247,7 +287,7 @@ impl UsbTransport {
         let port = tokio_serial::new(path, BAUD).open_native_async()?;
         let alive = Arc::new(());
         self.live.insert(path.to_owned(), Arc::downgrade(&alive));
-        Ok(spawn_session(port, path.to_owned(), alive, PING_EVERY))
+        Ok(spawn_session(port, path.to_owned(), alive, TIMING))
     }
 
     fn link(&self, path: String, session: Session, first: Option<Vec<u8>>) -> Box<dyn Link> {
@@ -413,12 +453,8 @@ mod tests {
     #[tokio::test]
     async fn frames_round_trip_around_log_text() {
         let (daemon_side, mut device) = duplex(8192);
-        let (mut link, _h) = link_over(spawn_session(
-            daemon_side,
-            "t".into(),
-            Arc::new(()),
-            PING_EVERY,
-        ));
+        let (mut link, _h) =
+            link_over(spawn_session(daemon_side, "t".into(), Arc::new(()), TIMING));
         let hello = hello_bytes();
         let mut wire = b"I (1) boot\r\n".to_vec();
         wire.extend(encode_frame(&hello));
@@ -437,12 +473,8 @@ mod tests {
     #[tokio::test]
     async fn second_hello_is_handed_to_a_new_link() {
         let (daemon_side, mut device) = duplex(8192);
-        let (mut link, mut h_rx) = link_over(spawn_session(
-            daemon_side,
-            "t".into(),
-            Arc::new(()),
-            PING_EVERY,
-        ));
+        let (mut link, mut h_rx) =
+            link_over(spawn_session(daemon_side, "t".into(), Arc::new(()), TIMING));
         let hello = hello_bytes();
         device.write_all(&encode_frame(&hello)).await.unwrap();
         device.write_all(&encode_frame(&hello)).await.unwrap();
@@ -455,7 +487,12 @@ mod tests {
     async fn pings_start_after_hello() {
         let every = Duration::from_millis(50);
         let (daemon_side, mut device) = duplex(8192);
-        let (mut link, _h) = link_over(spawn_session(daemon_side, "t".into(), Arc::new(()), every));
+        let timing = Timing {
+            ping_every: every,
+            ..TIMING
+        };
+        let (mut link, _h) =
+            link_over(spawn_session(daemon_side, "t".into(), Arc::new(()), timing));
         tokio::time::sleep(every * 3).await;
         device
             .write_all(&encode_frame(&hello_bytes()))
@@ -472,6 +509,152 @@ mod tests {
             Envelope::from_bytes(f).unwrap().msg,
             Message::Ping(_)
         ));
+    }
+}
+
+#[cfg(test)]
+mod silence_tests {
+    use super::tests_support::Device;
+    use super::*;
+
+    fn quick(ms: u64) -> Timing {
+        Timing {
+            ping_every: Duration::from_secs(60),
+            silent_after: Duration::from_millis(ms),
+        }
+    }
+
+    /// The link ends once a greeted device sends no frame for `silent_after`; log text does not
+    /// count, frames do.
+    #[tokio::test]
+    async fn a_greeted_link_that_goes_silent_ends() {
+        let (daemon_side, io) = tokio::io::duplex(1 << 16);
+        let mut dev = Device::new(io);
+        let mut link = tests_support::link(daemon_side, quick(200));
+        // not greeted yet: no timeout however long it waits
+        let quiet = tokio::time::timeout(Duration::from_millis(400), link.recv()).await;
+        assert!(quiet.is_err(), "{quiet:?}");
+        dev.send(&tests_support::hello()).await;
+        assert!(link.recv().await.unwrap().is_some());
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            dev.send(&tests_support::pong()).await; // answers keep it alive
+            assert!(link.recv().await.unwrap().is_some());
+        }
+        dev.text(b"I (9) still logging\r\n").await;
+        let t0 = tokio::time::Instant::now();
+        let end = tokio::time::timeout(Duration::from_secs(2), link.recv()).await;
+        assert!(matches!(end, Ok(Ok(None))), "{end:?}");
+        assert!(t0.elapsed() >= Duration::from_millis(150));
+    }
+
+    /// A device that no longer takes what is written ends the link: its sends fail.
+    #[tokio::test]
+    async fn a_stalled_write_ends_the_link() {
+        let (daemon_side, io) = tokio::io::duplex(64);
+        let mut dev = Device::new(io);
+        let mut link = tests_support::link(daemon_side, quick(200));
+        dev.send(&tests_support::hello()).await;
+        assert!(link.recv().await.unwrap().is_some());
+        // nobody reads the device side: the 64-byte pipe fills and the writer gives up
+        let failed = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if link.send(vec![0x55; 200]).await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(failed.is_ok(), "sends fail once the writer gave up");
+    }
+}
+
+/// A USB link over an in-memory pipe and the device at its other end, for tests in this crate.
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::*;
+    use agentlink_proto::Empty;
+
+    /// A greeted-on-hello USB link over `stream`, as `accept` makes one for a port.
+    pub(crate) fn link<S>(stream: S, timing: Timing) -> Box<dyn Link>
+    where
+        S: AsyncRead + AsyncWrite + Send + 'static,
+    {
+        let (handoff, _) = mpsc::unbounded_channel();
+        Box::new(UsbLink {
+            path: "usb-test".into(),
+            session: Some(spawn_session(
+                stream,
+                "usb-test".into(),
+                Arc::new(()),
+                timing,
+            )),
+            pending: VecDeque::new(),
+            hello_seen: false,
+            handoff,
+        })
+    }
+
+    /// Timing for a test: pings every `ping` ms, silent after `silent` ms.
+    pub(crate) fn timing(ping: u64, silent: u64) -> Timing {
+        Timing {
+            ping_every: Duration::from_millis(ping),
+            silent_after: Duration::from_millis(silent),
+        }
+    }
+
+    pub(crate) fn hello() -> Vec<u8> {
+        let p = format!(
+            "{}/../../../protocol/vectors/base/hello_sim.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
+        hex::decode(v["cbor_hex"].as_str().unwrap()).unwrap()
+    }
+
+    pub(crate) fn pong() -> Vec<u8> {
+        Envelope::new(7, Message::Pong(Empty {}))
+            .to_bytes()
+            .unwrap()
+    }
+
+    /// The device's end of the pipe: framed sends, decoded receives.
+    pub(crate) struct Device<S> {
+        io: S,
+        dec: Decoder,
+        got: VecDeque<Vec<u8>>,
+    }
+
+    impl<S: AsyncRead + AsyncWrite + Unpin> Device<S> {
+        pub(crate) fn new(io: S) -> Self {
+            Self {
+                io,
+                dec: Decoder::default(),
+                got: VecDeque::new(),
+            }
+        }
+
+        pub(crate) async fn send(&mut self, payload: &[u8]) {
+            self.io.write_all(&encode_frame(payload)).await.unwrap();
+        }
+
+        pub(crate) async fn text(&mut self, line: &[u8]) {
+            self.io.write_all(line).await.unwrap();
+        }
+
+        /// The next frame from the daemon; `None` once the daemon closed its end.
+        pub(crate) async fn next(&mut self) -> Option<Envelope> {
+            let mut buf = [0u8; 4096];
+            while self.got.is_empty() {
+                let n = self.io.read(&mut buf).await.ok().filter(|n| *n > 0)?;
+                for ev in self.dec.feed(&buf[..n]) {
+                    if let Event::Frame(f) = ev {
+                        self.got.push_back(f);
+                    }
+                }
+            }
+            Some(Envelope::from_bytes(&self.got.pop_front()?).unwrap())
+        }
     }
 }
 

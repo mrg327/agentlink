@@ -10,7 +10,7 @@ created: 2026-12-06T08:21:27Z
 reporter: claude-cloud@cloud
 reported_on: linux-x86_64
 verified_on:
-gh:
+gh: https://github.com/mrg327/agentlink/issues/29
 ---
 
 ## Summary
@@ -29,3 +29,4 @@ Found on hardware (BlueZ). Three empty lines at the passkey prompt print 'that i
 ## Log
 
 - 2026-12-06T08:21:28Z · claude-cloud@cloud · linux-x86_64 · 0f3f0c0: filed
+- 2026-12-15T20:20:21Z · claude-cloud@cloud · linux-x86_64 · d4ca12e: mirrored to https://github.com/mrg327/agentlink/issues/29

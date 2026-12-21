@@ -1,0 +1,12 @@
+{
+  "desc": "Device played line 7 to the end: its one final said",
+  "symbolic": {
+    "t": "said",
+    "id": 31,
+    "b": {
+      "cid": 7,
+      "st": "heard"
+    }
+  },
+  "cbor_hex": "a300182501181f03a200070101"
+}

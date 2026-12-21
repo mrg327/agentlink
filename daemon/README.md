@@ -36,6 +36,7 @@ cargo clippy --workspace -- -D warnings
 
 ```sh
 cargo run -p agentlinkd                      # ws://127.0.0.1:7878, hook socket ~/.agentlink/hook.sock
+cargo run -p agentlinkd -- --version         # also --help; any other argument is refused (exit 2)
 cargo run -p agentlink -- status
 cargo run -p agentlink -- trace --follow
 cargo run -p agentlink -- decode a30008010503a200000102
@@ -112,6 +113,34 @@ docs/design/PRESENCE.md. The daemon asks whether the user is at the keyboard (sc
 ## Notify
 
 Which finished sessions buzz on the watch (PROTOCOL §6j, issue 20261126-27b7). `~/.agentlink/notify` (or `AGENTLINK_NOTIFY`) holds `all`, the default: every turn of 30 s or more that ends done, every error, and the sessions armed with Notify; or `armed`: only armed sessions, jobs and the session open on the watch, as before. `agentlink notify [all|armed]` writes the file and prints the setting; `agentlink status` prints it too (`notify:`, and `--json`). The daemon reads it at every welcome and before every delta that enters done / error, and sends it as `device_cfg.done_buzz` to watches with proto 0.25 (`notify.rs`, gate `NOTIFY_MINOR`); the watch applies the 30 s minimum itself. End to end: `uv run --with cbor2 --with websockets python daemon/tools/notify_e2e.py "$PWD"`.
+
+## Nested sessions
+
+Devices show only top-level sessions (issue 20261218-cda4, `nested.rs`). A session another session started, such
+as a child session a Copilot app Project coordinates, is withheld from them until it needs the user (input, a
+request, or another device selects it), then it stays like any other (PROTOCOL §6m; no wire change). Withheld and evicted sessions are left out before
+a snapshot is capped at the 32 newest, so they never push a shown session out. While a child works, its
+coordinator (the `from_session_id` of the child's `<cross_session_message>`) shows busy if it rests, and goes
+back to its own state once no child works (registry.rs `roll`): only the state rolls up, never the child's text. Going back
+to a done it already had is no finish (no buzz, no narrator line); only its own turn ending is. The app
+marks a child's first prompt (`<copilot_coordinated_child>`, or a forwarded `<cross_session_message>` with
+`forwarded_from_coordinator: true`; hook_source.rs `marked`), read from the hooks, or from `events.jsonl` for a
+session found again after a restart. Runtime sub-agents (Copilot `task` agents, Claude Code subagents) are folded
+into their parent session already; Claude Code, pi, cloud and jobs have no parent signal and count as top level.
+`~/.agentlink/nested` (or `AGENTLINK_NESTED`, `;` between rules) holds rules `show` or `hide` with an optional
+selector: a board (`m5stopwatch`, `smartipi`), a class (`watch`, `desk`, `pad`, `sim`, `other`) or a hello uid in
+hex. A bare word sets the default; the last rule naming the device wins. Missing or empty: `hide` everywhere. Read
+at every handshake and resync, so an edit reaches a device when it next links. For example, nested sessions on
+the dashboard only:
+
+```text
+hide
+show desk
+```
+
+## Narrator
+
+Agent mode ([NARRATOR.md](../docs/design/NARRATOR.md), issue 20261218-3f98), off by default. With `enabled = true` in `~/.agentlink/narrator` (or `AGENTLINK_NARRATOR=1`) the daemon speaks what needs you (a question, an approval, an error) and finished turns, never progress: the events of a 15 s window become one line that a local LLM writes (`qwen3:4b-instruct` in Ollama, loopback only) or, when it is slow, fails or names something not in the facts, a template. Kokoro-82M (`tools/kokoro_tts.py`) or `say` voices it, and it is spoken on the linked devices in `speak_to` (default `watch`) that claim `say` (proto 0.37, Phase 1, `say.rs`, PROTOCOL.md §6n), as a caption and an ADPCM clip; with none linked it plays on the PC (`fallback = pc`, the default; `none` drops it). A line whose requests were answered first is dropped, and lines never overlap (`narrator.rs`). Check the setup with `cargo test -p agentlink-core narrator_setup -- --ignored --nocapture`.
 
 ## Review bodies
 
@@ -237,7 +266,9 @@ core's BLE transport links. It asks the daemon which devices its BLE transport s
 `agentlink-core/src/ble/seen.rs`), so the CLI never scans beside it, and picks the only one or the named one. Linux: it registers a BlueZ `Agent1`
 (KeyboardOnly) over the system D-Bus for the pairing (the `dbus` crate btleplug already links), offers to turn
 Bluetooth on or to remove an old bond (`[y/N]`: Enter keeps it), calls `Device1.Pair()`, reads the six digits from the terminal
-(`Enter the 6 digits shown on the device:`, three tries at wrong digits), and sets `Trusted`. Meanwhile it holds a
+(`Enter the 6 digits shown on the device:`, three tries at wrong digits), and sets `Trusted`. An empty
+or invalid entry is not a try at the digits: it is asked again, and after three of them the CLI ends with
+`No digits entered; cancelled` and starts no new `Pair()` (GitHub #29). Meanwhile it holds a
 bonding window (`{"ctl":"ble_pair","bonding":true}`): the daemon starts no connection to the device and drops no link
 to it, so an auto-connect cannot bring the link up before the CLI's agent answers the device's Security Request,
 or cut it (issue 20261206-0b3d). macOS and

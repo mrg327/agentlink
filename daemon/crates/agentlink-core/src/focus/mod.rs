@@ -5,11 +5,14 @@
 //! with `Command` args (never a shell) under a timeout, and AppleScript receives values
 //! as `argv`, never interpolated into the script.
 
+#[cfg(any(target_os = "macos", test))]
+pub mod front;
 mod generic;
 mod kitty;
 mod macos_terminal;
 pub mod scroll;
 mod tmux;
+mod wheel;
 #[cfg(windows)]
 mod windows_terminal;
 

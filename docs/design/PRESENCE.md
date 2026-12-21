@@ -21,7 +21,7 @@ while an agent or job runs is the silent failure of stepping away.
 
 | You are... | The permission hook holds the terminal prompt | The watch buzzes for |
 |---|---|---|
-| at the keyboard, that session's terminal focused | 2 s (the card still appears; the terminal asks right after) | nothing: no buzz, glow or reminders for done / error / job finished, approvals and questions |
+| at the keyboard, that session in front (its terminal tab, or its chat in the Copilot app) | not held: the question goes straight to the app or terminal and no card is offered; focusing a session while it is held ends the hold (`clear handed_back`) | nothing: no buzz, glow or reminders for done / error / job finished, approvals and questions |
 | at the keyboard, in another window | 10 s | everything, as before |
 | away, screen locked, or the daemon cannot tell | the full window (60 s by default) | everything, as before |
 
@@ -37,40 +37,49 @@ keep awake: held (setting ac, work running, on AC power, via systemd-inhibit)
 ## 2. The table
 
 `presence::cell(event, here)` in `daemon/crates/agentlink-core/src/presence.rs` is the only place these are
-decided; every cell has a test. `here` is `Focused` (present and the session's terminal is the focused window),
+decided; every cell has a test. `here` is `Focused` (present and the session's terminal tab or Copilot app chat
+is in front),
 `AtKeyboard` (present, anything else, including "cannot tell which window") or `Away` (away, locked, unknown,
 or presence switched off).
 
 | Event | Focused | AtKeyboard | Away |
 |---|---|---|---|
-| **Answer window** (`window::answer_window`) | `Short(2 s)` | `Short(10 s)` | `Full` |
+| **Answer window** (`window::answer_window`) | `Release` | `Short(10 s)` | `Full` |
 | **Done / error / job finished** | `Hush` | `Buzz` | `Buzz` |
 | **Needs approval / has a question** (card always shown) | `Hush` | `Buzz` | `Buzz` |
 
-`Short(d)` is `min(d, default window)`; `Full` is the configured window (default 60 s). `Hush` means the
+`Release` is a window of 0 whatever the setting; `Short(d)` is `min(d, default window)`; `Full` is the
+configured window (default 60 s). `Hush` means the
 daemon tells the watch not to buzz, glow or remind for that one event; `Buzz` means it says nothing and the
 watch behaves as it always has.
 
 Around the table:
 
 - **Presence never changes what can be approved, never answers anything and never hides a card.** It acts on
-  two things: how long the hook holds the terminal prompt, and one flag that suppresses a buzz. The Focused
-  window is 2 s, not 0, so the card is still offered (a window of 0 means the watch is not offered the request
-  at all, [ANSWER-WINDOW.md](ANSWER-WINDOW.md) section 3). It expires on its own: `clear expired`, the terminal
-  asks.
-- **An explicit window setting wins.** `~/.agentlink/answer_window` / `AGENTLINK_ANSWER_WINDOW_S`, or a hook's
-  own `AGENTLINK_WAIT_MS`, is never shortened by presence (a `0` still means never hold). The default (no
-  setting) is what presence shortens. Hook-timeout and no-device caps still apply to a short window.
+  two things: how long the hook holds the terminal prompt, and one flag that suppresses a buzz. Release
+  means the session you are looking at asks you there and then: the devices are not offered the request
+  ([ANSWER-WINDOW.md](ANSWER-WINDOW.md) section 3), while every other session is held as before.
+- **The session in front is never held; otherwise an explicit window setting wins.** Release beats
+  `~/.agentlink/answer_window` / `AGENTLINK_ANSWER_WINDOW_S` and a hook's `AGENTLINK_WAIT_MS`. For
+  `AtKeyboard` and `Away` an explicit setting is never shortened by presence (a `0` still means never hold);
+  the default (no setting) is what presence shortens. Hook-timeout and no-device caps still apply.
+- **Focusing a held session hands it back.** While a request is held (approval, question, or the Copilot app's
+  agentStop inbox hold), the hold loop asks presence again at its 1 s tick. When the held session comes to the
+  front, the hold ends at once with no decision: the card is cleared with `handed_back` (the same as Open on
+  PC) and the hook returns, so the app or terminal asks. The agentStop inbox hold has no card; it just stops
+  waiting (`hold_log` outcome `focused`).
 - **Quiet / mute (alert mode) / snooze / per-session Notify keep their meaning.** Hush only ever removes a
   buzz, and the watch applies it on top of its own rules, so the stricter wins. One deliberate exception on
   the daemon side: a session armed with Notify (the user asked to be told when it finishes) is never hushed,
   because the delta that enters done clears `ntf` and the daemon sees it. This is the owner's call; the other
   reading is that presence outranks Notify.
 - **Unknown behaves exactly as before.** No source, a source that errors, a source that times out: `Away`.
-  Wayland without kitty remote control, macOS focus, Windows: the user may be known present but the focus is
-  unknown, which is `AtKeyboard` (10 s window, buzz as usual).
+  Wayland without kitty remote control, Windows, a tmux pane on macOS, or a macOS probe without its
+  permission: the user may be known present but the focus is unknown, which is `AtKeyboard` (held: 10 s by
+  default, the explicit setting if there is one; buzz as usual). Unknown is never Release.
 - **Privacy.** Window titles and process names are never read for the rules or the trace. The focused window's
-  X11 id and pid are compared with the ids the hook captured and dropped. The trace records
+  X11 id and pid, the front tab's tty and the Copilot app's route id are compared with the ids the hook
+  captured and dropped. The trace records
   `{here, presence, source, focus, hush}` on the request's `window` / `notice` entry, nothing else.
 
 ## 3. Presence sources
@@ -95,7 +104,25 @@ Idle at most 120 s (setting) is present; more is away. Locked wins over idle.
    focus, the tab is active and the window is the focused one (works on Wayland too).
 2. X11 (`DISPLAY` set, not a Wayland session): `xdotool getactivewindow` is the hook's `WINDOWID`, or its pid
    is `KITTY_PID` or one of the pids in the hook's process chain.
-3. Otherwise unknown. A tmux pane's own focus is not checked (the outer terminal is).
+3. macOS (`focus/front.rs`): the front app from `lsappinfo front` (bundle id and pid, about 8 ms), then
+   - **GitHub Copilot app** (`com.github.githubapp`), for a desktop session (no tty, inbox `copilot:<id>`):
+     Accessibility reads the focused window's `AXWebArea` `AXURL`, `tauri://localhost/<route>/<uuid>`
+     (`/projects/<id>`, `/chats/<id>`). A route id equal to the session id is yes; otherwise the ids are looked
+     up in `~/.copilot/data.db` `workspace_session_aliases` (read only, `sqlite3 -readonly`), which maps a
+     worktree session to the workspace id the app routes by. No match is no. No Accessibility trust
+     (`AXIsProcessTrusted`, never prompts), no web area or an unreadable database is unknown.
+   - **Terminal** / **iTerm2**: AppleScript `tty of selected tab of front window` (iTerm: the current
+     session) equals the hook's tty. The first use asks for the Automation permission; until it is given
+     the 3 s timeout makes it unknown. Inside tmux it is unknown.
+   - **kitty**: as 1.
+   - Any other app in front: no (every session is held).
+4. Otherwise unknown. A tmux pane's own focus is not checked (the outer terminal is).
+
+Verified live on macOS 26 with the Copilot app: the route followed the selected chat
+(`/projects/<id>` for project sessions, `/chats/<id>` for chats), the coordinator session's id equalled its
+route id, and this worktree session resolved through its workspace alias; with another session selected
+the answer was no. A Project page's side-panel child is not seen (the route names the Project). Windows
+Terminal is not probed (unknown).
 
 This machine (KDE Plasma, X11, kitty, systemd): `GetActive` and `GetSessionIdleTime` on the freedesktop
 screen saver, logind `LockedHint` and `xdotool` all answer; the screen saver one decides. Verified live:
@@ -164,7 +191,9 @@ actions. Vectors `attention_hush`, `session_hush`; Atlas decoder and `facts.json
 The v2 invariants are unchanged and presence cannot touch them: it never produces a decision, only a shorter
 hold of the terminal prompt (which falls back to the terminal asking, always the safe side) and a flag that
 removes a buzz. A wrong "focused" costs a missed buzz for a card that is still on the watch; a wrong "away"
-costs a buzz. Tests: the table (every cell), the window decision (explicit setting wins), the hush gating
+costs a buzz. A wrong "focused" for a question releases it to a screen nobody is reading; it waits there, as
+with a window of 0. Tests: the table (every cell), the window decision (Release beats a setting, otherwise the
+explicit setting wins), the macOS front probe with a fake screen, release on focus during a hold, the hush gating
 (finished, Notify armed, proto < 0.12), presence-source parsing, the inhibitor life cycle with a fake
 inhibitor (take, hold, release on battery, setting off, work done, drop, refusal, a child that died, no tool),
 the real child process group; simulator `sim_presence_hush_ask`, `_nag`, `_done` (no `op` 3/4 may leave, no
@@ -172,7 +201,8 @@ glow, the unhushed request still buzzes); end to end `daemon/tools/presence_e2e.
 
 ## 8. Not in this version
 
-- Focus on Wayland without kitty, on macOS and on Windows, and a tmux pane's own focus.
+- Focus on Wayland without kitty and on Windows (Windows Terminal), a tmux pane's own focus, and a Copilot
+  app Project's side-panel child session.
 - Windows presence and keep-awake (unsupported).
 - Telling the daemon when the watch's own Quiet is on, or the watch being on the wrist (the watch's motion
   sensor could say "not worn" and widen the window).

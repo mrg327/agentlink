@@ -1,0 +1,12 @@
+{
+  "desc": "Line 7 withdrawn: its request was answered elsewhere",
+  "symbolic": {
+    "t": "say_end",
+    "id": 54,
+    "b": {
+      "cid": 7,
+      "cancel": true
+    }
+  },
+  "cbor_hex": "a300182401183603a2000701f5"
+}

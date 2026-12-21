@@ -122,7 +122,7 @@ The **transport is a framing layer.** The same protocol (§5) runs over BLE GATT
 
 | Agent | Status source | Notes |
 |---|---|---|
-| Copilot CLI | **Hooks** in `~/.copilot/hooks/*.json` → `agentlink-hook` (via `exec`+`args`, no shell). The useful events are `sessionStart/End`, `userPromptSubmitted`, `preToolUse`, `postToolUse`, `permissionRequest`, `notification` (`permission_prompt`, `elicitation_dialog`, `agent_idle`, `agent_completed`), `agentStop`, and `errorOccurred`. Sub-agents (the `task` tool) fire the same hooks with their own `sessionId` plus `parentAgentId`: the daemon files them under the parent session, keeping only their tool steps (labelled `agentType: …`) and anything that needs the user; their prompt, stop, idle and error events are dropped (issue 1210) | Cross-check `~/.copilot/session-state/<id>/events.jsonl` and `inuse.<PID>.lock` (internal, unversioned) |
+| Copilot CLI | **Hooks** in `~/.copilot/hooks/*.json` → `agentlink-hook` (via `exec`+`args`, no shell). The useful events are `sessionStart/End`, `userPromptSubmitted`, `preToolUse`, `postToolUse`, `permissionRequest`, `notification` (`permission_prompt`, `elicitation_dialog`, `agent_idle`, `agent_completed`), `agentStop`, and `errorOccurred`; `postToolUseFailure`, `subagentStart`, `subagentStop` and `preCompact` are registered too, the last three only to re-read the session's `events.jsonl` for the gauges and the done summary (GAUGES.md §6a, issue 22). Sub-agents (the `task` tool) fire the same hooks with their own `sessionId` plus `parentAgentId`: the daemon files them under the parent session, keeping only their tool steps (labelled `agentType: …`) and anything that needs the user; their prompt, stop, idle and error events are dropped (issue 1210) | Cross-check `~/.copilot/session-state/<id>/events.jsonl` and `inuse.<PID>.lock` (internal, unversioned) |
 | Claude Code | Hooks: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Notification`, `Stop`, `SubagentStop` (agent graph merges), `SessionEnd` | Notification does not fire in the VS Code panel |
 | Copilot coding agent (cloud) | Daemon polls GitHub (`gh` auth token / GraphQL): open PRs assigned to Copilot, their agent session status, and requested reviews | Cannot be "focused" as a terminal. Instead, open the PR in the browser on the PC |
 
@@ -302,6 +302,8 @@ All easter eggs are rate-limited and are off in quiet mode.
 | Linux X11 | `xdotool windowactivate`, falling back to `wmctrl -i -a` (by `WINDOWID`/kitty window) | Untested |
 | Linux Wayland | GNOME: shell extension D-Bus; KDE: KWin script; sway/Hyprland: IPC; others: notification fallback | Not implemented |
 | Cloud agent | Open the PR URL in the default browser | Not implemented |
+
+Watch scroll (`scroll` command) uses tmux copy mode, else kitty remote control. Terminal.app, iTerm and Windows Terminal have no scroll API, so the daemon posts wheel events to the session's own window, and only while that window is in front (`focus/wheel.rs`). On macOS that is `CGEventPostToPid` at the window centre and needs the Accessibility permission plus Automation for the terminal. On Windows it is `PostMessage WM_MOUSEWHEEL` to the foreground `WindowsTerminal.exe` window, which scrolls its front tab. The pointer never moves, no keys or text are sent, and a missing permission answers `unsupported` with a hint in the log. Status: unit-tested; untested live.
 
 Focus drivers are also a daemon trait (`FocusDriver`) with per-OS/per-terminal impls in `daemon/crates/agentlink-core/src/focus/`.
 

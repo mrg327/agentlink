@@ -32,12 +32,14 @@ macro_rules! uint_enum {
 
 // CDDL `device_class`.
 uint_enum!(DeviceClass { Watch = 0, Desk = 1, Pad = 2, Sim = 3, Other = 15 });
+// CDDL `charset`.
+uint_enum!(Charset { Latin1 = 0, Unicode = 1 });
 // CDDL `input_kind`.
 uint_enum!(InputKind { Touch = 0, Btn = 1, Rotary = 2, Imu = 3 });
 // CDDL `feature`.
 uint_enum!(Feature {
     Focus = 0, Ack = 1, Approve = 2, Reply = 3, Voice = 4, Badge = 5, Debug = 6, Scroll = 7,
-    Keys = 8, Ota = 9, Power = 10, Pointer = 11, Graph = 12, Usage = 13,
+    Keys = 8, Ota = 9, Power = 10, Pointer = 11, Graph = 12, Usage = 13, Say = 32,
 });
 // CDDL `done_buzz`.
 uint_enum!(DoneBuzz { Armed = 0, All = 1 });
@@ -70,7 +72,8 @@ uint_enum!(CmdOp {
     Focus = 0, Ack = 1, Snooze = 2, Approve = 3, Deny = 4, Reply = 5, Cancel = 6, Detail = 7,
     NotifyDone = 8, Quiet = 9, Scroll = 10, Type = 11, Dictate = 12, KbPick = 13, KbDel = 14,
     KbSend = 15, KbEnd = 16, Rerun = 17, Unqueue = 18, Answer = 19, Pointer = 20, Graph = 21,
-    Review = 22, KbReply = 32, KbSel = 33, KbText = 34,
+    Review = 22, KbReply = 32, KbSel = 33, KbText = 34, View = 23, Blob = 24, Tidy = 25, Evict = 26,
+    Restore = 27,
 });
 // CDDL `scroll_unit`.
 uint_enum!(ScrollUnit { Lines = 0, Pages = 1, ToEnd = 2 });
@@ -99,5 +102,15 @@ uint_enum!(InputEvent {
 uint_enum!(FwStatus { Go = 0, Done = 1, Busy = 2, Bad = 3, Fail = 4, Stopped = 5 });
 // CDDL `pointer_btn` (extension `pointer`).
 uint_enum!(PointerBtn { Left = 0, Right = 1 });
+// CDDL `say_pri` (extension `say`).
+uint_enum!(SayPri { Needs = 0, Done = 1, Info = 2 });
+// CDDL `say_kind` (extension `say`).
+uint_enum!(SayKind { Approval = 0, Question = 1, Error = 2, Done = 3 });
+// CDDL `say_codec` (extension `say`).
+uint_enum!(SayCodec { Adpcm16k = 0 });
+// CDDL `say_source` (extension `say`).
+uint_enum!(SaySource { Llm = 0, Template = 1 });
+// CDDL `said_status` (extension `say`).
+uint_enum!(SaidStatus { Want = 0, Heard = 1, Skipped = 2, Cut = 3 });
 // CDDL `audio_codec` (extension `voice`).
 uint_enum!(AudioCodec { Adpcm16k = 0, Opus16k = 1 });

@@ -17,12 +17,17 @@ pub(crate) const STALE: Duration = Duration::from_secs(2);
 /// The least and most time a stale try is given to close before `Pair()` is called again.
 pub(crate) const SETTLE_MIN: Duration = Duration::from_secs(2);
 pub(crate) const SETTLE_MAX: Duration = Duration::from_secs(5);
+/// Empty or invalid entries before `agentlink pair` stops; they are not tries at the digits.
+pub(crate) const ENTRIES: u32 = 3;
+/// Said when the user typed no passkey: it ends the pairing, with no new `Pair()` round.
+pub(crate) const NO_DIGITS: &str = "No digits entered; cancelled";
 /// Said before the one retry after a stale try.
 pub(crate) const RETRYING: &str = "BlueZ was still closing the last try; trying again";
 
 /// Why the typed passkey was not taken.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PasskeyError {
+    Empty,
     NotDigits,
     Length(usize),
 }
@@ -30,6 +35,7 @@ pub(crate) enum PasskeyError {
 impl fmt::Display for PasskeyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Empty => f.write_str("no digits entered"),
             Self::NotDigits => f.write_str("only digits, please"),
             Self::Length(n) => write!(f, "that is {n} digits, the device shows 6"),
         }
@@ -42,6 +48,9 @@ pub(crate) fn parse_passkey(text: &str) -> Result<u32, PasskeyError> {
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '-')
         .collect();
+    if digits.is_empty() {
+        return Err(PasskeyError::Empty);
+    }
     if !digits.chars().all(|c| c.is_ascii_digit()) {
         return Err(PasskeyError::NotDigits);
     }
@@ -140,26 +149,35 @@ impl Ui for Term {
     }
 }
 
-/// The terminal as a keypad: asks again (up to three times) when the input is not six digits.
+/// The terminal as a keypad (see [`read_passkey`]).
 #[derive(Debug)]
 struct TermKeypad;
 
 impl Keypad for TermKeypad {
     fn passkey(&mut self, _device: &str) -> Option<u32> {
-        for _ in 0..3 {
-            eprint!("Enter the 6 digits shown on the device: ");
-            let _ = std::io::stderr().flush(); // best effort, as in `ask`
-            let mut line = String::new();
-            match std::io::stdin().lock().read_line(&mut line) {
-                Ok(0) | Err(_) => return None,
-                Ok(_) => match parse_passkey(&line) {
-                    Ok(k) => return Some(k),
-                    Err(e) => eprintln!("{e}"),
-                },
-            }
-        }
-        None
+        read_passkey(&mut std::io::stdin().lock(), &mut std::io::stderr())
     }
+}
+
+/// Asks `input` for the six digits, again after an empty or invalid entry, up to [`ENTRIES`]
+/// entries; `None` when none was six digits or the input ended.
+fn read_passkey(input: &mut dyn BufRead, prompt: &mut dyn Write) -> Option<u32> {
+    for _ in 0..ENTRIES {
+        // best effort, as in `ask`: the prompt shows on the next write anyway
+        let _ = write!(prompt, "Enter the 6 digits shown on the device: ");
+        let _ = prompt.flush();
+        let mut line = String::new();
+        match input.read_line(&mut line) {
+            Ok(0) | Err(_) => return None,
+            Ok(_) => match parse_passkey(&line) {
+                Ok(k) => return Some(k),
+                Err(e) => {
+                    let _ = writeln!(prompt, "{e}");
+                }
+            },
+        }
+    }
+    None
 }
 
 /// Why the OS could not make the bond.
@@ -245,16 +263,20 @@ pub(crate) fn settled(waited: Duration, connected: Option<bool>) -> bool {
     waited >= SETTLE_MAX || (waited >= SETTLE_MIN && connected != Some(true))
 }
 
-/// A keypad that notes whether it was asked, so a cancel after the prompt is never retried.
+/// A keypad that notes whether it was asked, so a cancel after the prompt is never retried, and
+/// whether the user gave no passkey, so `BlueZ`'s failure then is not read as wrong digits.
 struct Watched {
     inner: Box<dyn Keypad>,
     asked: Arc<AtomicBool>,
+    none: Arc<AtomicBool>,
 }
 
 impl Keypad for Watched {
     fn passkey(&mut self, device: &str) -> Option<u32> {
         self.asked.store(true, Ordering::Relaxed);
-        self.inner.passkey(device)
+        let k = self.inner.passkey(device);
+        self.none.store(k.is_none(), Ordering::Relaxed);
+        k
     }
 }
 
@@ -266,7 +288,8 @@ pub(crate) enum Bonded {
 }
 
 /// Makes the bond with `w`: Bluetooth on, an old bond kept unless the user asks to remove it, the
-/// passkey asked for (again after a wrong one), then trusted at the OS level. A new bond needs a
+/// passkey asked for (again after a wrong one, never after none was typed), then trusted at the
+/// OS level. A new bond needs a
 /// terminal to type the passkey in, so without one it stops before pairing starts.
 pub(crate) fn bond(stack: &mut dyn Stack, ui: &mut dyn Ui, w: &Found) -> Result<Bonded> {
     match stack.ready() {
@@ -305,9 +328,11 @@ pub(crate) fn bond(stack: &mut dyn Stack, ui: &mut dyn Ui, w: &Found) -> Result<
     while attempt <= ATTEMPTS {
         ui.say(&format!("Pairing with {w}…"));
         let asked = Arc::new(AtomicBool::new(false));
+        let none = Arc::new(AtomicBool::new(false));
         let keypad = Box::new(Watched {
             inner: ui.keypad(),
             asked: Arc::clone(&asked),
+            none: Arc::clone(&none),
         });
         let start = Instant::now();
         let r = stack.pair(&w.addr, keypad);
@@ -316,6 +341,7 @@ pub(crate) fn bond(stack: &mut dyn Stack, ui: &mut dyn Ui, w: &Found) -> Result<
                 stack.trust(&w.addr)?;
                 return Ok(Bonded::New);
             }
+            Err(_) if none.load(Ordering::Relaxed) => bail!(NO_DIGITS),
             Err(e) if !retried && stale(&e, start.elapsed(), asked.load(Ordering::Relaxed)) => {
                 retried = true;
                 ui.say(RETRYING);
@@ -387,7 +413,9 @@ mod tests {
         assert_eq!(parse_passkey("012-345"), Ok(12_345));
         assert_eq!(parse_passkey("12345"), Err(PasskeyError::Length(5)));
         assert_eq!(parse_passkey("1234567"), Err(PasskeyError::Length(7)));
-        assert_eq!(parse_passkey(""), Err(PasskeyError::Length(0)));
+        assert_eq!(parse_passkey(""), Err(PasskeyError::Empty));
+        assert_eq!(parse_passkey(" \n"), Err(PasskeyError::Empty));
+        assert_eq!(parse_passkey("--"), Err(PasskeyError::Empty));
         assert_eq!(parse_passkey("12a456"), Err(PasskeyError::NotDigits));
         assert_eq!(parse_passkey("１２３４５６"), Err(PasskeyError::NotDigits));
     }
@@ -506,11 +534,13 @@ mod tests {
         }
     }
 
-    /// Answers each question with the next queued answer.
+    /// Answers each question with the next queued answer, and each passkey prompt with the next
+    /// queued entry (six digits once the queue is empty).
     struct Script {
         answers: VecDeque<bool>,
         said: Vec<String>,
         terminal: bool,
+        keys: std::cell::RefCell<VecDeque<Option<u32>>>,
     }
 
     impl Ui for Script {
@@ -525,7 +555,8 @@ mod tests {
             self.terminal
         }
         fn keypad(&self) -> Box<dyn Keypad> {
-            Box::new(Typed(VecDeque::new()))
+            let k = self.keys.borrow_mut().pop_front().unwrap_or(Some(123_456));
+            Box::new(Typed(VecDeque::from([k])))
         }
     }
 
@@ -534,6 +565,7 @@ mod tests {
             answers: answers.iter().copied().collect(),
             said: Vec::new(),
             terminal: true,
+            keys: std::cell::RefCell::default(),
         }
     }
 
@@ -725,6 +757,57 @@ mod tests {
         assert!(e.to_string().contains("cancelled"), "{e}");
         assert_eq!(s.log, [format!("pair {ADDR}")]);
         assert!(!ui.said.iter().any(|l| l == RETRYING));
+    }
+
+    #[test]
+    fn no_digits_typed_cancels_without_another_round() {
+        // BlueZ fails `Pair()` as AuthenticationFailed (or cancelled) once the agent cancels
+        for after in [PairError::WrongPasskey, PairError::Cancelled] {
+            let mut s = FakeStack {
+                results: VecDeque::from([Err(after), Ok(())]),
+                prompts: true,
+                ..FakeStack::default()
+            };
+            let mut ui = script(&[]);
+            ui.keys = VecDeque::from([None]).into();
+            let e = bond(&mut s, &mut ui, &w("AgentLink-3F2A", ADDR)).unwrap_err();
+            assert_eq!(e.to_string(), NO_DIGITS);
+            assert_eq!(s.log, [format!("pair {ADDR}")]);
+            assert!(!ui.said.iter().any(|l| l.contains("did not match")));
+        }
+        // a wrong passkey first still gets its new round, and no digits then ends it
+        let mut s = FakeStack {
+            results: VecDeque::from([Err(PairError::WrongPasskey), Err(PairError::WrongPasskey)]),
+            prompts: true,
+            ..FakeStack::default()
+        };
+        let mut ui = script(&[]);
+        ui.keys = VecDeque::from([Some(111_111), None]).into();
+        let e = bond(&mut s, &mut ui, &w("AgentLink-3F2A", ADDR)).unwrap_err();
+        assert_eq!(e.to_string(), NO_DIGITS);
+        assert_eq!(s.log.iter().filter(|l| l.starts_with("pair")).count(), 2);
+    }
+
+    fn entries(typed: &str) -> (Option<u32>, String) {
+        let mut out = Vec::new();
+        let k = read_passkey(&mut typed.as_bytes(), &mut out);
+        (k, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn three_empty_or_invalid_entries_give_up() {
+        let (k, out) = entries("\n\n\n123456\n");
+        assert_eq!(k, None);
+        assert_eq!(out.matches("no digits entered").count(), 3);
+        assert_eq!(out.matches("Enter the 6 digits").count(), 3);
+        let (k, out) = entries("\n12a\n1234\n");
+        assert_eq!(k, None);
+        assert!(
+            out.contains("only digits") && out.contains("4 digits"),
+            "{out}"
+        );
+        assert_eq!(entries("\nabc\n123 456\n").0, Some(123_456));
+        assert_eq!(entries("").0, None);
     }
 
     #[test]

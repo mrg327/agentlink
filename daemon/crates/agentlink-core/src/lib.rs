@@ -36,6 +36,7 @@ mod ask;
 mod ble;
 mod broker;
 mod copilot_desktop;
+mod copilot_log;
 mod copilot_state;
 mod ctx;
 mod deltas;
@@ -50,6 +51,8 @@ mod keepawake;
 mod keys;
 mod lastmsg;
 mod module;
+mod narrator;
+mod nested;
 mod notify;
 mod paths;
 mod pointer;
@@ -60,9 +63,14 @@ mod queue;
 mod registry;
 mod remote;
 mod review;
+mod rich;
+mod say;
 mod scroll;
+mod seen;
+mod sel;
 mod source;
 mod standing;
+mod tidy;
 mod tiles;
 mod trace;
 mod turn;
@@ -146,6 +154,9 @@ impl Core {
 
     fn with_trace(trace: trace::Trace, trust_home: Option<std::path::PathBuf>) -> Self {
         let registry = Arc::new(registry::Registry::new(trace.clone()));
+        if let Some(home) = &trust_home {
+            registry.persist_seen(home.join("seen.json"));
+        }
         // a desktop session's queued reply shows on its card like a terminal's (`qd`); one daemon,
         // one core: the first one built observes the global inbox
         let reg = Arc::downgrade(&registry);
@@ -258,6 +269,7 @@ impl Core {
             }
         }
         out.insert("sessions".into(), json!(ctx.registry.snapshot()));
+        out.insert("selected".into(), json!(ctx.registry.selection()));
         out.insert("remotes".into(), json!(ctx.registry.remotes()));
         out.insert("attaches".into(), json!(ctx.registry.attaches()));
         out.insert("presence".into(), presence_status(&ctx.registry));
@@ -304,6 +316,10 @@ impl Core {
             }));
         }
         queue::spawn_delivery(Arc::clone(&ctx), queue::SETTLE);
+        let narr = narrator::Config::load();
+        if narr.enabled {
+            narrator::spawn(&ctx.registry, narr, Arc::clone(&ctx.say));
+        }
         let awake = keepawake::spawn(
             Arc::clone(&ctx.registry),
             Box::new(keepawake::ChildInhibitor::system()),

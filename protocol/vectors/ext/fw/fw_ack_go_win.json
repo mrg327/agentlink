@@ -1,0 +1,14 @@
+{
+  "desc": "Device answers fw_begin: start at 0, and keep up to 16 chunks unanswered",
+  "symbolic": {
+    "t": "fw_ack",
+    "id": 42,
+    "re": 30,
+    "b": {
+      "st": "go",
+      "next": 0,
+      "win": 16
+    }
+  },
+  "cbor_hex": "a400181a01182a02181e03a3000001000310"
+}

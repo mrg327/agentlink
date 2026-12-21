@@ -14,6 +14,45 @@ macro_rules! body {
     };
 }
 
+fn ser_opt_hex<S: Serializer>(v: &Option<[u8; 8]>, s: S) -> Result<S::Ok, S::Error> {
+    match v {
+        Some(b) => hex_ser(b, s),
+        None => s.serialize_none(),
+    }
+}
+
+/// An optional 8-byte id as CBOR bytes, left out when absent (minicbor's `bytes` cannot name the
+/// context type of its `nil`).
+mod opt_uid {
+    use minicbor::{
+        decode::Error as DecodeError, encode::Error as EncodeError, encode::Write, Decoder, Encoder,
+    };
+
+    /// Encodes the id as bytes.
+    pub fn encode<C, W: Write>(
+        v: &Option<[u8; 8]>,
+        e: &mut Encoder<W>,
+        ctx: &mut C,
+    ) -> Result<(), EncodeError<W::Error>> {
+        minicbor::bytes::encode(v, e, ctx)
+    }
+
+    /// Decodes the id from bytes.
+    pub fn decode<C>(d: &mut Decoder<'_>, ctx: &mut C) -> Result<Option<[u8; 8]>, DecodeError> {
+        minicbor::bytes::decode(d, ctx)
+    }
+
+    /// A missing key reads as no id.
+    pub fn nil() -> Option<Option<[u8; 8]>> {
+        Some(None)
+    }
+
+    /// No id: the key is left out.
+    pub fn is_nil(v: &Option<[u8; 8]>) -> bool {
+        v.is_none()
+    }
+}
+
 /// `[major, minor]`
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Encode, Decode)]
 #[cbor(array)]
@@ -76,6 +115,10 @@ pub struct Caps {
     pub ext: Option<std::collections::BTreeMap<String, u64>>,
     /// The most questions per request and options per question the device shows (proto 0.32).
     pub ql: Option<[u64; 2]>,
+    /// The characters the device draws and its text limits (proto 0.33).
+    pub tc: Option<TextCaps>,
+    /// The device takes the last message as markdown with attachments (proto 0.35).
+    pub rich: Option<RichCaps>,
 }
 
 /// `caps` as it is on the wire, with the flags in their two keys.
@@ -115,6 +158,12 @@ struct CapsWire {
     #[n(11)]
     #[serde(skip_serializing_if = "Option::is_none")]
     ql: Option<[u64; 2]>,
+    #[n(12)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tc: Option<TextCaps>,
+    #[n(13)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rich: Option<RichCaps>,
 }
 
 impl From<&Caps> for CapsWire {
@@ -132,6 +181,8 @@ impl From<&Caps> for CapsWire {
             ext: c.ext.clone(),
             feats_more: c.feats.more.clone().map(FeatList),
             ql: c.ql,
+            tc: c.tc.clone(),
+            rich: c.rich.clone(),
         }
     }
 }
@@ -150,6 +201,8 @@ impl From<CapsWire> for Caps {
             feats: Feats::from_wire(w.feats.0, w.feats_more.map(|l| l.0)),
             ext: w.ext,
             ql: w.ql,
+            tc: w.tc,
+            rich: w.rich,
         }
     }
 }
@@ -273,6 +326,37 @@ impl<'b, C> Decode<'b, C> for FeatList {
             .map(FeatList)
     }
 }
+body!(
+    /// `caps.tc` (proto 0.33): the characters the device draws and, per text field, the most UTF-8
+    /// bytes it shows. A field left out keeps its default (`limits`); each is at most
+    /// [`crate::limits::CEILING`] times it.
+    TextCaps {
+        #[n(0)] cs: Charset,
+        #[n(1)] #[serde(skip_serializing_if = "Option::is_none")] title: Option<u64>,
+        #[n(2)] #[serde(skip_serializing_if = "Option::is_none")] text: Option<u64>,
+        #[n(3)] #[serde(skip_serializing_if = "Option::is_none")] opt: Option<u64>,
+        #[n(4)] #[serde(skip_serializing_if = "Option::is_none")] ah: Option<u64>,
+        #[n(5)] #[serde(skip_serializing_if = "Option::is_none")] aq: Option<u64>,
+        #[n(6)] #[serde(skip_serializing_if = "Option::is_none")] al: Option<u64>,
+        #[n(7)] #[serde(skip_serializing_if = "Option::is_none")] ad: Option<u64>,
+        #[n(8)] #[serde(skip_serializing_if = "Option::is_none")] repo: Option<u64>,
+        #[n(9)] #[serde(skip_serializing_if = "Option::is_none")] br: Option<u64>,
+        #[n(10)] #[serde(skip_serializing_if = "Option::is_none")] sum: Option<u64>,
+        #[n(11)] #[serde(skip_serializing_if = "Option::is_none")] sq: Option<u64>,
+    }
+);
+body!(
+    /// `caps.rich` (proto 0.35, LAST-MESSAGE.md §5): the limits of a device that takes the last
+    /// message as markdown with attachments. The daemon clamps each to its ceiling.
+    RichCaps {
+        /// Markdown bytes the device takes; 0 = the default.
+        #[n(0)] md_max: u64,
+        #[n(1)] #[serde(skip_serializing_if = "Option::is_none")] att_max: Option<u64>,
+        #[n(2)] #[serde(skip_serializing_if = "Option::is_none")] att_n: Option<u64>,
+        /// The mime types the device draws.
+        #[n(3)] #[serde(skip_serializing_if = "Option::is_none")] types: Option<Vec<String>>,
+    }
+);
 body!(DisplayCaps {
     #[n(0)]
     shape: DispShape,
@@ -413,6 +497,10 @@ body!(
         /// The error that ended the turn (proto 0.31): its text, <= 120 bytes, from the delta that enters
         /// error until the next prompt; "" clears it, "…" under privacy meta.
         #[n(39)] #[serde(skip_serializing_if = "Option::is_none")] er: Option<String>,
+        /// The last message's format (proto 0.35): 0 plain, 1 markdown.
+        #[n(40)] #[serde(skip_serializing_if = "Option::is_none")] lf: Option<u64>,
+        /// The last message's attachments (proto 0.35); empty = none.
+        #[n(41)] #[serde(skip_serializing_if = "Option::is_none")] lx: Option<Vec<Att>>,
     }
 );
 impl Session {
@@ -456,6 +544,8 @@ impl Session {
             ll: None,
             lp: None,
             er: None,
+            lf: None,
+            lx: None,
         }
     }
 
@@ -464,10 +554,21 @@ impl Session {
         macro_rules! m { ($($f:ident),*) => { $(if d.$f.is_some() { self.$f = d.$f.clone(); })* }; }
         m!(
             ag, st, sub, repo, br, tool, t0, tst, sum, seen, host, hn, snz, ntf, n, ok, eta, exit,
-            ctx, mdl, pm, pr, prs, hush, fc, la, lr, tp, dur, qd, lm, ll, lp, er
+            ctx, mdl, pm, pr, prs, hush, fc, la, lr, tp, dur, qd, lm, ll, lp, er, lf, lx
         );
     }
 }
+body!(
+    /// A last message's attachment (proto 0.35), referred to from its markdown as `al:<id>`.
+    Att {
+        #[n(0)] id: String,
+        #[n(1)] r#type: String,
+        #[n(2)] size: u64,
+        #[n(3)] #[serde(skip_serializing_if = "Option::is_none")] alt: Option<String>,
+        #[n(4)] #[serde(skip_serializing_if = "Option::is_none")] w: Option<u64>,
+        #[n(5)] #[serde(skip_serializing_if = "Option::is_none")] h: Option<u64>,
+    }
+);
 /// `session.ctx` value that clears the context fill (a delta cannot remove a key).
 pub const CTX_UNKNOWN: u64 = 255;
 
@@ -693,6 +794,13 @@ body!(Cmd {
     #[n(9)] #[serde(skip_serializing_if = "Option::is_none")] ptr: Option<PointerArg>,
     /// With `answer` (proto 0.32): bit i = question i is answered by its typed draft.
     #[n(10)] #[serde(skip_serializing_if = "Option::is_none")] tx: Option<u64>,
+    /// With `blob` (proto 0.35): which attachment of the last message, and from where.
+    #[n(11)] #[serde(skip_serializing_if = "Option::is_none")] bl: Option<BlobArg>,
+});
+body!(BlobArg {
+    #[n(0)] lm: u64,
+    #[n(1)] id: String,
+    #[n(2)] #[serde(skip_serializing_if = "Option::is_none")] off: Option<u64>,
 });
 body!(CmdResult {
     #[n(0)] ok: bool,
@@ -741,6 +849,31 @@ body!(
         #[n(6)] #[serde(skip_serializing_if = "Option::is_none")] rv: Option<u64>,
     }
 );
+body!(
+    /// The selection (proto 0.34, PROTOCOL.md §6k): the session the user last selected on a device
+    /// (`cmd view`), which every other device follows. `sid` 0 = none; `by` and `uid` name the
+    /// device that selected it.
+    Sel {
+        #[n(0)] sid: u64,
+        #[n(1)] #[serde(skip_serializing_if = "Option::is_none")] by: Option<DeviceClass>,
+        #[n(2)]
+        #[cbor(with = "opt_uid", has_nil)]
+        #[serde(skip_serializing_if = "Option::is_none", serialize_with = "ser_opt_hex")]
+        uid: Option<[u8; 8]>,
+    }
+);
+body!(
+    /// A chunk of a last message's attachment (proto 0.35), the answer to `cmd blob`.
+    Blob {
+        #[n(0)] sid: u64,
+        #[n(1)] lm: u64,
+        #[n(2)] id: String,
+        #[n(3)] off: u64,
+        #[n(4)] total: u64,
+        #[n(5)] r#type: String,
+        #[n(6)] #[cbor(with = "minicbor::bytes")] #[serde(serialize_with = "hex_ser")] data: Vec<u8>,
+    }
+);
 body!(Batt {
     #[n(0)]
     pct: u64,
@@ -778,6 +911,45 @@ body!(Transcript {
     autosend_ms: u64,
 });
 
+// ── say: agent voice (proto 0.37, extension `say`) ──
+body!(
+    /// A narrator line: the caption and what it says; the clip follows in [`Say`] chunks.
+    SayStart {
+    #[n(0)] cid: u64,
+    #[n(1)] pri: SayPri,
+    #[n(2)] items: Vec<SayItem>,
+    /// The caption, <= 360 bytes.
+    #[n(4)] text: String,
+    /// The clip's length in ms.
+    #[n(5)] ms: u64,
+    #[n(6)] codec: SayCodec,
+    #[n(7)] #[serde(skip_serializing_if = "Option::is_none")] source: Option<SaySource>,
+});
+body!(SayItem {
+    #[n(0)] sid: u64,
+    #[n(1)] #[serde(skip_serializing_if = "Option::is_none")] rid: Option<u64>,
+    #[n(2)] kind: SayKind,
+});
+body!(
+    /// Up to 16 whole 240-byte adpcm16k blocks of the clip.
+    Say {
+    #[n(0)] cid: u64,
+    #[n(1)] seq: u64,
+    #[n(2)] #[cbor(with = "minicbor::bytes")] #[serde(serialize_with = "hex_ser")] data: Vec<u8>,
+});
+body!(SayEnd {
+    #[n(0)] cid: u64,
+    /// The daemon withdrew the line (its requests settled).
+    #[n(1)] #[serde(skip_serializing_if = "Option::is_none")] cancel: Option<bool>,
+});
+body!(
+    /// The device's answer: `want` (send from `next`) or the line's one final status.
+    Said {
+    #[n(0)] cid: u64,
+    #[n(1)] st: SaidStatus,
+    #[n(2)] #[serde(skip_serializing_if = "Option::is_none")] next: Option<u64>,
+});
+
 // ── firmware update (proto 0.15) ──
 body!(FwBegin {
     /// The image's length in bytes; 0 stops the transfer in progress.
@@ -806,6 +978,9 @@ body!(FwAck {
     /// Bytes received and written so far: the offset the device wants next.
     #[n(1)] next: u64,
     #[n(2)] #[serde(skip_serializing_if = "Option::is_none")] msg: Option<String>,
+    /// Only in the `go` that answers `fw_begin`: at most this many chunks may be sent past `next`
+    /// (absent: 4).
+    #[n(3)] #[serde(skip_serializing_if = "Option::is_none")] win: Option<u64>,
 });
 
 // ── agent graph (proto 0.22, GRAPH.md) ──

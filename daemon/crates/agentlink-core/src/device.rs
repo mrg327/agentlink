@@ -7,7 +7,9 @@ use crate::deltas::DeltaQueue;
 use crate::focus::{FocusError, FocusTarget};
 use crate::module::{claims, Admit, Device, LinkInfo, PreHello, ToLink};
 use crate::registry::{now_unix, Route, Update};
+use crate::rich::{Limits, ReadErr, BLOB_OVERHEAD, RICH_MINOR};
 use crate::scroll::{Batch, Coalescer, RESULT_MIN_GAP};
+use crate::text::Field;
 use crate::trace::{Dir, Trace};
 use crate::transport::Link;
 use agentlink_proto::*;
@@ -42,6 +44,14 @@ struct Conn {
     deltas: DeltaQueue,
     /// Job sessions (proto 0.9) withheld from a device that cannot decode them.
     hidden: HashSet<u64>,
+    /// The device's hello uid, from proto 0.36: the key of the sessions it evicted (tidy.rs,
+    /// `CoreCtx::tidy`), kept apart from `hidden`.
+    tidy: Option<crate::tidy::Uid>,
+    /// The device's hello uid when it hides nested sessions (nested.rs, `CoreCtx::nested`), kept
+    /// apart from `hidden` and the evictions.
+    nested: Option<crate::tidy::Uid>,
+    /// The nested sessions withheld from this link.
+    nested_held: HashSet<u64>,
     /// Requests this link has sent the device and not yet cleared: after a lag, the ones no longer
     /// pending get the `clear` the device missed (issue 20261109-2ec5).
     rids: HashSet<u64>,
@@ -49,6 +59,8 @@ struct Conn {
     linked: Option<crate::broker::Linked>,
     /// What this device shows of a request's questions (proto 0.32 `caps.ql`).
     shows: crate::broker::Shows,
+    /// How this device shows text (proto 0.33 `caps.tc`).
+    text: crate::text::TextProfile,
     /// The device modules, for the hooks before a hello (no module owns the link yet).
     modules: Modules,
     /// Who serves the link once its hello came, and what its hooks are told.
@@ -183,12 +195,36 @@ impl Conn {
                 s.er.take()
                     .map(|e| if e.is_empty() { e } else { "…".into() });
         }
+        // repo, branch, summary and question as long as this device shows them (proto 0.33 `caps.tc`)
+        let t = &self.text;
+        s.repo = s.repo.map(|v| t.session(v, Field::Repo));
+        s.br = s.br.map(|v| t.session(v, Field::Branch));
+        s.sum = s.sum.map(|v| t.session(v, Field::Summary));
+        s.q = s.q.map(|v| t.session(v, Field::Question));
+        // the last message's markdown form and images: proto 0.35, a device that claims caps.rich
+        // (LAST-MESSAGE.md §5). Under meta: no images, and `lf` 0 (the reader gets no markdown).
+        match self.rich_limits() {
+            None => (s.lf, s.lx) = (None, None),
+            Some(_) if self.privacy == Privacy::Meta => {
+                s.lf = s.lf.map(|_| 0);
+                s.lx = None;
+            }
+            Some(l) => s.lx = s.lx.map(|x| l.filter(&x)),
+        }
         if self.privacy == Privacy::Meta {
             s.sum = None;
             // which pull request a session works on says what it works on
             (s.pr, s.prs) = (None, None);
         }
         s
+    }
+
+    /// What this device takes of a rich last message: `None` below proto 0.35 or without `caps.rich`.
+    fn rich_limits(&self) -> Option<Limits> {
+        if self.peer_minor < RICH_MINOR {
+            return None;
+        }
+        self.hello.as_ref()?.caps.rich.as_ref().map(Limits::of)
     }
 
     /// A changed notify setting, to a device that can decode it (proto 0.25), before the finish it
@@ -244,6 +280,12 @@ impl Conn {
             self.hidden.insert(s.sid);
         }
         self.hidden.contains(&s.sid)
+    }
+
+    /// `att` fit to this device's text profile (proto 0.33 `caps.tc`, [`crate::broker::Broker::refit`]).
+    fn refit(&self, shared: &CoreCtx, att: Attention) -> Attention {
+        let max_msg = self.hello.as_ref().map_or(0, |h| h.caps.max_msg);
+        shared.broker.refit(att, &self.text, max_msg)
     }
 
     /// Sends `msg`, after the held deltas so the device sees everything in order.
@@ -443,6 +485,8 @@ const KEYS_SEL_MINOR: u64 = 32;
 /// Question kinds, defaults and "Other" (`ask_q` keys 4-7), `caps.ql`, answer keyboards
 /// (`kb_start.rid` / `qi`), typed answers (`cmd answer.tx`) and `result.qi`: proto 0.32.
 const QUESTIONS_MINOR: u64 = 32;
+/// The device's charset and text limits (`caps.tc`, PROTOCOL.md §2a).
+const TEXT_MINOR: u64 = 33;
 
 /// `action_dictate` on an attention, and `dictate` naming its `rid`, need proto 0.8.
 const DICTATE_MINOR: u64 = 8;
@@ -543,9 +587,13 @@ pub async fn run_link(
         dictate: false,
         deltas: DeltaQueue::default(),
         hidden: HashSet::new(),
+        tidy: None,
+        nested: None,
+        nested_held: HashSet::new(),
         rids: HashSet::new(),
         linked: None,
         shows: crate::broker::Shows::OLD,
+        text: crate::text::TextProfile::DEFAULT,
         modules: shared.modules(),
         served: Served {
             info: info.clone(),
@@ -598,17 +646,41 @@ pub async fn run_link(
     unlist(&shared, dev_key, link_id);
     c.served.owner.link_down(link_id);
     shared.ota.link_down(link_id);
+    shared.say.link_down(link_id);
     tracing::info!("device disconnected: {peer}");
     result
 }
 
-/// Drops the link's entry from the device list, unless a newer link for the same device has
-/// already replaced it.
+/// Lists link `link_id` as device `key`, in place of what the link listed before (a re-handshake).
+/// The device's newest live link is the one shown.
+fn list(shared: &CoreCtx, key: &str, link_id: u64, entry: Value) {
+    let mut links = shared.device_links.lock().unwrap();
+    let mut devices = shared.devices.lock().unwrap();
+    let live = links.entry(key.to_owned()).or_default();
+    live.retain(|(id, _)| *id != link_id);
+    live.push((link_id, entry.clone()));
+    devices.insert(key.to_owned(), entry);
+}
+
+/// Drops the link's entry from the device list. Another live link of the same device stays listed:
+/// a BLE link ended because its device is on USB (issue 20261218-91b0) leaves the USB link shown,
+/// whichever of the two handshook last.
 fn unlist(shared: &CoreCtx, dev_key: Option<String>, link_id: u64) {
     let Some(key) = dev_key else { return };
+    let mut links = shared.device_links.lock().unwrap();
     let mut devices = shared.devices.lock().unwrap();
-    if devices.get(&key).and_then(|d| d["link"].as_u64()) == Some(link_id) {
-        devices.remove(&key);
+    let Some(live) = links.get_mut(&key) else {
+        return;
+    };
+    live.retain(|(id, _)| *id != link_id);
+    match live.last() {
+        Some((_, entry)) => {
+            devices.insert(key, entry.clone());
+        }
+        None => {
+            links.remove(&key);
+            devices.remove(&key);
+        }
     }
 }
 
@@ -740,8 +812,14 @@ async fn handshake(
         None => c.linked = Some(shared.broker.link_as(shows)),
     }
     c.shows = shows;
+    c.text = match &hello.1.caps.tc {
+        Some(tc) if c.peer_minor >= TEXT_MINOR => crate::text::TextProfile::of(tc),
+        _ => crate::text::TextProfile::DEFAULT,
+    };
     c.deltas.clear(); // the snapshot below carries them
     c.hidden.clear();
+    c.tidy = (c.peer_minor >= crate::tidy::TIDY_MINOR).then_some(hello.1.dev.uid);
+    c.nested = (!shared.nested.shows(&hello.1.dev)).then_some(hello.1.dev.uid);
     c.rids.clear(); // the welcome drops the device's cards; the pending ones are re-sent below
 
     // Subscribe before taking the snapshot so no update is lost in between.
@@ -759,21 +837,20 @@ async fn handshake(
     // before the welcome: a device that has its snapshot is in `agentlink status` (issue 20261209-af11).
     let key = hex::encode(hello.1.dev.uid);
     let dev = serde_json::to_value(&hello.1.dev).unwrap_or_default();
-    {
-        let mut devices = shared.devices.lock().unwrap();
-        if let Some(old) = dev_key.take().filter(|k| *k != key) {
-            devices.remove(&old);
-        }
-        devices.insert(
-            key.clone(),
-            json!({"transport": info.transport, "peer": peer, "dev": dev, "link": link_id}),
-        );
+    if let Some(old) = dev_key.take().filter(|k| *k != key) {
+        unlist(shared, Some(old), link_id);
     }
+    let entry = json!({"transport": info.transport, "peer": peer, "dev": dev, "link": link_id});
+    list(shared, &key, link_id, entry);
     *dev_key = Some(key.clone());
     let w = welcome(&shared.host, replies, voice, keys, pointer, c.done_buzz);
     c.privacy = w.cfg.privacy.unwrap_or(Privacy::Meta);
     c.send(Some(hello.0), Message::Welcome(w)).await?;
-    let sessions = c.sessions_for_peer(sessions);
+    let sessions = unnested(shared, c, sessions);
+    let sessions = untidied(shared, c, sessions);
+    let mut sessions = c.sessions_for_peer(sessions);
+    // capped only now, so the sessions this device does not show leave room for the ones it does
+    sessions.truncate(crate::registry::MAX_SESSIONS);
     c.send(
         None,
         Message::Snapshot(Snapshot {
@@ -784,9 +861,20 @@ async fn handshake(
     .await?;
     // Requests still waiting for an answer: a device that connects now can still give it.
     for att in shared.broker.pending() {
+        let att = c.refit(shared, att);
         c.send(None, Message::Attention(att)).await?;
     }
     c.send_usage(shared.registry.usage()).await?;
+    // the selection to follow, its maker's too: a device that rebooted has forgotten it (§6k)
+    // (an evicted one is no selection for this device: §6m)
+    if let Some(sel) = shared.registry.selection() {
+        if c.peer_minor >= crate::sel::SEL_MINOR {
+            let sel =
+                Some(sel).filter(|s| !evicted(shared, c, s.sid) && !c.nested_held.contains(&s.sid));
+            c.send(None, Message::Sel(crate::sel::wire(sel.as_ref())))
+                .await?;
+        }
+    }
 
     let hello = c.hello.insert(hello.1);
     let dev = Device {
@@ -815,6 +903,18 @@ async fn handshake(
     Ok(updates)
 }
 
+/// Offers the link the narrator's spoken lines when its hello claims `say` at 0.37 (say.rs).
+fn say_attach(shared: &CoreCtx, c: &Conn, link_id: u64, tx: &crate::module::LinkTx) {
+    match &c.hello {
+        Some(h) if c.has(crate::say::SAY_MINOR, Feature::Say) => {
+            shared
+                .say
+                .attach(link_id, h.dev.class, h.caps.max_msg, tx.clone());
+        }
+        _ => shared.say.link_down(link_id),
+    }
+}
+
 async fn serve(
     shared: &CoreCtx,
     c: &mut Conn,
@@ -838,7 +938,8 @@ async fn serve(
     let (mtx, mut mrx) = tokio::sync::mpsc::unbounded_channel();
     c.served.owner.on_link(link_id, &mtx);
     // core's firmware updates send through the same inbox (ota.rs)
-    shared.ota.attach(link_id, mtx);
+    shared.ota.attach(link_id, mtx.clone());
+    say_attach(shared, c, link_id, &mtx);
     loop {
         let deferred_due = sc.deferred_due();
         let deltas_due = c.deltas.next_due();
@@ -863,6 +964,7 @@ async fn serve(
                         return Ok(());
                     }
                     *updates = handshake(shared, c, (id, h), link_id, info, dev_key).await?;
+                    say_attach(shared, c, link_id, &mtx);
                     tracing::info!("device re-handshake: {peer} ({transport})");
                 }
                 // held: the module answers every command, nothing reaches an agent or a terminal
@@ -879,7 +981,10 @@ async fn serve(
                         Some(dev) => c.served.owner.on_message(&dev, msg),
                         None => Some(msg),
                     };
-                    if let Some(msg) = msg {
+                    if let Some(Message::Said(s)) = msg {
+                        // the device's answer to a spoken line: no reply (PROTOCOL.md §6n)
+                        shared.say.said(link_id, s);
+                    } else if let Some(msg) = msg {
                         handle(shared, c, Envelope { id, re, msg }, &mut sc, &mut inflight, &mut vs).await?;
                     }
                 }
@@ -914,22 +1019,71 @@ async fn serve(
                 // held for the bench: dropped here, the resync at the end brings the watch up to date
                 Ok(_) | Err(RecvError::Lagged(_)) if c.served.held => {}
                 Ok(Update::Upsert(mut s)) => {
-                    if enters_finished(&s) {
-                        c.send_notify(crate::notify::mode()).await?;
+                    let nested = held(shared, c, s.sid);
+                    if nested && !crate::tidy::wants(&s) {
+                        // nested, on a device that hides them: not a word of it, not even a buzz
+                        c.nested_held.insert(s.sid);
+                    } else {
+                        // `hush` from the registry: back to a done that is no new finish (roll-up)
+                        let back = s.hush == Some(true);
+                        if enters_finished(&s) && !back {
+                            c.send_notify(crate::notify::mode()).await?;
+                        }
+                        if c.peer_minor >= PRESENCE_MINOR && !back {
+                            s.hush = finished_hush(shared, &s).await;
+                        }
+                        match c.tidy.filter(|u| shared.tidy.hidden(*u, s.sid)) {
+                            // a need for the user brings it in, in full
+                            _ if nested => surface(shared, c, s.sid).await?,
+                            // evicted: only a need for the user brings it back, in full; work does not
+                            Some(uid) if crate::tidy::wants(&s) => reveal(shared, c, uid, s.sid).await?,
+                            Some(_) => {}
+                            None => c.send_delta(s).await?,
+                        }
                     }
-                    if c.peer_minor >= PRESENCE_MINOR {
-                        s.hush = finished_hush(shared, &s).await;
-                    }
-                    c.send_delta(s).await?
                 }
                 Ok(Update::Gone(sid)) => {
-                    if !c.hidden.remove(&sid) {
+                    let tidied = c.tidy.is_some_and(|u| shared.tidy.reveal(u, sid));
+                    let nested = c.nested_held.remove(&sid);
+                    shared.nested.forget(sid);
+                    if !c.hidden.remove(&sid) && !tidied && !nested {
                         c.send(None, Message::Gone(Gone { sid })).await?
                     }
                 }
-                Ok(Update::Attention(a)) => c.send(None, Message::Attention(a)).await?,
+                Ok(Update::Nested(sid)) => {
+                    // shown already, then found nested: gone from a device that hides them
+                    let shown = !c.hidden.contains(&sid) && !evicted(shared, c, sid);
+                    if held(shared, c, sid) && c.nested_held.insert(sid) && shown {
+                        c.send(None, Message::Gone(Gone { sid })).await?
+                    }
+                }
+                Ok(Update::Attention(a)) => {
+                    if held(shared, c, a.sid) {
+                        surface(shared, c, a.sid).await?;
+                    }
+                    if let Some(uid) = c.tidy.filter(|u| shared.tidy.hidden(*u, a.sid)) {
+                        reveal(shared, c, uid, a.sid).await?;
+                    }
+                    let a = c.refit(shared, a);
+                    c.send(None, Message::Attention(a)).await?
+                }
                 Ok(Update::Clear(cl)) => c.send(None, Message::Clear(cl)).await?,
                 Ok(Update::Usage(u)) => c.send_usage(Some(u)).await?,
+                Ok(Update::Sel(sel)) => {
+                    // selected (on another device): an evicted session comes back to follow it
+                    let picked = sel.as_ref().map(|s| s.sid);
+                    if let Some(sid) = picked.filter(|s| held(shared, c, *s)) {
+                        surface(shared, c, sid).await?;
+                    }
+                    if let Some((uid, sid)) =
+                        c.tidy.zip(picked).filter(|(u, s)| shared.tidy.hidden(*u, *s))
+                    {
+                        reveal(shared, c, uid, sid).await?;
+                    }
+                    if crate::sel::reaches(sel.as_ref(), c.peer_minor, c.served.id) {
+                        c.send(None, Message::Sel(crate::sel::wire(sel.as_ref()))).await?
+                    }
+                }
                 // Missed updates: the device has drifted, so send a full replacement.
                 Err(RecvError::Lagged(_)) => resync(shared, c).await?,
                 Err(RecvError::Closed) => return Ok(()),
@@ -944,7 +1098,14 @@ async fn serve(
 /// A full replacement of what the device shows: after missed updates, or after a bench run held the link.
 async fn resync(shared: &CoreCtx, c: &mut Conn) -> Result<()> {
     c.deltas.clear();
-    let sessions = c.sessions_for_peer(shared.registry.snapshot());
+    if let Some(dev) = c.hello.as_ref().map(|h| h.dev.clone()) {
+        c.nested = (!shared.nested.shows(&dev)).then_some(dev.uid);
+    }
+    let sessions = unnested(shared, c, shared.registry.sessions());
+    let sessions = untidied(shared, c, sessions);
+    let mut sessions = c.sessions_for_peer(sessions);
+    // capped only now, so the sessions this device does not show leave room for the ones it does
+    sessions.truncate(crate::registry::MAX_SESSIONS);
     c.send(
         None,
         Message::Snapshot(Snapshot {
@@ -976,9 +1137,20 @@ async fn resync(shared: &CoreCtx, c: &mut Conn) -> Result<()> {
         .await?;
     }
     for att in pending {
+        let att = c.refit(shared, att);
         c.send(None, Message::Attention(att)).await?;
     }
-    c.send_usage(shared.registry.usage()).await
+    c.send_usage(shared.registry.usage()).await?;
+    // a selection made or cleared during the lag; none is sent as `sid` 0
+    let sel = shared
+        .registry
+        .selection()
+        .filter(|s| !evicted(shared, c, s.sid) && !c.nested_held.contains(&s.sid));
+    if crate::sel::reaches(sel.as_ref(), c.peer_minor, c.served.id) {
+        c.send(None, Message::Sel(crate::sel::wire(sel.as_ref())))
+            .await?;
+    }
+    Ok(())
 }
 
 async fn finished_hush(shared: &CoreCtx, s: &Session) -> Option<bool> {
@@ -1158,15 +1330,25 @@ async fn handle(
                 Vec::new()
             };
             let started = vs.keys.start(&shared.term, &t, &kb, tiles).await;
-            if let (Some((rid, qi, text)), crate::keys::Started::Opened(_)) = (&answer, &started) {
-                vs.keys.answer(kb.kid, *rid, *qi, text);
-            }
-            match started {
-                // no list, or a device below 0.28: no message it cannot decode
-                crate::keys::Started::Opened(r) if !r.tiles.is_empty() => {
-                    c.send(None, Message::KbReplies(r)).await
+            let seeded = match (&answer, &started) {
+                (Some((rid, qi, text)), crate::keys::Started::Opened(_)) => {
+                    vs.keys.answer(kb.kid, *rid, *qi, text)
                 }
-                _ => Ok(()),
+                _ => None,
+            };
+            if let crate::keys::Started::Opened(r) = started {
+                // no list, or a device below 0.28: no message it cannot decode
+                if !r.tiles.is_empty() {
+                    c.send(None, Message::KbReplies(r)).await?;
+                }
+            }
+            // an answer keyboard shows the draft (or default) it starts from (spec 0.32 §2.3)
+            match seeded {
+                Some(mut k) => {
+                    keys_for_peer(c.peer_minor, &mut k);
+                    c.send(None, Message::KbCands(k)).await
+                }
+                None => Ok(()),
             }
         }
         Message::KbStroke(kb) => {
@@ -1258,7 +1440,24 @@ async fn handle(
             None => Ok(()),
         },
         Message::Cmd(cmd) if cmd.op == CmdOp::Detail => detail_cmd(shared, c, env.id, &cmd).await,
+        Message::Cmd(cmd) if cmd.op == CmdOp::View => {
+            let res = view_cmd(shared, c, &cmd);
+            c.send(Some(env.id), Message::Result(res)).await
+        }
         Message::Cmd(cmd) if cmd.op == CmdOp::Review => review_cmd(shared, c, env.id, &cmd).await,
+        Message::Cmd(cmd) if cmd.op == CmdOp::Tidy => {
+            let res = tidy_cmd(shared, c).await?;
+            c.send(Some(env.id), Message::Result(res)).await
+        }
+        Message::Cmd(cmd) if cmd.op == CmdOp::Evict => {
+            let res = evict_cmd(shared, c, cmd.sid).await?;
+            c.send(Some(env.id), Message::Result(res)).await
+        }
+        Message::Cmd(cmd) if cmd.op == CmdOp::Restore => {
+            let res = restore_cmd(shared, c).await?;
+            c.send(Some(env.id), Message::Result(res)).await
+        }
+        Message::Cmd(cmd) if cmd.op == CmdOp::Blob => blob_cmd(shared, c, env.id, &cmd).await,
         Message::Cmd(cmd) if cmd.op == CmdOp::Graph => {
             let graph = cmd.sid.and_then(|sid| shared.registry.graph(sid));
             match graph {
@@ -1358,7 +1557,8 @@ fn hand_back(shared: &CoreCtx, cmd: &Cmd) {
 /// `cmd detail {rid, arg: off}` (proto 0.11, ANSWER-WINDOW.md §4): the full text of an open request
 /// from byte `off`, as `detail` chunks of at most [`DETAIL_CHUNK`](crate::broker::DETAIL_CHUNK) bytes
 /// cut on character boundaries, then one `result`. Without a rid (proto 0.18, LAST-MESSAGE.md §2.3): the
-/// session's last message, its chunks naming the message (`lm`). Withheld under privacy `meta`.
+/// session's last message, its chunks naming the message (`lm`): as markdown naming the images it
+/// takes for a device with `caps.rich` (proto 0.35, LAST-MESSAGE.md §5). Withheld under privacy `meta`.
 async fn detail_cmd(shared: &CoreCtx, c: &mut Conn, id: u64, cmd: &Cmd) -> Result<()> {
     let off = match cmd.arg {
         None => Some(0),
@@ -1385,7 +1585,13 @@ async fn detail_cmd(shared: &CoreCtx, c: &mut Conn, id: u64, cmd: &Cmd) -> Resul
                 None => Err((ResultErr::Denied, "sid required")),
                 Some(sid) => match shared.registry.last_message(sid) {
                     None => Err((ResultErr::Stale, "no last message")),
-                    Some((lm, text)) => at(text, off).map(|(t, o)| (None, sid, Some(lm), t, o)),
+                    Some((lm, text)) => {
+                        let rich = c.rich_limits().and_then(|l| {
+                            let (rm, r) = shared.registry.rich_message(sid)?;
+                            (rm == lm).then(|| r.markdown(&l.filter(&r.atts()), l.md_max))
+                        });
+                        at(rich.unwrap_or(text), off).map(|(t, o)| (None, sid, Some(lm), t, o))
+                    }
                 },
             },
             (Some(rid), Some(off)) => shared
@@ -1408,6 +1614,63 @@ async fn detail_cmd(shared: &CoreCtx, c: &mut Conn, id: u64, cmd: &Cmd) -> Resul
                     rv: None,
                 };
                 c.send(None, Message::Detail(d)).await?;
+            }
+            CmdResult::ok()
+        }
+        Err((err, msg)) => fail(err, msg),
+    };
+    c.send(Some(id), Message::Result(res)).await
+}
+
+/// `cmd blob {sid, bl: {lm, id, off}}` (proto 0.35, LAST-MESSAGE.md §5): an image of the session's
+/// last message from byte `off`, as `blob` chunks of at most `max_msg - 256` bytes, then one
+/// `result`. Only the attachments the device's `caps.rich` take; the file is checked again.
+/// Withheld under privacy `meta`. Never traced (trace.rs).
+async fn blob_cmd(shared: &CoreCtx, c: &mut Conn, id: u64, cmd: &Cmd) -> Result<()> {
+    let res = match (c.rich_limits(), cmd.sid, &cmd.bl) {
+        (None, ..) => Err((
+            ResultErr::Unsupported,
+            "blob needs proto 0.35 and caps.rich",
+        )),
+        _ if !preview_allowed(c.privacy) => Err((ResultErr::Denied, "content is withheld")),
+        (_, None, _) => Err((ResultErr::Denied, "sid required")),
+        (_, _, None) => Err((ResultErr::Denied, "bl required")),
+        (Some(l), Some(sid), Some(bl)) => match shared.registry.rich_message(sid) {
+            None => Err((ResultErr::Stale, "no last message")),
+            Some((lm, _)) if lm != bl.lm => Err((ResultErr::Stale, "message moved on")),
+            Some((_, r)) if !l.filter(&r.atts()).iter().any(|a| a.id == bl.id) => {
+                Err((ResultErr::Denied, "not an attachment this device takes"))
+            }
+            Some((lm, r)) => match r.read(&bl.id) {
+                Err(ReadErr::Unknown) => Err((ResultErr::Denied, "no such attachment")),
+                Err(ReadErr::Gone) => Err((ResultErr::Stale, "gone")),
+                Ok((mime, data)) => match usize::try_from(bl.off.unwrap_or(0)) {
+                    Ok(off) if off <= data.len() => Ok((sid, lm, bl.id.clone(), mime, data, off)),
+                    _ => Err((ResultErr::Denied, "bad offset")),
+                },
+            },
+        },
+    };
+    let res = match res {
+        Ok((sid, lm, aid, mime, data, off)) => {
+            let max_msg = c.hello.as_ref().map_or(0, |h| h.caps.max_msg);
+            let step = usize::try_from(max_msg.saturating_sub(BLOB_OVERHEAD).clamp(256, 65536))
+                .unwrap_or(256);
+            let total = data.len() as u64;
+            let mut at = off;
+            while at < data.len() {
+                let end = (at + step).min(data.len());
+                let b = Blob {
+                    sid,
+                    lm,
+                    id: aid.clone(),
+                    off: at as u64,
+                    total,
+                    r#type: mime.into(),
+                    data: data[at..end].to_vec(),
+                };
+                c.send(None, Message::Blob(b)).await?;
+                at = end;
             }
             CmdResult::ok()
         }
@@ -1543,6 +1806,178 @@ fn chunks(text: &str, off: usize, max: usize) -> Vec<(usize, &str)> {
             return out;
         }
         at = end;
+    }
+}
+
+/// `cmd view` (proto 0.34, PROTOCOL.md §6k): the user selected session `sid` on this device, so the
+/// others follow it.
+fn view_cmd(shared: &CoreCtx, c: &Conn, cmd: &Cmd) -> CmdResult {
+    let Some(hello) = c.hello.as_ref() else {
+        return fail(ResultErr::Unsupported, "view before hello");
+    };
+    let sel = crate::sel::Selection {
+        sid: cmd.sid.unwrap_or(0),
+        by: hello.dev.class,
+        uid: hello.dev.uid,
+        link: c.served.id,
+        at: crate::registry::now_unix(),
+    };
+    if shared.registry.select(sel) {
+        CmdResult::ok()
+    } else {
+        fail(ResultErr::Stale, "unknown session")
+    }
+}
+
+/// `cmd tidy` (proto 0.36, PROTOCOL.md §6m): evicts each resting session from this device, `gone`
+/// to this link only. Ones evicted already are not sent again.
+async fn tidy_cmd(shared: &CoreCtx, c: &mut Conn) -> Result<CmdResult> {
+    let Some(uid) = c.tidy else {
+        return Ok(fail(ResultErr::Unsupported, "tidy needs proto 0.36"));
+    };
+    let pending = pending_sids(shared);
+    let sel = shared.registry.selection().map(|s| s.sid);
+    let rest = shared
+        .registry
+        .sessions()
+        .into_iter()
+        .filter(|s| crate::tidy::resting(s, &pending, sel) && !c.nested_held.contains(&s.sid))
+        .map(|s| s.sid);
+    let gone = shared.tidy.hide(uid, rest);
+    curated(shared, c, "tidy", gone.len());
+    for sid in gone {
+        c.send(None, Message::Gone(Gone { sid })).await?;
+    }
+    Ok(CmdResult::ok())
+}
+
+/// `cmd evict` (proto 0.36, §6m): evicts session `sid` from this device whatever its state, `gone`
+/// to this link only. The selection, when it is `sid`, is cleared for this device alone.
+async fn evict_cmd(shared: &CoreCtx, c: &mut Conn, sid: Option<u64>) -> Result<CmdResult> {
+    let Some(uid) = c.tidy else {
+        return Ok(fail(ResultErr::Unsupported, "evict needs proto 0.36"));
+    };
+    let known = sid.filter(|sid| shared.registry.sessions().iter().any(|s| s.sid == *sid));
+    let Some(sid) = known else {
+        return Ok(fail(ResultErr::Stale, "unknown session"));
+    };
+    let gone = shared.tidy.hide(uid, [sid]);
+    curated(shared, c, "evict", gone.len());
+    if !gone.is_empty() {
+        c.send(None, Message::Gone(Gone { sid })).await?;
+        if shared.registry.selection().is_some_and(|s| s.sid == sid) {
+            c.send(None, Message::Sel(crate::sel::wire(None))).await?;
+        }
+    }
+    Ok(CmdResult::ok())
+}
+
+/// `cmd restore` (proto 0.36, §6m): every session evicted from this device comes back, in full.
+async fn restore_cmd(shared: &CoreCtx, c: &mut Conn) -> Result<CmdResult> {
+    let Some(uid) = c.tidy else {
+        return Ok(fail(ResultErr::Unsupported, "restore needs proto 0.36"));
+    };
+    let back = shared.tidy.restore(uid);
+    curated(shared, c, "restore", back.len());
+    for s in shared.registry.sessions() {
+        if back.contains(&s.sid) && !c.nested_held.contains(&s.sid) {
+            c.send_delta(s).await?;
+        }
+    }
+    Ok(CmdResult::ok())
+}
+
+/// Traces a curating cmd: how many sessions it moved, never which.
+fn curated(shared: &CoreCtx, c: &Conn, what: &str, n: usize) {
+    let meta = json!({ "sessions": n });
+    shared
+        .trace
+        .record(&c.src, Dir::Internal, what, None, None, meta, None);
+}
+
+/// The sessions a request waits on: never tidied away, and they end an eviction.
+fn pending_sids(shared: &CoreCtx) -> HashSet<u64> {
+    shared.broker.pending().iter().map(|a| a.sid).collect()
+}
+
+/// Whether this device evicted session `sid`.
+fn evicted(shared: &CoreCtx, c: &Conn, sid: u64) -> bool {
+    c.tidy.is_some_and(|u| shared.tidy.hidden(u, sid))
+}
+
+/// A snapshot for this device without the sessions it evicted, with the ones that came to need the
+/// user while it was away put back.
+fn untidied(shared: &CoreCtx, c: &Conn, sessions: Vec<Session>) -> Vec<Session> {
+    let Some(uid) = c.tidy else {
+        return sessions;
+    };
+    let pending = pending_sids(shared);
+    shared
+        .tidy
+        .filter(uid, sessions, |s| crate::tidy::needs(s, &pending))
+}
+
+/// Whether `sid` is a nested session this device hides and has not been shown (nested.rs).
+fn held(shared: &CoreCtx, c: &Conn, sid: u64) -> bool {
+    c.nested
+        .is_some_and(|u| shared.registry.nested(sid) && !shared.nested.contains(u, sid))
+}
+
+/// A snapshot for a device that hides nested sessions: without the ones it has not been shown,
+/// except those that need the user or are the selection, which it is shown from now on.
+fn unnested(shared: &CoreCtx, c: &mut Conn, sessions: Vec<Session>) -> Vec<Session> {
+    c.nested_held.clear();
+    let Some(uid) = c.nested else {
+        return sessions;
+    };
+    let pending = pending_sids(shared);
+    let sel = shared.registry.selection().map(|s| s.sid);
+    let mut out = Vec::with_capacity(sessions.len());
+    for s in sessions {
+        if !shared.registry.nested(s.sid) || shared.nested.contains(uid, s.sid) {
+            out.push(s);
+        } else if crate::tidy::needs(&s, &pending) || sel == Some(s.sid) {
+            shared.nested.insert(uid, s.sid);
+            out.push(s);
+        } else {
+            c.nested_held.insert(s.sid);
+        }
+    }
+    out
+}
+
+/// Shows a nested session to this device from now on: in full, as a new one (an eviction of it ends
+/// too, it needs the user).
+async fn surface(shared: &CoreCtx, c: &mut Conn, sid: u64) -> Result<()> {
+    if let Some(uid) = c.nested {
+        shared.nested.insert(uid, sid);
+    }
+    c.nested_held.remove(&sid);
+    match c.tidy {
+        Some(uid) => reveal(shared, c, uid, sid).await,
+        None => match shared
+            .registry
+            .sessions()
+            .into_iter()
+            .find(|s| s.sid == sid)
+        {
+            Some(s) => c.send_delta(s).await,
+            None => Ok(()),
+        },
+    }
+}
+
+/// Shows an evicted session to this device again: in full, as a new one.
+async fn reveal(shared: &CoreCtx, c: &mut Conn, uid: crate::tidy::Uid, sid: u64) -> Result<()> {
+    shared.tidy.reveal(uid, sid);
+    match shared
+        .registry
+        .sessions()
+        .into_iter()
+        .find(|s| s.sid == sid)
+    {
+        Some(s) => c.send_delta(s).await,
+        None => Ok(()),
     }
 }
 
@@ -1921,7 +2356,7 @@ async fn type_cmd(shared: &CoreCtx, cmd: &Cmd) -> CmdResult {
         return fail(ResultErr::Denied, "a queued message answers no request");
     }
     // a queued message types at once, even mid-turn; it waits only while typing would answer a prompt
-    let busy =
+    let mut busy =
         queueing && !crate::queue::can_take_input(&session, shared.broker.open_for(session.sid));
     let mut source = String::new();
     let text = if cmd.op == CmdOp::Dictate {
@@ -1937,12 +2372,9 @@ async fn type_cmd(shared: &CoreCtx, cmd: &Cmd) -> CmdResult {
             // an answer to that card (a form's free-text field), not a new prompt
             return dictate_answer(shared, &detail, session.sid, rid, aid);
         }
-        if !busy {
-            if let Some(why) = crate::typing::refusal(&session, shared.broker.open_for(session.sid))
-            {
-                return fail(ResultErr::Denied, why);
-            }
-        }
+        // a dictation that would be refused is held instead, as with `q` (issue 20261217-8288): the
+        // device may have dropped the recording, so a refusal would lose the user's words
+        busy |= crate::typing::refusal(&session, shared.broker.open_for(session.sid)).is_some();
         source = format!("recording {aid}");
         let Some(text) = shared.transcripts.lock().unwrap().take(aid, session.sid) else {
             return fail(ResultErr::Stale, "no transcript for that recording");
@@ -2034,8 +2466,8 @@ async fn queue_message(
     let Some(sid) = cmd.sid else {
         return fail(ResultErr::Stale, "unknown session");
     };
-    shared.queue.put(sid, text.to_owned(), source.clone());
-    shared.registry.set_qd(sid, &crate::queue::preview(text));
+    let qd = shared.queue.put(sid, text.to_owned(), source.clone());
+    shared.registry.set_qd(sid, &qd);
     // the source (reply index or recording), never the text
     shared.trace.audit(
         "queue",
@@ -2271,6 +2703,7 @@ mod tests {
             aids: None,
             ptr: None,
             tx: None,
+            bl: None,
         }
     }
 
@@ -2330,6 +2763,7 @@ mod tests {
             aids: None,
             ptr: None,
             tx: None,
+            bl: None,
         }
     }
 
@@ -2420,9 +2854,13 @@ mod tests {
                 dictate: false,
                 deltas: DeltaQueue::default(),
                 hidden: HashSet::new(),
+                tidy: None,
+                nested: None,
+                nested_held: HashSet::new(),
                 rids: HashSet::new(),
                 linked: None,
                 shows: crate::broker::Shows::OLD,
+                text: crate::text::TextProfile::DEFAULT,
                 modules: Modules::default(),
                 served: Served::default(),
                 hello: None,
@@ -2531,8 +2969,8 @@ mod tests {
         assert!(r.ok);
         assert_eq!(
             qd_of(&shared, sid).as_deref(),
-            Some("Continue"),
-            "a new one replaces the old"
+            Some("Run the tests Continue"),
+            "a new one follows the old"
         );
     }
 
@@ -2603,6 +3041,58 @@ mod tests {
         assert_eq!(term.sent.lock().unwrap().len(), 2, "not typed twice");
     }
 
+    /// Issue 20261217-8288: dictating while the agent asks loses nothing. A dictation without `q`
+    /// is held as if it had one, a second one is added after the first, and both are typed, in
+    /// order, as one message once the question is answered.
+    #[tokio::test]
+    async fn dictations_while_the_agent_asks_are_all_kept_and_typed_in_order() {
+        use crate::registry::{SessionEvent, SessionPatch};
+        let term = Arc::new(FakeTerm::default());
+        let shared = shared_typing(term.clone());
+        crate::queue::spawn_delivery(shared.clone(), std::time::Duration::from_millis(20));
+        let sid = add_session(&shared);
+        let mut p = SessionPatch::new(Agent::Claude);
+        p.state = Some(SessState::Input);
+        p.sub = Some(InputSub::Question);
+        shared.registry.apply(SessionEvent::Update {
+            key: "claude:s".into(),
+            via: crate::registry::Via::Local,
+            patch: p,
+            ctx: crate::registry::HostCtx::default(),
+        });
+        let mut t = shared.transcripts.lock().unwrap();
+        t.put(172, Some(sid), "use the old port".into());
+        t.put(173, Some(sid), "and rerun".into());
+        drop(t);
+        // older firmware: no `q`
+        let r = handle_cmd(
+            &shared,
+            &type_cmd_of(CmdOp::Dictate, sid, Some(172), Some(1250)),
+        )
+        .await;
+        assert!(r.ok, "held, not refused: {r:?}");
+        assert_eq!(qd_of(&shared, sid).as_deref(), Some("use the old port"));
+        let r = handle_cmd(&shared, &queue_cmd(CmdOp::Dictate, sid, Some(173))).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(
+            qd_of(&shared, sid).as_deref(),
+            Some("use the old port and rerun")
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(term.sent.lock().unwrap().is_empty(), "still asking");
+        set_state(&shared, SessState::Work);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(
+            *term.sent.lock().unwrap(),
+            vec!["use the old port and rerun", "\\r"]
+        );
+        assert_eq!(qd_of(&shared, sid).as_deref(), Some(""));
+        // a quick reply without `q` is still refused: it is one tap to send again
+        set_asking(&shared);
+        let r = handle_cmd(&shared, &type_cmd_of(CmdOp::Type, sid, Some(0), None)).await;
+        assert!(!r.ok && r.err == Some(ResultErr::Denied), "{r:?}");
+    }
+
     #[tokio::test]
     async fn a_refused_delivery_keeps_the_message() {
         #[derive(Default)]
@@ -2666,9 +3156,13 @@ mod tests {
                 dictate: false,
                 deltas: DeltaQueue::default(),
                 hidden: HashSet::new(),
+                tidy: None,
+                nested: None,
+                nested_held: HashSet::new(),
                 rids: HashSet::new(),
                 linked: None,
                 shows: crate::broker::Shows::OLD,
+                text: crate::text::TextProfile::DEFAULT,
                 modules: Modules::default(),
                 served: Served::default(),
                 hello: None,
@@ -2689,9 +3183,13 @@ mod tests {
             dictate: false,
             deltas: DeltaQueue::default(),
             hidden: HashSet::new(),
+            tidy: None,
+            nested: None,
+            nested_held: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
+            text: crate::text::TextProfile::DEFAULT,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -2896,6 +3394,7 @@ mod tests {
             aids: None,
             ptr: None,
             tx: None,
+            bl: None,
         }
     }
 
@@ -3070,6 +3569,670 @@ mod tests {
         d.next().await; // welcome
         d.next().await; // snapshot
         d
+    }
+
+    /// A hello at proto 0.`minor` that declares `tc` (proto 0.33).
+    fn hello_tc(minor: u64, tc: agentlink_proto::TextCaps) -> Vec<u8> {
+        let mut env = Envelope::from_bytes(&hello_with_minor("1.0.0", minor)).unwrap();
+        if let Message::Hello(h) = &mut env.msg {
+            h.caps.tc = Some(tc);
+            h.caps.max_msg = 8192;
+        }
+        env.to_bytes().unwrap()
+    }
+
+    fn unicode_tc() -> agentlink_proto::TextCaps {
+        agentlink_proto::TextCaps {
+            cs: agentlink_proto::Charset::Unicode,
+            title: Some(120),
+            text: Some(640),
+            opt: Some(96),
+            ah: None,
+            aq: None,
+            al: None,
+            ad: None,
+            repo: Some(64),
+            br: None,
+            sum: None,
+            sq: None,
+        }
+    }
+
+    /// A device that declares `caps.tc` (proto 0.33) gets the title, text and options as the agent
+    /// wrote them and as long as it says; one below 0.33, or without `tc`, gets them as before.
+    #[tokio::test]
+    async fn a_device_gets_text_as_its_caps_tc_says() {
+        use crate::broker::{Meaning, Request};
+        use crate::text::HIDDEN;
+        use std::time::Duration;
+        let shared = shared();
+        let title = "Запустить команду в репозитории agentlink".to_owned();
+        let text = format!("✨ {}", "x".repeat(300));
+        let opt = "Да, и не спрашивать снова для этой команды".to_owned();
+        let req = |sid| Request {
+            sid,
+            key: format!("claude:{sid}"),
+            tool: Some("Bash".into()),
+            kind: AttKind::Approval,
+            title: Some(title.clone()),
+            text: Some(text.clone()),
+            opts: vec![(opt.clone(), Meaning::Allow)],
+            ttl: Duration::from_secs(15),
+            focus_only: false,
+            dictate: false,
+            notice: false,
+            standing: None,
+            questions: Vec::new(),
+            review: None,
+            note: None,
+        };
+        let connect = |hello: Vec<u8>| {
+            let mut d = spawn_link(&shared);
+            d.to_daemon.send(hello).unwrap();
+            d
+        };
+        let mut big = connect(hello_tc(33, unicode_tc()));
+        let mut old = connect(hello_tc(32, unicode_tc()));
+        let mut plain = connect(hello_with_minor("1.0.0", 33));
+        for d in [&mut big, &mut old, &mut plain] {
+            d.next().await; // welcome
+            d.next().await; // snapshot
+        }
+        let (_rid, _wait) = shared.broker.open(req(1));
+        let att = |m: Message| match m {
+            Message::Attention(a) => a,
+            m => panic!("expected attention, got {m:?}"),
+        };
+        let a = att(big.next().await.msg);
+        assert_eq!(a.title.as_deref(), Some(title.as_str()));
+        assert_eq!(a.opts, Some(vec![opt.clone()]));
+        assert_eq!(
+            a.text.as_deref(),
+            Some(text.as_str()),
+            "640 bytes hold it all"
+        );
+        let full = crate::broker::detail_text(&text);
+        assert_eq!(
+            a.len,
+            Some(full.len() as u64),
+            "the reader's text spells out ✨"
+        );
+        for d in [&mut old, &mut plain] {
+            let a = att(d.next().await.msg);
+            assert_eq!(a.title, Some(format!("{HIDDEN} agentlink")));
+            assert!(a.text.as_ref().unwrap().len() <= agentlink_proto::limits::TEXT);
+            assert!(a.opts.as_ref().unwrap()[0].len() <= agentlink_proto::limits::OPTION);
+        }
+        // a device that links while it is open gets it fit too
+        let mut late = connect(hello_tc(33, unicode_tc()));
+        let a = loop {
+            if let Message::Attention(a) = late.next().await.msg {
+                break a;
+            }
+        };
+        assert_eq!(a.title.as_deref(), Some(title.as_str()));
+    }
+
+    #[test]
+    fn a_session_is_cut_as_its_device_says() {
+        let mut c = test_conn(33);
+        let mut s = Session::delta(1);
+        s.repo = Some("r".repeat(100));
+        s.sum = Some("s".repeat(300));
+        let out = c.for_peer(s.clone());
+        assert_eq!(out.repo.as_deref().map(|r| r.chars().count()), Some(32));
+        assert_eq!(out.sum.as_deref().map(|r| r.chars().count()), Some(80));
+        c.text = crate::text::TextProfile::of(&unicode_tc());
+        let out = c.for_peer(s);
+        assert_eq!(out.repo.as_deref().map(str::len), Some(64));
+        assert_eq!(
+            out.sum.as_deref().map(|r| r.chars().count()),
+            Some(80),
+            "sum not declared"
+        );
+    }
+
+    fn view(id: u64, sid: u64) -> Vec<u8> {
+        cmd_bytes(
+            id,
+            Cmd {
+                sid: Some(sid),
+                ..cmd(CmdOp::View, None, None, None)
+            },
+        )
+    }
+
+    async fn sel_of(d: &mut Dev) -> agentlink_proto::Sel {
+        match d.next().await.msg {
+            Message::Sel(s) => s,
+            m => panic!("expected sel, got {m:?}"),
+        }
+    }
+
+    /// PROTOCOL.md §6k: a selection reaches the other 0.34 devices, not its maker and not a 0.33
+    /// device; a device that links later is told it; it clears to `sid` 0 when its session ends.
+    #[tokio::test]
+    async fn a_selection_is_followed_by_the_other_devices_until_its_session_ends() {
+        let shared = shared();
+        let sid = add_session(&shared);
+        let mut a = linked(&shared, 34).await;
+        let mut b = linked(&shared, 34).await;
+        let mut old = linked(&shared, 33).await;
+
+        a.to_daemon.send(view(5, sid)).unwrap();
+        assert!(result_of(&mut a).await.ok);
+        let s = sel_of(&mut b).await;
+        assert_eq!((s.sid, s.by), (sid, Some(DeviceClass::Sim)));
+        assert!(s.uid.is_some());
+        // the 0.33 device was sent nothing: its next message is its own result
+        old.to_daemon.send(view(6, 999)).unwrap();
+        assert!(!result_of(&mut old).await.ok);
+        // the same selection again is not sent again; an unknown session is stale
+        a.to_daemon.send(view(7, sid)).unwrap();
+        assert!(result_of(&mut a).await.ok);
+        a.to_daemon.send(view(8, 999)).unwrap();
+        let r = result_of(&mut a).await;
+        assert_eq!((r.ok, r.err), (false, Some(ResultErr::Stale)));
+        assert_eq!(shared.registry.selection().map(|s| s.sid), Some(sid));
+
+        let mut late = linked(&shared, 34).await;
+        assert_eq!(sel_of(&mut late).await.sid, sid);
+
+        shared.registry.publish(Update::Gone(sid));
+        for d in [&mut a, &mut b, &mut late] {
+            assert!(matches!(d.next().await.msg, Message::Gone(_)));
+            let s = sel_of(d).await;
+            assert_eq!((s.sid, s.by, s.uid), (0, None, None));
+        }
+        assert!(shared.registry.selection().is_none());
+    }
+
+    /// A session `key` in state `st`; returns its sid.
+    fn put(shared: &CoreCtx, key: &str, st: SessState) -> u64 {
+        use crate::registry::{SessionEvent, SessionPatch};
+        let mut p = SessionPatch::new(Agent::Claude);
+        p.state = Some(st);
+        shared.registry.apply(SessionEvent::Update {
+            key: key.into(),
+            via: crate::registry::Via::Local,
+            patch: p,
+            ctx: crate::registry::HostCtx::default(),
+        });
+        shared.registry.sid_of(key).unwrap()
+    }
+
+    /// Links a device with hello uid `[uid; 8]` at proto 0.`minor`; returns it and its snapshot's sids.
+    async fn link_as(shared: &Arc<CoreCtx>, minor: u64, uid: u8) -> (Dev, Vec<u64>) {
+        let mut env = Envelope::from_bytes(&hello_with_minor("1.0.0", minor)).unwrap();
+        if let Message::Hello(h) = &mut env.msg {
+            h.dev.uid = [uid; 8];
+        }
+        let mut d = spawn_link(shared);
+        d.to_daemon.send(env.to_bytes().unwrap()).unwrap();
+        d.next().await; // welcome
+        let Message::Snapshot(snap) = d.next().await.msg else {
+            panic!("snapshot after welcome")
+        };
+        (d, snap.sessions.iter().map(|s| s.sid).collect())
+    }
+
+    fn curate(id: u64, op: CmdOp, sid: Option<u64>) -> Vec<u8> {
+        cmd_bytes(
+            id,
+            Cmd {
+                sid,
+                ..cmd(op, None, None, None)
+            },
+        )
+    }
+
+    /// Reads up to the result for cmd `id`; returns what came before it, and the result.
+    async fn answer(d: &mut Dev, id: u64) -> (Vec<Message>, CmdResult) {
+        let mut seen = Vec::new();
+        loop {
+            let env = d.next().await;
+            match env.msg {
+                Message::Result(r) if env.re == Some(id) => return (seen, r),
+                m => seen.push(m),
+            }
+        }
+    }
+
+    fn gones(msgs: &[Message]) -> Vec<u64> {
+        msgs.iter()
+            .filter_map(|m| match m {
+                Message::Gone(g) => Some(g.sid),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The full sessions (`ag` set, as for a new one) among `msgs`.
+    fn upserts(msgs: &[Message]) -> Vec<u64> {
+        msgs.iter()
+            .filter_map(|m| match m {
+                Message::SessionUpd(s) if s.ag.is_some() => Some(s.sid),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Reads until `want` matches; returns what came before it, and it.
+    async fn until(d: &mut Dev, want: impl Fn(&Message) -> bool) -> (Vec<Message>, Message) {
+        let mut seen = Vec::new();
+        loop {
+            let m = d.next().await.msg;
+            if want(&m) {
+                return (seen, m);
+            }
+            seen.push(m);
+        }
+    }
+
+    fn upd_of(sid: u64) -> impl Fn(&Message) -> bool {
+        move |m| matches!(m, Message::SessionUpd(s) if s.sid == sid)
+    }
+
+    /// PROTOCOL.md §6m: tidy evicts the resting sessions from its own device only, not a working one
+    /// nor the selection; the eviction outlasts a relink of that device; another device keeps all.
+    #[tokio::test]
+    async fn tidy_evicts_the_resting_sessions_from_its_device_only() {
+        let shared = shared();
+        let done = put(&shared, "claude:done", SessState::Done);
+        let work = put(&shared, "claude:work", SessState::Work);
+        let picked = put(&shared, "claude:picked", SessState::Idle);
+        let (mut a, _) = link_as(&shared, 36, 1).await;
+        let (mut b, _) = link_as(&shared, 36, 2).await;
+        b.to_daemon.send(view(1, picked)).unwrap();
+        assert!(answer(&mut b, 1).await.1.ok);
+        until(&mut a, |m| matches!(m, Message::Sel(_))).await;
+
+        a.to_daemon.send(curate(2, CmdOp::Tidy, None)).unwrap();
+        let (seen, r) = answer(&mut a, 2).await;
+        assert!(r.ok);
+        assert_eq!(gones(&seen), vec![done]);
+        a.to_daemon.send(curate(3, CmdOp::Tidy, None)).unwrap();
+        let (seen, r) = answer(&mut a, 3).await;
+        assert!(r.ok && gones(&seen).is_empty(), "already evicted");
+
+        let (_a2, snap) = link_as(&shared, 36, 1).await;
+        assert!(snap.contains(&work) && snap.contains(&picked) && !snap.contains(&done));
+        let (_b2, snap) = link_as(&shared, 36, 2).await;
+        assert!(snap.contains(&done), "another device's list is its own");
+    }
+
+    /// §6m: an evicted working session stays evicted through work, and comes back in full when it
+    /// waits for input; another one comes back on a request.
+    #[tokio::test]
+    async fn an_evicted_session_returns_only_when_it_needs_the_user() {
+        let shared = shared();
+        let w = put(&shared, "claude:w", SessState::Work);
+        let x = put(&shared, "claude:x", SessState::Work);
+        let other = put(&shared, "claude:o", SessState::Idle);
+        let (mut a, _) = link_as(&shared, 36, 1).await;
+        for (id, sid) in [(1, w), (2, x)] {
+            a.to_daemon
+                .send(curate(id, CmdOp::Evict, Some(sid)))
+                .unwrap();
+            let (seen, r) = answer(&mut a, id).await;
+            assert!(r.ok);
+            assert_eq!(gones(&seen), vec![sid]);
+        }
+        put(&shared, "claude:w", SessState::Done);
+        put(&shared, "claude:w", SessState::Work);
+        put(&shared, "claude:o", SessState::Work); // a marker after w's work, in order
+        let (seen, _) = until(&mut a, upd_of(other)).await;
+        assert!(
+            !seen.iter().any(upd_of(w)),
+            "work does not bring it back: {seen:?}"
+        );
+
+        put(&shared, "claude:w", SessState::Input);
+        let (_, m) = until(&mut a, upd_of(w)).await;
+        let Message::SessionUpd(s) = m else {
+            unreachable!()
+        };
+        assert_eq!((s.st, s.ag.is_some()), (Some(SessState::Input), true));
+
+        let req = crate::broker::Request {
+            sid: x,
+            key: "claude:x".into(),
+            ..rule_req()
+        };
+        let (_rid, _wait) = shared.broker.open(req);
+        let (seen, _) = until(&mut a, |m| matches!(m, Message::Attention(_))).await;
+        assert_eq!(upserts(&seen), vec![x], "in full, before its attention");
+        let (_, snap) = link_as(&shared, 36, 1).await;
+        assert!(snap.contains(&w) && snap.contains(&x));
+    }
+
+    /// §6m: evicting the selection clears it for that device alone, also on relink; another device
+    /// selecting it brings it back; restore brings back every evicted session in full.
+    #[tokio::test]
+    async fn evict_and_restore_curate_one_device() {
+        let shared = shared();
+        let s1 = put(&shared, "claude:1", SessState::Work);
+        let s2 = put(&shared, "claude:2", SessState::Done);
+        let s3 = put(&shared, "claude:3", SessState::Idle);
+        let (mut a, _) = link_as(&shared, 36, 1).await;
+        let (mut b, _) = link_as(&shared, 36, 2).await;
+        b.to_daemon.send(view(1, s1)).unwrap();
+        assert!(answer(&mut b, 1).await.1.ok);
+        until(&mut a, |m| matches!(m, Message::Sel(_))).await;
+
+        a.to_daemon.send(curate(2, CmdOp::Evict, Some(s1))).unwrap();
+        let (seen, r) = answer(&mut a, 2).await;
+        assert!(r.ok);
+        assert!(
+            matches!(&seen[..], [Message::Gone(g), Message::Sel(s)] if g.sid == s1 && s.sid == 0)
+        );
+        assert_eq!(shared.registry.selection().map(|s| s.sid), Some(s1));
+        a.to_daemon
+            .send(curate(3, CmdOp::Evict, Some(999)))
+            .unwrap();
+        assert_eq!(answer(&mut a, 3).await.1.err, Some(ResultErr::Stale));
+        a.to_daemon.send(curate(4, CmdOp::Evict, None)).unwrap();
+        assert_eq!(answer(&mut a, 4).await.1.err, Some(ResultErr::Stale));
+
+        let (mut a2, snap) = link_as(&shared, 36, 1).await;
+        assert!(!snap.contains(&s1));
+        let (_, m) = until(&mut a2, |m| matches!(m, Message::Sel(_))).await;
+        assert!(
+            matches!(m, Message::Sel(s) if s.sid == 0),
+            "not its selection"
+        );
+        drop(a2);
+
+        // b selects it again (after another): a follows, so it comes back first
+        b.to_daemon.send(view(5, s3)).unwrap();
+        b.to_daemon.send(view(6, s1)).unwrap();
+        let (seen, m) = until(&mut a, |m| matches!(m, Message::Sel(s) if s.sid == s1)).await;
+        assert!(upserts(&seen).contains(&s1), "{seen:?} then {m:?}");
+
+        for (id, sid) in [(7, s2), (8, s3)] {
+            a.to_daemon
+                .send(curate(id, CmdOp::Evict, Some(sid)))
+                .unwrap();
+            answer(&mut a, id).await;
+        }
+        a.to_daemon.send(curate(9, CmdOp::Restore, None)).unwrap();
+        let (seen, r) = answer(&mut a, 9).await;
+        assert!(r.ok);
+        let mut back = upserts(&seen);
+        back.sort();
+        assert_eq!(back, vec![s2, s3]);
+        let (_, snap) = link_as(&shared, 36, 1).await;
+        assert!([s1, s2, s3].iter().all(|s| snap.contains(s)));
+    }
+
+    /// §6m: a device below 0.36 is told the curating cmds are unsupported, and loses nothing.
+    #[tokio::test]
+    async fn curating_needs_proto_0_36() {
+        let shared = shared();
+        let sid = put(&shared, "claude:d", SessState::Done);
+        let (mut d, _) = link_as(&shared, 35, 1).await;
+        for (id, op) in [(1, CmdOp::Tidy), (2, CmdOp::Evict), (3, CmdOp::Restore)] {
+            d.to_daemon.send(curate(id, op, Some(sid))).unwrap();
+            let (seen, r) = answer(&mut d, id).await;
+            assert_eq!((r.ok, r.err), (false, Some(ResultErr::Unsupported)));
+            assert!(gones(&seen).is_empty());
+        }
+        let (_, snap) = link_as(&shared, 36, 1).await;
+        assert!(snap.contains(&sid));
+    }
+
+    /// §6m at machine speed: a burst of tidies, evicts and restores is answered in full and in
+    /// order, each session gets one `gone` per eviction, and a tidy racing a session that comes to
+    /// wait for input leaves it shown.
+    #[tokio::test]
+    async fn a_burst_of_curating_cmds_and_a_race_settle() {
+        let shared = shared();
+        let rest: Vec<u64> = (0..5)
+            .map(|i| put(&shared, &format!("claude:r{i}"), SessState::Done))
+            .collect();
+        let racer = put(&shared, "claude:racer", SessState::Idle);
+        let (mut d, _) = link_as(&shared, 36, 1).await;
+        for id in 1..=20 {
+            d.to_daemon.send(curate(id, CmdOp::Tidy, None)).unwrap();
+        }
+        put(&shared, "claude:racer", SessState::Input);
+        let mut seen = Vec::new();
+        for id in 1..=20 {
+            let (m, r) = answer(&mut d, id).await;
+            assert!(r.ok, "tidy {id}");
+            seen.extend(m);
+        }
+        let mut g = gones(&seen);
+        g.sort();
+        g.dedup();
+        assert_eq!(gones(&seen).len(), g.len(), "one gone each: {seen:?}");
+        assert!(rest.iter().all(|s| g.contains(s)));
+
+        // evict and restore alternate 20 times, ending on restore
+        for i in 0..40u64 {
+            let op = if i % 2 == 0 {
+                CmdOp::Evict
+            } else {
+                CmdOp::Restore
+            };
+            d.to_daemon
+                .send(curate(100 + i, op, Some(rest[0])))
+                .unwrap();
+        }
+        for i in 0..40u64 {
+            assert!(answer(&mut d, 100 + i).await.1.ok);
+        }
+        let (_, snap) = link_as(&shared, 36, 1).await;
+        let mut want = rest.clone();
+        want.push(racer);
+        assert!(
+            want.iter().all(|s| snap.contains(s)),
+            "restored, racer shown: {snap:?}"
+        );
+    }
+
+    /// A daemon whose nested setting is `rules` (nested.rs), not the machine's.
+    fn shared_nested(rules: &str) -> Arc<CoreCtx> {
+        let mut s = shared();
+        Arc::get_mut(&mut s).unwrap().nested.rules = Some(rules.into());
+        s
+    }
+
+    /// Like `put`, for a session another session started (a Project's child session).
+    fn put_nested(shared: &CoreCtx, key: &str, st: SessState) -> u64 {
+        use crate::registry::{SessionEvent, SessionPatch};
+        let mut p = SessionPatch::new(Agent::Copilot);
+        p.state = Some(st);
+        p.nested = true;
+        shared.registry.apply(SessionEvent::Update {
+            key: key.into(),
+            via: crate::registry::Via::Local,
+            patch: p,
+            ctx: crate::registry::HostCtx::default(),
+        });
+        shared.registry.sid_of(key).unwrap()
+    }
+
+    fn put_kid(shared: &CoreCtx, key: &str, parent: &str, st: SessState) -> u64 {
+        use crate::registry::{SessionEvent, SessionPatch};
+        let mut p = SessionPatch::new(Agent::Copilot);
+        (p.state, p.nested, p.parent) = (Some(st), true, Some(parent.into()));
+        shared.registry.apply(SessionEvent::Update {
+            key: key.into(),
+            via: crate::registry::Via::Local,
+            patch: p,
+            ctx: crate::registry::HostCtx::default(),
+        });
+        shared.registry.sid_of(key).unwrap()
+    }
+
+    /// Issue 20261218-cda4: a coordinator shown busy for its hidden child goes back to its own done
+    /// with `hush` (no buzz, no notify cfg); only its own turn ending under the roll-up is a finish.
+    #[tokio::test]
+    async fn a_coordinator_back_to_its_own_done_does_not_buzz_but_a_real_end_does() {
+        let shared = shared_nested("");
+        let top = put(&shared, "claude:top", SessState::Done);
+        let (mut a, _) = link_as(&shared, 36, 1).await;
+        put_kid(&shared, "copilot:kid", "claude:top", SessState::Work);
+        let (_, m) = until(&mut a, upd_of(top)).await;
+        let Message::SessionUpd(s) = m else {
+            unreachable!()
+        };
+        assert_eq!(s.st, Some(SessState::Work));
+        put_kid(&shared, "copilot:kid", "claude:top", SessState::Done);
+        let (seen, m) = until(&mut a, upd_of(top)).await;
+        let Message::SessionUpd(s) = m else {
+            unreachable!()
+        };
+        assert_eq!(
+            (s.st, s.hush, s.seen),
+            (Some(SessState::Done), Some(true), None)
+        );
+        assert!(
+            !seen.iter().any(|m| matches!(m, Message::Cfg(_))),
+            "no notify cfg: {seen:?}"
+        );
+
+        // its own turn runs and ends while the child works: a finish once the child stops
+        put_kid(&shared, "copilot:kid", "claude:top", SessState::Work);
+        put(&shared, "claude:top", SessState::Work);
+        put(&shared, "claude:top", SessState::Done);
+        put_kid(&shared, "copilot:kid", "claude:top", SessState::Idle);
+        let mut last = None;
+        while let (_, Message::SessionUpd(s)) = until(&mut a, upd_of(top)).await {
+            if s.st == Some(SessState::Done) {
+                last = Some(s);
+                break;
+            }
+        }
+        let s = last.unwrap();
+        assert_eq!((s.hush, s.seen), (None, Some(false)), "a real finish");
+    }
+
+    /// Issue 20261218-cda4: a nested session stays off a device that hides them (the default),
+    /// through work and done (so the watch does not buzz), until it waits for input; from then on that device keeps it, also
+    /// after a relink. A device the setting names shows it all along, of any proto.
+    #[tokio::test]
+    async fn a_nested_session_reaches_a_hiding_device_only_when_it_needs_the_user() {
+        let shared = shared_nested("hide\nshow 0202020202020202");
+        let top = put(&shared, "claude:top", SessState::Idle);
+        let kid = put_nested(&shared, "copilot:kid", SessState::Work);
+        let (mut a, snap) = link_as(&shared, 36, 1).await;
+        assert_eq!(snap, vec![top]);
+        let (_b, snap) = link_as(&shared, 35, 2).await;
+        assert!(snap.contains(&kid), "shown where the setting says so");
+
+        put_nested(&shared, "copilot:kid", SessState::Done);
+        put(&shared, "claude:top", SessState::Work); // a marker after kid's done, in order
+        let (seen, _) = until(&mut a, upd_of(top)).await;
+        assert!(
+            !seen.iter().any(upd_of(kid)),
+            "nothing of it, so no buzz: {seen:?}"
+        );
+
+        put_nested(&shared, "copilot:kid", SessState::Input);
+        let (_, m) = until(&mut a, upd_of(kid)).await;
+        let Message::SessionUpd(s) = m else {
+            unreachable!()
+        };
+        assert_eq!(
+            (s.st, s.ag.is_some()),
+            (Some(SessState::Input), true),
+            "in full"
+        );
+        put_nested(&shared, "copilot:kid", SessState::Work);
+        until(&mut a, upd_of(kid)).await;
+        let (_, snap) = link_as(&shared, 36, 1).await;
+        assert!(snap.contains(&kid), "it stays once shown");
+    }
+
+    /// Issue 20261218-cda4: a session shown, then found nested, is gone from a hiding device; a
+    /// request brings it back before its attention; a withheld session that ends sends no `gone`;
+    /// tidy leaves a withheld session alone.
+    #[tokio::test]
+    async fn a_session_found_nested_later_leaves_and_a_request_brings_it_back() {
+        let shared = shared_nested("");
+        let c = put(&shared, "copilot:c", SessState::Work);
+        let held = put_nested(&shared, "copilot:held", SessState::Done);
+        let top = put(&shared, "claude:top", SessState::Work);
+        let (mut a, snap) = link_as(&shared, 36, 1).await;
+        assert!(snap.contains(&c) && !snap.contains(&held));
+
+        put_nested(&shared, "copilot:c", SessState::Work);
+        let (_, m) = until(&mut a, |m| matches!(m, Message::Gone(_))).await;
+        assert!(matches!(m, Message::Gone(g) if g.sid == c));
+        put_nested(&shared, "copilot:c", SessState::Work); // already nested: no second gone
+
+        a.to_daemon.send(curate(1, CmdOp::Tidy, None)).unwrap();
+        let (seen, r) = answer(&mut a, 1).await;
+        assert!(r.ok);
+        assert!(gones(&seen).is_empty(), "withheld, not shown: {seen:?}");
+
+        let req = crate::broker::Request {
+            sid: c,
+            key: "copilot:c".into(),
+            ..rule_req()
+        };
+        let (_rid, _wait) = shared.broker.open(req);
+        let (seen, _) = until(&mut a, |m| matches!(m, Message::Attention(_))).await;
+        assert_eq!(upserts(&seen), vec![c], "in full, before its attention");
+
+        shared.registry.apply(crate::registry::SessionEvent::End {
+            key: "copilot:held".into(),
+        });
+        put(&shared, "claude:top", SessState::Done);
+        let (seen, _) = until(&mut a, upd_of(top)).await;
+        assert!(!gones(&seen).contains(&held), "{seen:?}");
+    }
+
+    /// Issue 20261218-cda4: the sessions a device does not show (withheld nested ones, its
+    /// evictions) are left out before the snapshot is capped, so they never push the older
+    /// sessions it does show out of it. A device that shows them all still gets the cap.
+    #[tokio::test]
+    async fn sessions_a_device_does_not_show_leave_room_in_its_snapshot() {
+        let shared = shared_nested("hide\nshow 0202020202020202");
+        let old: Vec<u64> = (0..3)
+            .map(|i| put(&shared, &format!("claude:old{i}"), SessState::Idle))
+            .collect();
+        for (i, sid) in old.iter().enumerate() {
+            shared.registry.set_tst(*sid, 100 + i as u64);
+        }
+        for i in 0..40 {
+            let sid = put_nested(&shared, &format!("copilot:kid{i}"), SessState::Work);
+            shared.registry.set_tst(sid, 1000 + i);
+        }
+        let (_a, snap) = link_as(&shared, 36, 1).await;
+        let mut want = old.clone();
+        want.reverse();
+        assert_eq!(snap, want, "only the top-level ones, all of them");
+        let (_b, snap) = link_as(&shared, 36, 2).await;
+        assert_eq!(snap.len(), crate::registry::MAX_SESSIONS);
+        assert!(
+            !snap.iter().any(|s| old.contains(s)),
+            "newest first, capped"
+        );
+
+        // evictions too: 40 newer resting sessions tidied away let the older ones back in
+        let shared = shared_nested("");
+        let work: Vec<u64> = (0..2)
+            .map(|i| put(&shared, &format!("claude:w{i}"), SessState::Work))
+            .collect();
+        for (i, sid) in work.iter().enumerate() {
+            shared.registry.set_tst(*sid, 100 + i as u64);
+        }
+        for i in 0..40 {
+            let sid = put(&shared, &format!("claude:d{i}"), SessState::Done);
+            shared.registry.set_tst(sid, 1000 + i);
+        }
+        let (mut a, snap) = link_as(&shared, 36, 1).await;
+        assert!(
+            !snap.iter().any(|s| work.contains(s)),
+            "capped away at first"
+        );
+        a.to_daemon.send(curate(1, CmdOp::Tidy, None)).unwrap();
+        assert!(answer(&mut a, 1).await.1.ok);
+        let (_, snap) = link_as(&shared, 36, 1).await;
+        assert_eq!(snap, vec![work[1], work[0]]);
     }
 
     fn rule_req() -> crate::broker::Request {
@@ -3372,9 +4535,13 @@ mod tests {
             dictate: false,
             deltas: DeltaQueue::default(),
             hidden: HashSet::new(),
+            tidy: None,
+            nested: None,
+            nested_held: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
+            text: crate::text::TextProfile::DEFAULT,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -3707,6 +4874,244 @@ mod tests {
         let (none, r) = detail_chunks(&mut d).await;
         assert!(none.is_empty());
         assert_eq!(r.err, Some(ResultErr::Stale), "no message: stale");
+    }
+
+    /// A hello at proto 0.`minor` that claims `caps.rich` with the defaults, `max_msg` 600.
+    fn hello_rich(minor: u64) -> Envelope {
+        let mut env = Envelope::from_bytes(&hello_with_minor("1.0.0", minor)).unwrap();
+        if let Message::Hello(h) = &mut env.msg {
+            h.caps.rich = Some(RichCaps {
+                md_max: 0,
+                att_max: None,
+                att_n: None,
+                types: None,
+            });
+            h.caps.max_msg = 600;
+        }
+        env
+    }
+
+    /// A Claude `Stop` for session `s` whose message shows `plot.png`, a file in `cwd`.
+    fn stop_rich(shared: &CoreCtx, cwd: &std::path::Path, md: &str) {
+        let line = json!({"agent": "claude", "event": "Stop", "payload": {
+            "session_id": "s", "cwd": cwd.to_str().unwrap(), "last_assistant_message": md}});
+        let ev = crate::hook_source::to_session_event(&line, &crate::registry::Via::Local).unwrap();
+        shared.registry.apply(ev);
+    }
+
+    async fn blob_chunks(d: &mut Dev) -> (Vec<Blob>, CmdResult) {
+        let mut chunks = Vec::new();
+        loop {
+            match d.next().await.msg {
+                Message::Blob(b) => chunks.push(b),
+                Message::Result(r) => return (chunks, r),
+                m => panic!("unexpected {m:?}"),
+            }
+        }
+    }
+
+    fn blob_cmd_bytes(id: u64, sid: u64, lm: u64, aid: &str, off: Option<u64>) -> Vec<u8> {
+        cmd_bytes(
+            id,
+            Cmd {
+                sid: Some(sid),
+                bl: Some(BlobArg {
+                    lm,
+                    id: aid.into(),
+                    off,
+                }),
+                ..cmd(CmdOp::Blob, None, None, None)
+            },
+        )
+    }
+
+    /// LAST-MESSAGE.md §5: a 0.35 device with caps.rich gets `lf`/`lx`, the markdown naming its
+    /// images and the images in `blob` chunks; the watch's text and keys are what they were.
+    #[tokio::test]
+    async fn a_rich_device_reads_the_markdown_and_its_images_and_the_watch_is_unchanged() {
+        use crate::rich::tests::PNG_1X1;
+        let dir = std::env::temp_dir().join(format!("al-rich-dev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut png = PNG_1X1.to_vec();
+        png.resize(1000, 0);
+        std::fs::write(dir.join("plot.png"), &png).unwrap();
+        let shared = shared();
+        let sid = add_session(&shared);
+        let md = "## Result\n\n![the plot](plot.png)\n\n```mermaid\ngraph TD; A-->B\n```\n";
+        stop_rich(&shared, &dir, md);
+        let (lm, text) = shared.registry.last_message(sid).unwrap();
+        assert_eq!(
+            text,
+            crate::lastmsg::clean(md),
+            "the cleaned text is untouched"
+        );
+
+        // the watch (0.35, no caps.rich): no new keys, the plain text, blob unsupported
+        let mut w = spawn_link(&shared);
+        w.to_daemon.send(hello_with_minor("1.0.0", 35)).unwrap();
+        w.next().await;
+        let Message::Snapshot(snap) = w.next().await.msg else {
+            panic!("snapshot")
+        };
+        assert_eq!(
+            (snap.sessions[0].lf.clone(), snap.sessions[0].lx.clone()),
+            (None, None)
+        );
+        w.to_daemon.send(last_cmd(2, Some(sid), 0)).unwrap();
+        let (chunks, r) = detail_chunks(&mut w).await;
+        assert!(r.ok);
+        assert_eq!(
+            chunks.iter().map(|c| c.text.as_str()).collect::<String>(),
+            text
+        );
+        w.to_daemon
+            .send(blob_cmd_bytes(3, sid, lm, "a1", None))
+            .unwrap();
+        assert_eq!(result_of(&mut w).await.err, Some(ResultErr::Unsupported));
+
+        // the reader
+        let mut d = spawn_link(&shared);
+        d.to_daemon
+            .send(hello_rich(35).to_bytes().unwrap())
+            .unwrap();
+        d.next().await;
+        let Message::Snapshot(snap) = d.next().await.msg else {
+            panic!("snapshot")
+        };
+        let s = &snap.sessions[0];
+        assert_eq!(s.lf, Some(1));
+        let lx = s.lx.clone().unwrap();
+        assert_eq!(lx.len(), 1);
+        assert_eq!(
+            (
+                lx[0].id.as_str(),
+                lx[0].r#type.as_str(),
+                lx[0].size,
+                lx[0].w,
+                lx[0].h
+            ),
+            ("a1", "image/png", 1000, Some(2), Some(3))
+        );
+        assert_eq!(lx[0].alt.as_deref(), Some("the plot"));
+        d.to_daemon.send(last_cmd(4, Some(sid), 0)).unwrap();
+        let (chunks, r) = detail_chunks(&mut d).await;
+        assert!(r.ok);
+        let rich = chunks.iter().map(|c| c.text.as_str()).collect::<String>();
+        assert!(rich.contains("![the plot](al:a1)"), "{rich}");
+        assert!(
+            rich.contains("```mermaid\ngraph TD; A-->B\n```"),
+            "fences travel as text"
+        );
+        assert!(!rich.contains("plot.png"), "no path reaches the device");
+
+        d.to_daemon
+            .send(blob_cmd_bytes(5, sid, lm, "a1", None))
+            .unwrap();
+        let (chunks, r) = blob_chunks(&mut d).await;
+        assert!(r.ok);
+        assert!(chunks.len() >= 3, "max_msg 600: chunks of 344");
+        let mut whole = Vec::new();
+        for c in &chunks {
+            assert_eq!((c.sid, c.lm, c.id.as_str(), c.total), (sid, lm, "a1", 1000));
+            assert_eq!(c.off, whole.len() as u64);
+            assert!(c.data.len() <= 600 - 256);
+            whole.extend_from_slice(&c.data);
+        }
+        assert_eq!(whole, png);
+        // resumed; past the end; unknown id; an old message; the file gone
+        d.to_daemon
+            .send(blob_cmd_bytes(6, sid, lm, "a1", Some(900)))
+            .unwrap();
+        let (rest, r) = blob_chunks(&mut d).await;
+        assert!(r.ok);
+        assert_eq!((rest.len(), rest[0].off, rest[0].data.len()), (1, 900, 100));
+        for (id, lm, aid, off, err) in [
+            (7, lm, "a1", Some(1001), ResultErr::Denied),
+            (8, lm, "a9", None, ResultErr::Denied),
+            (9, lm + 1, "a1", None, ResultErr::Stale),
+        ] {
+            d.to_daemon
+                .send(blob_cmd_bytes(id, sid, lm, aid, off))
+                .unwrap();
+            let (none, r) = blob_chunks(&mut d).await;
+            assert!(none.is_empty());
+            assert_eq!(r.err, Some(err), "cmd {id}");
+        }
+        std::fs::remove_file(dir.join("plot.png")).unwrap();
+        d.to_daemon
+            .send(blob_cmd_bytes(10, sid, lm, "a1", None))
+            .unwrap();
+        let (none, r) = blob_chunks(&mut d).await;
+        assert!(none.is_empty());
+        assert_eq!(
+            (r.err, r.msg.as_deref()),
+            (Some(ResultErr::Stale), Some("gone"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // below 0.35, caps.rich or not: nothing new
+        let mut old = spawn_link(&shared);
+        old.to_daemon
+            .send(hello_rich(34).to_bytes().unwrap())
+            .unwrap();
+        old.next().await;
+        let Message::Snapshot(snap) = old.next().await.msg else {
+            panic!("snapshot")
+        };
+        assert_eq!(
+            (snap.sessions[0].lf.clone(), snap.sessions[0].lx.clone()),
+            (None, None)
+        );
+    }
+
+    /// Privacy `meta`: `lf` 0, no images, no markdown and no blob.
+    #[tokio::test]
+    async fn privacy_meta_withholds_the_rich_message() {
+        let mut s = Session::delta(1);
+        (s.lm, s.lf) = (Some(7), Some(1));
+        s.lx = Some(vec![Att {
+            id: "a1".into(),
+            r#type: "image/png".into(),
+            size: 9,
+            alt: Some("x".into()),
+            w: None,
+            h: None,
+        }]);
+        let Message::Hello(h) = hello_rich(35).msg else {
+            panic!()
+        };
+        let mut c = Conn {
+            hello: Some(h),
+            ..test_conn(35)
+        };
+        assert_eq!(c.for_peer(s.clone()).lx, s.lx);
+        c.privacy = Privacy::Meta;
+        let out = c.for_peer(s.clone());
+        assert_eq!((out.lf, out.lx), (Some(0), None));
+        let shared = shared();
+        let sid = add_session(&shared);
+        stop_with(&shared, "done");
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (tx, mut out) = mpsc::unbounded_channel();
+        c.link = Box::new(ChanLink { rx, tx });
+        let ask = Cmd {
+            sid: Some(sid),
+            bl: Some(BlobArg {
+                lm: 1,
+                id: "a1".into(),
+                off: None,
+            }),
+            ..cmd(CmdOp::Blob, None, None, None)
+        };
+        blob_cmd(&shared, &mut c, 3, &ask).await.unwrap();
+        let Message::Result(r) = Envelope::from_bytes(&out.recv().await.unwrap())
+            .unwrap()
+            .msg
+        else {
+            panic!("no blob under meta")
+        };
+        assert_eq!(r.err, Some(ResultErr::Denied));
     }
 
     /// `cmd graph` (GRAPH.md): a reply to the cmd, stale for a gone session,
@@ -4108,9 +5513,13 @@ mod tests {
             dictate: false,
             deltas: DeltaQueue::default(),
             hidden: HashSet::new(),
+            tidy: None,
+            nested: None,
+            nested_held: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
+            text: crate::text::TextProfile::DEFAULT,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -4148,9 +5557,13 @@ mod tests {
             dictate: false,
             deltas: DeltaQueue::default(),
             hidden: HashSet::new(),
+            tidy: None,
+            nested: None,
+            nested_held: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
+            text: crate::text::TextProfile::DEFAULT,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -4266,6 +5679,72 @@ mod tests {
         assert_eq!(
             serde_json::to_value(wait.await.unwrap()).unwrap()["answers"],
             json!({"Env": "dev", "Note": "after lunch"})
+        );
+    }
+
+    /// Proto 0.32 §2.3: an answer keyboard opens on the question's stored draft, and the device is
+    /// sent it (`kb_cands` seq 0 with `line` and `tl`), whether or not it reuses its kid.
+    #[tokio::test]
+    async fn an_answer_keyboard_is_shown_the_draft_it_starts_from() {
+        let term = Arc::new(FakeTerm::default());
+        let shared = shared_typing(Arc::clone(&term));
+        let sid = add_session(&shared);
+        let (rid, _wait) = shared.broker.open(copilot_form(sid));
+        shared.broker.set_draft(rid, 1, "after lunch".into());
+        let keys = agentlink_keys::Layout::stopwatch_qwerty().to_packed();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (otx, mut out) = mpsc::unbounded_channel();
+        let mut c = Conn {
+            link: Box::new(ChanLink { rx, tx: otx }),
+            ..test_conn(QUESTIONS_MINOR)
+        };
+        let (vtx, _vrx) = mpsc::unbounded_channel();
+        let mut vs = VoiceState {
+            recs: HashMap::new(),
+            done: vtx,
+            keys: crate::keys::KeysLink::default(),
+        };
+        let (mut sc, mut inflight) = (ScrollState::default(), None);
+        for kid in [5, 5, 6] {
+            let start = Envelope::new(
+                1,
+                Message::KbStart(KbStart {
+                    kid,
+                    sid,
+                    keys: keys.clone(),
+                    rid: Some(rid),
+                    qi: Some(1),
+                }),
+            );
+            handle(&shared, &mut c, start, &mut sc, &mut inflight, &mut vs)
+                .await
+                .unwrap();
+            let mut shown = vec![];
+            while let Ok(b) = out.try_recv() {
+                if let Message::KbCands(k) = Envelope::from_bytes(&b).unwrap().msg {
+                    shown.push(k);
+                }
+            }
+            let [k] = shown.as_slice() else {
+                panic!("one kb_cands for kid {kid}, got {shown:?}")
+            };
+            assert_eq!(
+                (k.kid, k.seq, k.err, k.line.as_deref(), k.tl),
+                (kid, 0, None, Some("after lunch"), Some(11))
+            );
+            // the device closes it keeping the draft, then opens it again
+            let end = Envelope::new(
+                2,
+                Message::Cmd(type_cmd_of(CmdOp::KbEnd, sid, Some(0), None)),
+            );
+            handle(&shared, &mut c, end, &mut sc, &mut inflight, &mut vs)
+                .await
+                .unwrap();
+            while out.try_recv().is_ok() {}
+        }
+        assert!(
+            term.sent.lock().unwrap().is_empty(),
+            "an answer types nothing"
         );
     }
 
@@ -4765,9 +6244,13 @@ mod tests {
             dictate: false,
             deltas: DeltaQueue::default(),
             hidden: HashSet::new(),
+            tidy: None,
+            nested: None,
+            nested_held: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
+            text: crate::text::TextProfile::DEFAULT,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -4797,9 +6280,13 @@ mod tests {
             dictate: false,
             deltas: DeltaQueue::default(),
             hidden: HashSet::new(),
+            tidy: None,
+            nested: None,
+            nested_held: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
+            text: crate::text::TextProfile::DEFAULT,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -4840,9 +6327,13 @@ mod tests {
             dictate: false,
             deltas: DeltaQueue::default(),
             hidden: HashSet::new(),
+            tidy: None,
+            nested: None,
+            nested_held: HashSet::new(),
             rids: HashSet::new(),
             linked: None,
             shows: crate::broker::Shows::OLD,
+            text: crate::text::TextProfile::DEFAULT,
             modules: Modules::default(),
             served: Served::default(),
             hello: None,
@@ -5316,6 +6807,77 @@ mod tests {
         env.to_bytes().unwrap()
     }
 
+    /// Proto 0.37: only a link whose hello claims `say` takes spoken lines; its `said` reaches the
+    /// line in flight, and a link that goes is no longer offered one (PROTOCOL.md §6n).
+    #[tokio::test]
+    async fn from_0_37_a_device_that_claims_say_takes_the_narrators_lines() {
+        use crate::narrator::{Kind, Line, Said as Item, Source};
+        use agentlink_proto::{Said, SaidStatus, SayEnd};
+        let shared = shared();
+        let sim = vec!["sim".to_string()];
+        for (minor, feats, served) in [
+            (36, &[Feature::Say][..], false),
+            (37, &[][..], false),
+            (37, &[Feature::Say][..], true),
+        ] {
+            let mut d = spawn_link(&shared);
+            d.to_daemon.send(hello_feats(minor, feats)).unwrap();
+            assert!(matches!(d.next().await.msg, Message::Welcome(_)));
+            assert!(matches!(d.next().await.msg, Message::Snapshot(_)));
+            assert_eq!(
+                shared.say.targets(&sim).len(),
+                usize::from(served),
+                "minor {minor}"
+            );
+            if !served {
+                continue;
+            }
+            let line = Line {
+                text: "Core finished.".into(),
+                clip: None,
+                items: vec![Item {
+                    sid: 1,
+                    rid: None,
+                    kind: Kind::Done,
+                }],
+                source: Source::Template,
+                to: sim.clone(),
+            };
+            let hub = Arc::clone(&shared.say);
+            let spoken = tokio::spawn(async move { hub.speak(&line, &|| false).await });
+            let Message::SayStart(st) = d.next().await.msg else {
+                panic!("say_start")
+            };
+            assert_eq!((st.text.as_str(), st.ms), ("Core finished.", 0));
+            let said = |st, next| Envelope::new(9, Message::Said(Said { cid: 0, st, next }));
+            let mut want = said(SaidStatus::Want, Some(0));
+            if let Message::Said(s) = &mut want.msg {
+                s.cid = st.cid;
+            }
+            d.to_daemon.send(want.to_bytes().unwrap()).unwrap();
+            assert!(matches!(
+                d.next().await.msg,
+                Message::SayEnd(SayEnd { cancel: None, .. })
+            ));
+            let mut heard = said(SaidStatus::Heard, None);
+            if let Message::Said(s) = &mut heard.msg {
+                s.cid = st.cid;
+            }
+            d.to_daemon.send(heard.to_bytes().unwrap()).unwrap();
+            let out = spoken.await.unwrap();
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].1, crate::say::Outcome::Said(SaidStatus::Heard));
+            drop(d);
+            for _ in 0..100 {
+                if shared.say.targets(&sim).is_empty() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert!(shared.say.targets(&sim).is_empty(), "link down");
+        }
+    }
+
     /// PROTO-20 from proto 0.26 (`CAPS_MINOR`): an optional group reaches only a device that claims
     /// its flag (the trackpad, usage, the graph, scroll); a device at 0.25 gets every group its minor
     /// knows, whatever its flags say, as before.
@@ -5550,6 +7112,121 @@ mod tests {
         // unplugged: BLE takes over
         drop(usb);
         assert!(matches!(ble.next().await.msg, Message::Welcome(_)));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Issue 20261218-91b0: a device's USB and BLE links listed in either order; ending one leaves
+    /// the other shown, and the entry goes only with the last.
+    #[test]
+    fn ending_one_of_a_devices_links_leaves_the_other_listed() {
+        let (shared, _home) = shared_ble("list");
+        let shown = |s: &CoreCtx| {
+            s.devices
+                .lock()
+                .unwrap()
+                .get("k")
+                .map(|d| (d["transport"].clone(), d["link"].as_u64()))
+        };
+        for (first, second) in [(1, 2), (2, 1)] {
+            let at = |id| json!({"transport": if id == 1 { "usb" } else { "ble" }, "link": id});
+            list(&shared, "k", first, at(first));
+            list(&shared, "k", second, at(second));
+            unlist(&shared, Some("k".into()), 2); // the BLE duplicate ends
+            assert_eq!(
+                shown(&shared),
+                Some((json!("usb"), Some(1))),
+                "{first} then {second}"
+            );
+            unlist(&shared, Some("k".into()), 2); // twice: nothing more
+            assert_eq!(shown(&shared), Some((json!("usb"), Some(1))));
+            unlist(&shared, Some("k".into()), 1);
+            assert_eq!(shown(&shared), None);
+            assert!(shared.device_links.lock().unwrap().is_empty());
+        }
+    }
+
+    /// Issue 20261218-91b0, from the integrator's log: the watch's USB and BLE hellos 1 ms apart. The
+    /// BLE link is served or waits, then ends or stays on standby; the USB link stays in `status`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn usb_and_ble_hellos_at_once_leave_the_usb_link_listed() {
+        for round in 0..20 {
+            let (shared, home) = shared_ble(&format!("race{round}"));
+            let mut usb = spawn_on(&shared, "usb");
+            let mut ble = spawn_on(&shared, "ble");
+            if round % 2 == 0 {
+                usb.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+                ble.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+            } else {
+                ble.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+                usb.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+            }
+            assert!(matches!(usb.next().await.msg, Message::Welcome(_)));
+            // the BLE link ends (served first) or stays silent (standby)
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(300);
+            while let Ok(Some(_)) = tokio::time::timeout_at(deadline, ble.from_daemon.recv()).await
+            {
+            }
+            let listed = shared.devices.lock().unwrap().clone();
+            let dev = listed.get("0102030405060708");
+            assert_eq!(
+                dev.map(|d| d["transport"].clone()),
+                Some(json!("usb")),
+                "round {round}: {listed:?}"
+            );
+            drop(ble);
+            drop(usb);
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    /// Issue 20261217-d74c: a USB link that stops answering is closed, and the same device's BLE link,
+    /// waiting on standby meanwhile, is welcomed then. While USB answers, BLE stays on standby.
+    #[cfg(feature = "usb")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silent_usb_link_ends_and_its_device_is_served_on_ble() {
+        use crate::usb::tests_support as usb;
+        use std::time::Duration;
+        let (shared, home) = shared_ble("silent");
+        let (daemon_side, io) = tokio::io::duplex(1 << 16);
+        let mut dev = usb::Device::new(io);
+        let link = usb::link(daemon_side, usb::timing(100, 600));
+        let s = Arc::clone(&shared);
+        tokio::spawn(async move {
+            let _ = run_link(s, link, "usb").await;
+        });
+        dev.send(&hello_class(DeviceClass::Desk)).await;
+        assert!(matches!(dev.next().await.unwrap().msg, Message::Welcome(_)));
+        // the device answers each ping until told to stop, then goes silent with the port open
+        let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
+        let device = tokio::spawn(async move {
+            let mut answering = true;
+            loop {
+                tokio::select! {
+                    _ = &mut stopped, if answering => answering = false,
+                    env = dev.next() => match env {
+                        None => return, // the daemon closed its end
+                        Some(e) if answering && matches!(e.msg, Message::Ping(_)) => {
+                            dev.send(&usb::pong()).await;
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+        });
+
+        let mut ble = spawn_on(&shared, "ble");
+        ble.to_daemon.send(hello_class(DeviceClass::Desk)).unwrap();
+        let quiet = tokio::time::timeout(Duration::from_millis(1200), ble.from_daemon.recv()).await;
+        assert!(quiet.is_err(), "standby while usb answers: {quiet:?}");
+
+        stop.send(()).unwrap();
+        let t0 = std::time::Instant::now();
+        assert!(matches!(ble.next().await.msg, Message::Welcome(_)));
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+        tokio::time::timeout(Duration::from_secs(2), device)
+            .await
+            .expect("the usb port is closed")
+            .unwrap();
         let _ = std::fs::remove_dir_all(&home);
     }
 

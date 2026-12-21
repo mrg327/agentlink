@@ -52,6 +52,10 @@ pub const TILE_GLYPH: usize = 12;
 /// `kb_tile.text`, what a quick-reply tile types.
 pub const TILE_TEXT: usize = 64;
 
+/// How many times its default a device may raise a field with `caps.tc` (proto 0.33): the most a
+/// field of `text_caps` reaches is `CEILING` times the limit above.
+pub const CEILING: usize = 4;
+
 /// `s` cut to `max` UTF-8 bytes on a character boundary, ending in `…` when cut: how a sender keeps
 /// a string within its limit on the wire.
 ///

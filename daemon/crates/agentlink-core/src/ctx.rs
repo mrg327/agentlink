@@ -39,6 +39,9 @@ pub struct CoreCtx {
     pub jobs: Arc<crate::jobs::Jobs>,
     /// Connected, handshaken devices keyed by device uid, for `agentlink status`.
     pub devices: Mutex<BTreeMap<String, Value>>,
+    /// Every live link's entry per device uid, oldest first; `devices` shows the newest, so a
+    /// device on USB and BLE at once stays listed when one of them ends (device.rs `list`).
+    pub device_links: Mutex<BTreeMap<String, Vec<(u64, Value)>>>,
     /// The machine's pointer, driven by the watch's trackpad (pointer.rs, EXPERIMENTS.md).
     pub pointer: Arc<dyn crate::pointer::Pointer>,
     /// Trackpad failures answer at most once a second.
@@ -53,8 +56,14 @@ pub struct CoreCtx {
     pub usb: crate::arbiter::UsbUids,
     /// Firmware updates: the devices that take one, and the update running (ota.rs).
     pub ota: Arc<crate::ota::Ota>,
+    /// The links that take the narrator's spoken lines (proto 0.37, say.rs).
+    pub say: Arc<crate::say::SayHub>,
     /// The power report log (power.rs); `None` writes nothing (tests).
     pub power: Option<crate::power::PowerLog>,
+    /// The sessions each device has tidied away (proto 0.36, tidy.rs).
+    pub tidy: crate::tidy::Tidy,
+    /// Which devices show nested sessions, and the ones each was shown (nested.rs).
+    pub nested: crate::nested::Nested,
     /// The device modules, registered before the first link is served.
     modules: RwLock<Modules>,
 }
@@ -89,6 +98,7 @@ impl CoreCtx {
             queue: crate::queue::Queue::default(),
             host: host_info(),
             devices: Mutex::default(),
+            device_links: Mutex::default(),
             pointer: crate::pointer::system(),
             pointer_err: crate::pointer::ErrGate::default(),
             next_link: AtomicU64::new(1),
@@ -96,6 +106,9 @@ impl CoreCtx {
             trust_home: None,
             usb: crate::arbiter::UsbUids::default(),
             power: None,
+            say: Arc::default(),
+            tidy: crate::tidy::Tidy::default(),
+            nested: crate::nested::Nested::default(),
             modules: RwLock::default(),
         }
     }

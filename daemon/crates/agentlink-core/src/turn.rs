@@ -369,7 +369,7 @@ pub struct Found {
 impl Found {
     /// The verdict of a failed run: tests failed, unless the exit code says the command never ran
     /// (126, 127) or was killed (128 and up), or the chain makes it ambiguous.
-    fn on_failure(&self, code: Option<i32>) -> Option<bool> {
+    pub(crate) fn on_failure(&self, code: Option<i32>) -> Option<bool> {
         match code {
             Some(c) if !self.ambiguous_failure && c > 0 && c != 126 && c != 127 && c < 128 => {
                 Some(false)

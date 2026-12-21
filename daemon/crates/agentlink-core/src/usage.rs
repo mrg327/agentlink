@@ -84,7 +84,7 @@ pub fn rates_of(payload: &Value) -> Rates {
 
 /// "Opus", "Sonnet 4.5", "Opus 4.7 (1M context)" -> "Opus", "Sonnet 4.5", "Opus 4.7": the display name
 /// without a leading "Claude " and without a parenthesised note, at most 16 chars. Falls back to the id
-/// (`claude-opus-4-7` -> "Opus 4.7").
+/// (`claude-opus-4-7` -> "Opus 4.7", Copilot's `claude-sonnet-5.5` -> "Sonnet 5.5").
 pub fn short_model(model: &Value) -> Option<String> {
     let name = model["display_name"]
         .as_str()
@@ -98,7 +98,7 @@ pub fn short_model(model: &Value) -> Option<String> {
     Some(crate::registry::clip(&name, 16)).filter(|s| !s.is_empty())
 }
 
-/// `claude-opus-4-7[-date]` -> "Opus 4.7"; `None` for an id of another shape.
+/// `claude-opus-4-7[-date]` -> "Opus 4.7", `claude-opus-5.5` -> "Opus 5.5"; `None` for an id of another shape.
 fn model_from_id(id: &str) -> Option<String> {
     let mut parts = id.strip_prefix("claude-")?.split('-');
     let family = parts.next()?;
@@ -108,7 +108,10 @@ fn model_from_id(id: &str) -> Option<String> {
         .map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c })
         .collect();
     let nums: Vec<&str> = parts
-        .take_while(|p| p.len() <= 2 && p.chars().all(|c| c.is_ascii_digit()))
+        .take_while(|p| {
+            p.split('.')
+                .all(|n| (1..=2).contains(&n.len()) && n.chars().all(|c| c.is_ascii_digit()))
+        })
         .collect();
     if !nums.is_empty() {
         name.push(' ');
@@ -383,6 +386,10 @@ mod tests {
         assert_eq!(
             short_model(&json!({"id": "claude-sonnet-4-5-20250929"})).as_deref(),
             Some("Sonnet 4.5")
+        );
+        assert_eq!(
+            short_model(&json!({"id": "claude-opus-5.5"})).as_deref(),
+            Some("Opus 5.5")
         );
         assert_eq!(short_model(&json!({"id": "gpt-x"})), None);
         assert_eq!(short_model(&json!({})), None);

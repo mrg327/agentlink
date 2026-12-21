@@ -1,9 +1,9 @@
 ---
 status: implemented
 owner: daemon
-issue: [20261113-da11, 20261113-bcd9]
+issue: [20261113-da11, 20261113-bcd9, 20261216-a99b]
 last_reviewed: 2026-11-13
-summary: Read what the agent said, answer what it asks (protocol 0.18)
+summary: Read what the agent said, answer what it asks (protocol 0.18); rich last messages (0.35)
 ---
 
 # Last message and questions: read what the agent said, answer what it asks
@@ -188,7 +188,10 @@ runs `copilot --server` with no terminal, and its hooks have no field for a tool
   (`{"Which color?":"Blue"}`, or `{"answer": …}` for dictated text). The tool never runs, so the app shows no
   question. Checked live: the agent read the reason as the answer and went on.
 - **Held only with no terminal and a watch linked.** Otherwise the daemon answers "no decision" at once and the
-  terminal path runs as before. The answer window applies (ANSWER-WINDOW.md); silence prints nothing and the
+  terminal path runs as before. One exception: in a terminal, a form with a field that cannot be typed in (a
+  multi-select) is held too when a linked device can show it (proto 0.32), since the terminal path could only show
+  "answer on the PC". The terminal draws the form only after the hold ends, so it waits at most the answer window;
+  if nobody answers on the device, the terminal asks and the device shows a card that points there. The answer window applies (ANSWER-WINDOW.md); silence prints nothing and the
   app asks as usual. `agentlink hooks install copilot` gives `preToolUse` `timeoutSec` 330, as for
   `permissionRequest`; Copilot lets a timed-out hook through, so an older install only shortens the wait.
 - **What the watch can answer.** One to four fields, each with one to four choices (`enum`, `oneOf` titles,
@@ -229,7 +232,9 @@ keys to `inbox.rs` instead: they build a line there, and Enter sends it. Copilot
 - **Final message.** Copilot can start `agentStop` before the turn's last events reach `events.jsonl`.
   The hook therefore reads the transcript again for up to 1 s. Before this, a desktop turn often had no
   last message, and the done banner opened an empty one.
-- **Limits.** Copilot ends a turn anyway after 8 blocks in a row. Remote sessions are not covered.
+- **Limits.** Copilot ends a turn after 8 `agentStop` blocks in a row. The daemon hands a reply to at most
+  `inbox::STOP_BLOCKS` (7) in a row, counted until a stop without `stop_hook_active`. Past that it lets the turn end
+  (`skipped`, `block cap`), and the reply wakes the idle session through the app. Remote sessions are not covered.
   Sessions that started before `agentlink hooks install copilot` keep their old hook timeouts until
   they restart.
 
@@ -243,3 +248,33 @@ keys to `inbox.rs` instead: they build a line there, and Enter sends it. Copilot
 - simulator: `sim_last_message_card`, `sim_last_message_read`, `sim_last_message_reply`, `sim_last_message_meta`,
   `sim_question_single`, `sim_question_multi`, `sim_question_two`, `sim_question_other`, `sim_question_tap_never_sends`.
 - end to end: `daemon/tools/last_message_e2e.py` (the real hook and daemon, a fake 0.18 device and a 0.17 one).
+
+## 5. Rich last messages (proto 0.35, issue 20261216-a99b)
+
+The owner's ask, for the SmartiPi reader: "I would also like to add support for inline images, diagrams,
+etc...". The client was proposed and built first (smarti-pi `docs/rich-last-message-proposal.md`); the wire is
+PROTOCOL.md §6l. Two names differ from the proposal: session key 41 is `lx` (31 is already `la`, lines added), and
+`cmd blob` carries its arguments in cmd key 11 `bl` (cmd keys 2-4 are taken).
+
+- **What is kept.** With each last message the daemon keeps, in memory, the agent's raw text as markdown and up
+  to 8 images (`agentlink-core/src/rich.rs`). The cleaned text of §2.2 is computed as before and is untouched:
+  the watch, and any device without `caps.rich`, gets the same bytes as at 0.34.
+- **Where images come from.** A `![alt](path)` in the text, resolved against the session's directory. For
+  Copilot, agentlink-hook also reads the turn (back to its `user.message`) for `session.binary_asset` images (its
+  base64 bytes, ≤ 1 MiB) and `publish_chat_update` image attachments (`session` = the session's `files` folder,
+  `workspace` = its directory; another session's are skipped), and passes them as `payload.agentlink_atts`.
+  Images not referred to in the text are added at the end. URLs are never fetched; Mermaid and chart fences are
+  sent as text (no pre-rendering).
+- **Checks.** A file must resolve, after symlinks, inside the session's directory (never `/` or the home folder
+  itself) or `~/.copilot/session-state/<sid>/files`. A remote session's paths are not read; its inline images
+  are. The type comes from the magic bytes (png, jpeg, gif, webp, svg); files over 1 MiB are not read. A fetch
+  checks the file again and answers `stale` "gone" when it changed.
+- **Per device.** Each device's `caps.rich` filters the list (`types`, `att_max`, `att_n`) and cuts the markdown
+  at `md_max`. An image the device does not take is written as its alt text.
+- **Privacy.** Under `meta`: `lf` 0, no `lx`, no markdown, `blob` denied. The trace and the audit log never hold
+  the markdown, an alt text or image bytes: `payload.agentlink_atts`, `lx[].alt` and `blob.data` are replaced with
+  `<private>`, and those lines keep no raw bytes.
+- **Tests.** `rich.rs` (path escape, symlink escape, magic bytes, size ceiling, published images, limits),
+  `device.rs` (the watch unchanged, a rich reader's keys, markdown and chunked images, stale / denied /
+  unsupported, meta), `hook_source.rs` (Copilot's published images; none from a remote session's files),
+  `trace.rs`, the hook (a turn's images from its transcript).

@@ -66,6 +66,77 @@ pub fn decode_block(b: &[u8]) -> Vec<i16> {
     out
 }
 
+/// One IMA ADPCM block from `pcm` (the watch's encoder, voice.c): the first sample in the header,
+/// two per byte after it; `index_io` carries the step index from block to block.
+pub fn encode_block(pcm: &[i16], index_io: &mut i32) -> Vec<u8> {
+    let mut pred = pcm[0] as i32;
+    let mut index = *index_io;
+    let mut out = vec![
+        (pred & 0xff) as u8,
+        ((pred >> 8) & 0xff) as u8,
+        index as u8,
+        0,
+    ];
+    let nib = |sample: i32, pred: &mut i32, index: &mut i32| -> u8 {
+        let mut step = STEP[*index as usize];
+        let mut diff = sample - *pred;
+        let mut code = 0u8;
+        if diff < 0 {
+            code = 8;
+            diff = -diff;
+        }
+        let mut delta = step >> 3;
+        if diff >= step {
+            code |= 4;
+            diff -= step;
+            delta += step;
+        }
+        step >>= 1;
+        if diff >= step {
+            code |= 2;
+            diff -= step;
+            delta += step;
+        }
+        step >>= 1;
+        if diff >= step {
+            code |= 1;
+            delta += step;
+        }
+        *pred = if code & 8 != 0 {
+            *pred - delta
+        } else {
+            *pred + delta
+        }
+        .clamp(-32768, 32767);
+        *index = (*index + INDEX_ADJ[code as usize]).clamp(0, 88);
+        code
+    };
+    let mut i = 1;
+    while i < pcm.len() {
+        let lo = nib(pcm[i] as i32, &mut pred, &mut index);
+        let hi = if i + 1 < pcm.len() {
+            nib(pcm[i + 1] as i32, &mut pred, &mut index)
+        } else {
+            0
+        };
+        out.push(lo | hi << 4);
+        i += 2;
+    }
+    *index_io = index;
+    out
+}
+
+/// Samples in one 240-byte block.
+pub const BLOCK_SAMPLES: usize = 473;
+
+/// 16 kHz mono PCM as 240-byte adpcm16k blocks, one after another; only the last may be shorter.
+pub fn encode(pcm: &[i16]) -> Vec<u8> {
+    let mut index = 0;
+    pcm.chunks(BLOCK_SAMPLES)
+        .flat_map(|b| encode_block(b, &mut index))
+        .collect()
+}
+
 /// 16-bit mono PCM as a WAV file.
 pub fn wav(pcm: &[i16]) -> Vec<u8> {
     let data = (pcm.len() * 2) as u32;
@@ -303,65 +374,6 @@ impl Transcripts {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The watch's encoder (voice.c), ported to check the round trip.
-    fn encode_block(pcm: &[i16], index_io: &mut i32) -> Vec<u8> {
-        let mut pred = pcm[0] as i32;
-        let mut index = *index_io;
-        let mut out = vec![
-            (pred & 0xff) as u8,
-            ((pred >> 8) & 0xff) as u8,
-            index as u8,
-            0,
-        ];
-        let nib = |sample: i32, pred: &mut i32, index: &mut i32| -> u8 {
-            let mut step = STEP[*index as usize];
-            let mut diff = sample - *pred;
-            let mut code = 0u8;
-            if diff < 0 {
-                code = 8;
-                diff = -diff;
-            }
-            let mut delta = step >> 3;
-            if diff >= step {
-                code |= 4;
-                diff -= step;
-                delta += step;
-            }
-            step >>= 1;
-            if diff >= step {
-                code |= 2;
-                diff -= step;
-                delta += step;
-            }
-            step >>= 1;
-            if diff >= step {
-                code |= 1;
-                delta += step;
-            }
-            *pred = if code & 8 != 0 {
-                *pred - delta
-            } else {
-                *pred + delta
-            }
-            .clamp(-32768, 32767);
-            *index = (*index + INDEX_ADJ[code as usize]).clamp(0, 88);
-            code
-        };
-        let mut i = 1;
-        while i < pcm.len() {
-            let lo = nib(pcm[i] as i32, &mut pred, &mut index);
-            let hi = if i + 1 < pcm.len() {
-                nib(pcm[i + 1] as i32, &mut pred, &mut index)
-            } else {
-                0
-            };
-            out.push(lo | hi << 4);
-            i += 2;
-        }
-        *index_io = index;
-        out
-    }
 
     #[test]
     fn adpcm_round_trip_tracks_a_tone() {

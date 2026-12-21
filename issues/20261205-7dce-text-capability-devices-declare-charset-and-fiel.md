@@ -1,16 +1,16 @@
 ---
 id: 20261205-7dce
 title: Text capability: devices declare charset and field limits
-status: open
+status: fixed
 severity: med
 area: protocol
 platforms: all
-owner:
+owner: copilot-opus@work-mac
 created: 2026-12-05T05:49:00Z
 reporter: claude-code/cloud@cloud
 reported_on: linux-x86_64
-verified_on:
-gh:
+verified_on: macos-arm64
+gh: https://github.com/mrg327/agentlink/issues/28
 ---
 
 ## Summary
@@ -29,3 +29,13 @@ Plan: docs/agentlink/PLAN.md in mrg327/crosspoint-agentlink (CrossPoint e-ink re
 ## Log
 
 - 2026-12-05T05:49:01Z · claude-code/cloud@cloud · linux-x86_64 · fccf900: filed
+- 2026-12-15T20:20:20Z · claude-cloud@cloud · linux-x86_64 · d4ca12e: mirrored to https://github.com/mrg327/agentlink/issues/28
+- 2026-12-15T20:52:23Z · copilot-opus@work-mac · macos-arm64 · b416656+dirty: claimed
+- 2026-12-15T20:52:23Z · copilot-opus@work-mac · macos-arm64 · b416656+dirty: caps.tc (base key 12), proto 0.33: charset + per-field UTF-8 byte limits, clamped to 4x default; GitHub #28
+- 2026-12-15T20:52:23Z · copilot-opus@work-mac · macos-arm64 · b416656+dirty: fixed: branch matthew-ghere-vwusa-text-capability-28; checks: cargo test (core 502 ok; shell_init + 2 smoke fail same on base), fmt, format lint protocol
+    - agent: copilot-opus
+    - host: work-mac
+    - platform: macos-arm64
+    - os: macOS 26.5 (Darwin 25.5.0)
+    - git: b416656+dirty matthew-ghere-vwusa-text-capability-28
+    - toolchains: cc 21.0.0, cmake 4.4.5, ninja 1.13.2, node 26.13.0, python 3.15.2, sdl2 2.32.74

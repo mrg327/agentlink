@@ -1,0 +1,80 @@
+; agentlink extension `say`. Agent voice (PROTOCOL.md §6n, docs/design/NARRATOR.md): the daemon speaks a
+; short narrator line on the device; the reverse of `voice`. Claimed by feature_say (32) in
+; caps.feats_more, which the device sends only while its Agent voice setting is on; the daemon sends it
+; to a device at proto >= 0.37. No hook in the base. A codec for a device that claims it is generated
+; from agentlink.cddl plus this file (it needs no other extension); the vectors are in vectors/ext/say/.
+
+envelope /= msg_say_start / msg_say / msg_say_end / msg_said
+
+msg_say_start            = { 0 => mt_say_start, hdr, 3 => say_start }
+msg_say                  = { 0 => mt_say, hdr, 3 => say }
+msg_say_end              = { 0 => mt_say_end, hdr, 3 => say_end }
+msg_said                 = { 0 => mt_said, hdr, 3 => said }
+
+mt_say_start = 34   ; proto 0.37, daemon -> device
+mt_say = 35         ; daemon -> device
+mt_say_end = 36     ; daemon -> device
+mt_said = 37        ; device -> daemon
+
+; ───────────────────────── say (proto 0.37) ─────────────────────────
+; One line at a time, as the narrator writes it (NARRATOR.md "Line": text, clip, items, source; `to` is
+; the daemon's routing and does not go on the wire). The daemon sends say_start, then the clip in chunks
+; (seq 0, 1, ...) with at most 4 unanswered, then say_end once the device has asked for
+; next = the chunk count (it holds every chunk). The device answers say_start and each chunk
+; with said `want` (next = the seq it wants next; the same next twice = resend from next) and ends the
+; line with exactly one final said (heard, skipped or cut). A final said may come at any time, also
+; before any audio: the daemon then stops sending that line. A new say_start replaces a line still
+; arriving or playing (that one ends `cut`). The line is stale once every item with a rid has settled
+; (its `clear`): the daemon sends say_end cancel. A line with no rid in its items is never stale.
+say_start = {
+  0 => uint,               ; cid    the line's id, the daemon's
+  1 => say_pri,            ; pri    needs when any item is approval, question or error; else done
+  2 => [1*8 say_item],     ; items  what the line says, in the order it says them: what "answer this"
+                           ;        would answer (the first open needs item)
+  4 => tstr,               ; text   the caption, <= 360 bytes
+  5 => uint,               ; ms     the clip's length, <= 24000; the device skips a line longer than it holds
+  6 => say_codec,          ; codec  adpcm16k
+  ? 7 => say_source        ; source who wrote the line
+}
+say_item = {
+  0 => uint,               ; sid
+  ? 1 => uint,             ; rid    the request; none for a session-state event (input/error with no
+                           ;        request) or a finish
+  2 => say_kind            ; kind
+}
+say = {
+  0 => uint,                  ; cid
+  1 => uint,                  ; seq    0, 1, ... in order
+  2 => bstr .size (0..3840)   ; data   whole 240-byte adpcm16k blocks (voice.cddl, 473 samples each);
+                              ;        only the clip's last block may be shorter
+}
+say_end = {
+  0 => uint,               ; cid
+  ? 1 => bool              ; cancel  true: the daemon withdrew the line (its requests settled): stop it
+}
+said = {
+  0 => uint,               ; cid
+  1 => said_status,        ; st
+  ? 2 => uint              ; next   with `want`: the seq the device wants next
+}
+say_pri = say_pri_needs / say_pri_done / say_pri_info
+say_pri_needs = 0          ; needs you: a question, an approval, an error. A haptic tick comes first
+say_pri_done = 1           ; a turn finished
+say_pri_info = 2           ; progress, the least urgent (the narrator never speaks it)
+say_kind = say_kind_approval / say_kind_question / say_kind_error / say_kind_done
+say_kind_approval = 0      ; the values of attention's kind
+say_kind_question = 1
+say_kind_error = 2
+say_kind_done = 3          ; a turn finished
+say_codec = say_codec_adpcm16k
+say_codec_adpcm16k = 0     ; IMA ADPCM, 16 kHz mono: voice.cddl's audio_codec_adpcm16k, the same blocks
+say_source = say_source_llm / say_source_template
+say_source_llm = 0         ; the local narrator LLM
+say_source_template = 1    ; the template fallback
+said_status = said_status_want / said_status_heard / said_status_skipped / said_status_cut
+said_status_want = 0       ; not final: send from `next`
+said_status_heard = 1      ; played to the end
+said_status_skipped = 2    ; not played: Agent voice off, muted, the palm over the screen, no speaker, too
+                           ; long or a broken clip. The caption may still have shown
+said_status_cut = 3        ; stopped: stale (its requests settled), the user spoke, covered the screen,
+                           ; raised the watch to answer, or a newer line replaced it

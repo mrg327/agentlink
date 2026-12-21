@@ -9,7 +9,7 @@ checkout of core, and needs nothing else. Semantics live in
 | Path | What it is |
 |---|---|
 | `agentlink.cddl` | **The base** (normative): the envelope, the handshake, sessions, attention, commands, results. Every device implements it |
-| `ext/<ns>.cddl` | **Extensions** (normative): `voice`, `keys`, `usage`, `fw`, `power`, `graph`, `pointer`, `debug`. A device implements the ones it claims |
+| `ext/<ns>.cddl` | **Extensions** (normative): `voice`, `keys`, `usage`, `fw`, `power`, `graph`, `pointer`, `debug`, `say`. A device implements the ones it claims |
 | `transport/` | How a message travels: [`usb.md`](transport/usb.md) (COBS + CRC-16), [`ble.md`](transport/ble.md) (GATT, fragments), [`websocket.md`](transport/websocket.md) |
 | `vectors/base/*.json` | Test vectors every codec must pass: symbolic JSON and `cbor_hex` |
 | `vectors/ext/<ns>/*.json` | Test vectors of one extension, for codecs that claim it |
@@ -54,7 +54,7 @@ checkout of core, and needs nothing else. Semantics live in
 
 - The **feature flags** (`feature` in `agentlink.cddl`) are the base groups a device supports
   (`focus`, `ack`, `approve`, `reply`, `scroll`, `badge`) and one flag per extension it claims:
-  `voice`, `keys`, `ota` (extension `fw`), `power`, `pointer`, `graph`, `usage`, `debug`. They travel
+  `voice`, `keys`, `ota` (extension `fw`), `power`, `pointer`, `graph`, `usage`, `debug`, `say` (32). They travel
   in two keys (PROTO-13b):
   - `feats` (key 8) holds flags 0-8 and nothing else. A daemon before 0.25 decodes it as a closed
     enum, and a device may link to several machines running different daemons.

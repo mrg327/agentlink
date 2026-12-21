@@ -1,0 +1,12 @@
+{
+  "desc": "Device: evict session 2 from this device's list, whatever its state (proto 0.36)",
+  "symbolic": {
+    "t": "cmd",
+    "id": 34,
+    "b": {
+      "op": "evict",
+      "sid": 2
+    }
+  },
+  "cbor_hex": "a3000801182203a200181a0102"
+}

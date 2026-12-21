@@ -73,6 +73,41 @@ Not touched: the standing rule (granted by its hash), a transcript (typed as sen
 chunks (offsets into the reader's text, which `broker::detail_text` already escapes). The watch
 copies each string the same way: never half a character, a cut one ends in "…", U+FFFD as the glyph.
 
+**The text capability** (`caps.tc`, key 12, proto 0.33, issue #28). The rules above are the watch's:
+its fonts and its buffers. A device with a larger screen or other fonts says what it draws and how
+long each field may be, and the daemon fits text to that device alone:
+
+```cddl
+text_caps = {
+  0 => charset,     ; cs     0 latin1 (the rules above), 1 unicode
+  ? 1 => 1..160,    ; title  attention.title (40)
+  ? 2 => 1..640,    ; text   attention.text (160)
+  ? 3 => 1..96,     ; opt    each of attention.opts (24)
+  ? 4 => 1..64,     ; ah     ask_q.h (16)
+  ? 5 => 1..640,    ; aq     ask_q.q (160)
+  ? 6 => 1..192,    ; al     ask_opt.l (48)
+  ? 7 => 1..480,    ; ad     ask_opt.d (120)
+  ? 8 => 1..128,    ; repo   session.repo (32)
+  ? 9 => 1..128,    ; br     session.br (32)
+  ? 10 => 1..320,   ; sum    session.sum (80)
+  ? 11 => 1..480    ; sq     session.q (120)
+}
+```
+
+- Each limit is UTF-8 bytes, at most four times its default (in parentheses, `limits::CEILING`); the
+  daemon clamps a larger one. A key left out keeps the default.
+- `cs = unicode`: the attention's title, text, options and `note` and the question's parts are tidied
+  (control characters dropped, whitespace collapsed) and cut, nothing else: no stand-ins, no folding,
+  no U+FFFD. The device draws what its fonts have.
+- A longer string is cut on a character boundary and ends in "…", as for the watch.
+- A device that raises its limits raises `max_msg` too. With `tc`, the questions of an attention fit
+  within max(3000, ¾ `max_msg`) bytes, descriptions shortened to half of `ad` and then dropped (§6e).
+- `attention.note` stays at most 120 bytes; only its charset follows `cs`.
+- Not covered yet, still watch-sized and Latin-1: `session.lp`, `er`, `qd`, `tool`, `mdl`, `rp`,
+  `attention.rule`, `detail`. A later key can add them.
+- The daemon reads `tc` only from a device that says minor 33 or later; a daemon before 0.33 skips
+  the key and sends the watch's text. A device without `tc` gets the watch's text exactly as before.
+
 ## 3. Handshake & lifecycle
 
 ```text
@@ -87,7 +122,7 @@ device                                 daemon
 ```
 
 - **Re-handshake:** a `hello` on a live link is a full re-handshake (device reboot or link timeout). The link's message ids reset, and the daemon replies with `welcome` and a full `snapshot`. The daemon's device registry is keyed by the device `uid`, so a re-handshake updates the same entry.
-- **USB timing:** on USB the daemon pings every 5 s and the device re-handshakes after 12 s of silence ([usb.md](../../protocol/transport/usb.md)).
+- **USB timing:** on USB the daemon pings every 5 s and the device re-handshakes after 12 s of silence. The daemon closes a welcomed USB link after 15 s without a frame, which ends the standby of the same device on BLE ([usb.md](../../protocol/transport/usb.md)).
 - **Transport arbitration** (device side, `link.c`): the device sends `hello` on every transport that is up, and the first `welcome` claims the link; frames from the other transports are then ignored. **USB is preferred when plugged in** (2026-11-10): while welcomed on BLE or WS with a USB host attached, the device also offers a `hello` on USB, at once and then every 5 s (every 30 s while those sends time out, i.e. a host that is attached but not reading). A `welcome` on USB takes the link over: it is a new link (cards dropped, a snapshot follows) and the old transport is ignored from then on. When the active transport drops, the device falls back to a handshake on whatever is still up. The daemon that loses the device simply stops hearing from it.
 - **Liveness** (device side, `link.c`, issue 20261127-9140): a transport can stay up while nobody answers on it (a USB port closed with the cable still in, a BLE central that hangs without a disconnect). So the welcomed link must answer: after a quiet interval without any frame from it the device sends `ping`, again after each unanswered one, and after two unanswered pings it counts the link as lost one interval later. It then drops the welcome and falls back to a handshake on every transport that is up, the silent one included, exactly as when the transport drops. The interval is 60 s while the active transport is the only one up (the idle ping is a power choice, [POWER.md](POWER.md); a lost link has nowhere else to go), so a lone silent link is dropped after 3 min. While another transport is up it is 4 s, so another link takes over 8 to 12 s after the active one goes silent. Any frame counts as an answer, so a busy link never pings; on USB the daemon's own 5 s pings keep it quiet too. The daemon needs no change: it has always answered `ping` with `pong`. A host that comes back answers the new `hello` and is welcomed again; USB is still preferred (offered a `hello` while another transport is active).
 
@@ -95,7 +130,7 @@ device                                 daemon
 
 ```cddl
 hello = {
-  proto: [uint, uint],             ; [major, minor] = [0, 32]
+  proto: [uint, uint],             ; [major, minor] = [0, 33]
   dev: { class: tstr,              ; "watch" | "desk" | "pad" | "sim" | ...
          board: tstr,              ; "m5stopwatch"
          fw: tstr,                 ; semver
@@ -109,8 +144,11 @@ hello = {
     feats: [* 0..8],               ; feature flags 0-8 only: a daemon before 0.25 reads them as a closed enum
     ? ext: { * tstr => uint },     ; key 9: an extension's own minor, by namespace
     ? feats_more: [* uint],        ; key 10: flags 9 and up (open list); a receiver unions it with feats
-    ? ql: [qn: 1..8, qo: 1..8]     ; key 11 (proto 0.32): the most questions per request and options per
+    ? ql: [qn: 1..8, qo: 1..8],    ; key 11 (proto 0.32): the most questions per request and options per
                                    ; question the device shows; absent = [4, 4] (§6e)
+    ? tc: text_caps,               ; key 12 (proto 0.33): the characters the device draws and how much of
+                                   ; each text field it shows; absent = latin1 and the defaults (§2a)
+    ? rich: rich_caps              ; key 13 (proto 0.35): the last message as markdown with images (§6l)
   },
   ? batt: uint                     ; percent
 }
@@ -191,8 +229,17 @@ session = {
 - `sum` is the current step: `"<tool> · <argument>"` (the shell command's first line, a file's last two
   path components, a URL or a search pattern), ≤ 80 chars. The daemon sends it only when the device's
   privacy is not `meta`; otherwise the device sees `tool` alone.
-- `seen` is the daemon's: it becomes `false` when the session enters `done` or `error` and `true` on
-  `ack`, and every device gets the change.
+- `seen` is the daemon's: it becomes `false` when the session enters `done` or `error`, and every
+  device gets the change. It becomes `true` when:
+  - a device sends `ack`;
+  - the user types a prompt into the session (a Copilot app prompt that is another session's message,
+    a notification or a reminder does not count);
+  - presence ([PRESENCE.md](PRESENCE.md)) finds the session's terminal focused while the user is there,
+    when its turn ends or at a check every 5 s. On macOS only kitty reports focus, and a Copilot app
+    chat cannot be told apart, so app sessions become seen by `ack` or a prompt only.
+
+  The daemon keeps `true` across restarts (`~/.agentlink/seen.json`, for 30 days). A Copilot app session
+  it finds again is seen only if its log shows no turn that ended after the mark.
 - `n` counts `pretooluse` events since the last prompt; `ok` arrives with the matching `posttooluse`
   (false for a failed, denied or rejected tool). The device builds its step timeline (UI-V2 §4.5) from
   these two keys and `sum`.
@@ -283,7 +330,7 @@ The device must show approve/deny **only if** they are in `acts`. The daemon inc
 
 ```cddl
 cmd = {
-  op: "focus"/"ack"/"snooze"/"approve"/"deny"/"reply"/"cancel"/"detail"/"notify_done"/"quiet"/"scroll"/"type"/"dictate"/"kb_pick"/"kb_del"/"kb_send"/"kb_end"/"rerun"/"unqueue"/"answer"/"pointer"/"graph"/"review",
+  op: "focus"/"ack"/"snooze"/"approve"/"deny"/"reply"/"cancel"/"detail"/"notify_done"/"quiet"/"scroll"/"type"/"dictate"/"kb_pick"/"kb_del"/"kb_send"/"kb_end"/"rerun"/"unqueue"/"answer"/"pointer"/"graph"/"review"/"view"/"blob"/"tidy"/"evict"/"restore",
   ? sid: uint,
   ? rid: uint,               ; required for approve/deny/reply
   ? arg: uint / tstr / scroll_arg,  ; snooze minutes (the watch sends 30), reply option index,
@@ -295,6 +342,7 @@ cmd = {
   ? picks: [1*4 uint],       ; with answer (proto 0.18, key 7): per question, the options picked (bit mask)  ┐ §6e
   ? aids: [1*4 uint],        ; with answer (key 8): per question, the recording of a free answer, 0 = none  ┘
   ? ptr: pointer_arg         ; with pointer (proto 0.20, key 9): move / click / scroll (§6g)
+  ? bl: blob_arg             ; with blob (proto 0.35, key 11): which image of the last message (§6l)
 }
 scroll_arg = { unit: "lines"/"pages"/"to_end", delta: int, ? seq: uint }   ; delta < 0 = up (older); to_end: sign = top / bottom
 result = { ok: bool, ? err: "stale"/"denied"/"unsupported"/"no_window"/"timeout", ? msg: tstr, ? pos: scroll_pos }
@@ -304,7 +352,7 @@ scroll_pos = { lines_above: uint, at_bottom: bool, ? total: uint, ? preview: tst
 - `focus`: the daemon runs the FocusDriver for that session. On `no_window`, the device shows "Open terminal not found".
   With a `rid` (proto 0.11) it also hands that open request back to the terminal at once: the hook returns no
   decision, the terminal prompt appears, and devices get `clear` `handed_back`. It answers nothing.
-- `scroll` (UI-V2 §6): the daemon moves the session's terminal scrollback (tmux copy mode first, else kitty remote control; other terminals answer `unsupported` and the device hides the item for that session). The daemon sums a burst into one move while the previous one runs, answers at most one `result` per 250 ms and only when the position changed or the move failed, and clamps `delta` to ±500 lines / ±20 pages. `pos.preview` is the terminal's top visible line, ≤ 48 chars, sent only when the device's privacy is `preview` or `full`; it is never written to the audit log or the trace. Scroll is read-only on the PC and is not audited.
+- `scroll` (UI-V2 §6): the daemon moves the session's terminal scrollback (tmux copy mode first, else kitty remote control, else wheel events posted to the session's own Terminal.app, iTerm or Windows Terminal window while it is in front (`no_window` when it is not; no `pos.preview`, the position is an estimate); other terminals, or macOS without the Accessibility permission, answer `unsupported` and the device hides the item for that session). The daemon sums a burst into one move while the previous one runs, answers at most one `result` per 250 ms and only when the position changed or the move failed, and clamps `delta` to ±500 lines / ±20 pages. `pos.preview` is the terminal's top visible line, ≤ 48 chars, sent only when the device's privacy is `preview` or `full`; it is never written to the audit log or the trace. Scroll is read-only on the PC and is not audited.
 - `type` (proto 0.4, issue b150): `arg` is an index into `welcome.replies`, or, from 100 up, into the session's own answers `session.rp` (proto 0.5: `arg` 101 = `rp[1]`); the daemon types that reply and Enter into the session's terminal (kitty only today, else `unsupported`). The device never sends text. Refused with `denied` while the session has an open request, while it is `input` with `sub` approval or question, or while a numbered selection list is on screen: Enter there would pick the dialog's highlighted option. Audited with the index, not the text.
 - `cancel` (proto 0.4): interrupts the session's running turn by sending Esc to its terminal. It needs a hold like `approve` (`hold_ms` ≥ 1000, else `denied`). The daemon checks the state when the command arrives and answers `stale` ("not working") unless the session is `start` or `work` with no open request: after the turn ends Esc lands on the idle prompt, and in a permission or question dialog it picks "No", which is Deny's job (issue 20261126-9ecf). Audited.
 - `cancel` on a job (`ag: "shell"`) sends SIGINT to the foreground process group of the shell's tty instead of
@@ -334,6 +382,16 @@ scroll_pos = { lines_above: uint, at_bottom: bool, ? total: uint, ? preview: tst
   every other chunk), then a `result`: `stale` for a request that is not open, `denied` when it has no review
   body, for an offset inside a character, without a `rid` or under privacy `meta`, `unsupported` from a device
   below 0.30.
+- `view` (proto 0.34, §6k): `{sid}`, the user selected or opened session `sid` on this device; the other
+  devices follow it. `ok`, or `stale` for a session that is gone.
+- `blob` (proto 0.35, §6l): `{sid, bl: {lm, id, ?off}}` asks for image `id` of session `sid`'s last message
+  `lm` from byte `off`; answered with `blob` chunks, then a `result`.
+- `tidy` (proto 0.36, §6m): `{}`, no sid and no arg: evict the resting sessions from this device's list.
+  `ok`; `unsupported` from a device below 0.36.
+- `evict` (proto 0.36, §6m): `{sid}`: evict session `sid` from this device's list, whatever its state. `ok`,
+  `stale` for a session that is gone; `unsupported` from a device below 0.36.
+- `restore` (proto 0.36, §6m): `{}`: bring back every session evicted from this device. `ok`; `unsupported`
+  from a device below 0.36.
 - `graph` (proto 0.22, §6h): `{sid}` asks for session `sid`'s agent graph. The daemon answers with one `graph`
   message (`re` = the cmd's id); `stale` for a session that is gone, `unsupported` from a device below 0.22.
 - `approve` with `rh` (proto 0.13, [STANDING-RULES.md](STANDING-RULES.md)): approve, and have the hook pass the
@@ -356,7 +414,7 @@ cmd { op: "dictate", sid, rid?, arg: aid, hold_ms }  device → daemon
 - The daemon offers voice with `welcome.voice: true` (only to devices with proto ≥ 0.6) when whisper.cpp is installed (`AGENTLINK_WHISPER_CLI` / `AGENTLINK_WHISPER_MODEL`, else `~/tools/whisper.cpp` with `ggml-base.en.bin`). A device with a mic advertises `feature_voice`.
 - `adpcm16k`: 16 kHz mono IMA ADPCM in self-contained blocks: 4 header bytes (first sample, int16 LE; step index; 0), then two samples per byte, low nibble first; 240 bytes hold 473 samples (~30 ms). A lost block only loses its 30 ms. The device caps a recording at 60 s (15 s before proto 0.16); the daemon drops one past 70 s. The audio is streamed as it is recorded, so the length costs the device no memory.
 - On `audio_end` the daemon decodes the blocks in `seq` order, runs whisper (the WAV exists only while it runs, 0600 in `~/.agentlink/voice/`), drops whisper's own annotations (`[BLANK_AUDIO]`, `(music)`), and answers `transcript` with `text` of at most what the device holds: 2047 UTF-8 bytes for proto ≥ 0.16, else 255 (a longer text is cut on a character boundary and ends with `…`), `""` when nothing was heard. The daemon keeps exactly the text it sent, so `dictate` types what the user read. The device pages a long transcript and allows the hold only once its last page has been on screen. `autosend_ms` is always 0: nothing is sent without the user.
-- `dictate` types the transcript of `aid` and Enter into the session's terminal, after a hold (`hold_ms` ≥ 1000, else `denied`), with the same refusals as `type` (an open request, a question or approval waiting, a selection list on screen). A transcript is used once, only for the session it was recorded for, and forgotten after 5 min (`stale`).
+- `dictate` types the transcript of `aid` and Enter into the session's terminal, after a hold (`hold_ms` ≥ 1000, else `denied`), with the same refusals as `type` (a selection list on screen). While a request, a question or an approval is waiting, it is held and typed afterwards instead, as with `q` (§6d). A transcript is used once, only for the session it was recorded for, and forgotten after 5 min (`stale`).
 - **Dictating an answer (proto 0.8, issue 7941).** An `attention` whose `acts` include `"dictate"` takes a dictated answer, for example a free-text field in a Copilot form. The device offers "Dictate..." on that card, and sends `dictate` with the card's `rid`. The transcript then answers that card instead of being typed as a new prompt, so the refusals for an open request do not apply. An unknown or settled `rid` is `stale`; a card without `"dictate"` is `denied`. The daemon puts `"dictate"` in `acts` only for devices with proto ≥ 0.8 and voice.
 - Speech and transcripts never reach the trace or the audit log (the trace replaces `data` and `text` with `<private>`); the daemon logs only the duration and the word count.
 
@@ -419,7 +477,7 @@ usage { at, h5?, h5r?, h5o?, wk?, wkr?, wko? }      daemon → device (type 23)
 fw_begin { size, sha: bstr(32), ver?, patch? }   daemon → device (type 24); size 0 stops
 fw_patch { psize, base: bstr(32), bsize }        proto 0.21: the chunks carry a patch, not the image
 fw_chunk { off, data: bstr(≤ 2048) }             daemon → device (type 25)
-fw_ack   { st, next, msg? }                      device → daemon (type 26)
+fw_ack   { st, next, msg?, win? }                device → daemon (type 26)
 st: go 0 | done 1 | busy 2 | bad 3 | fail 4 | stopped 5
 ```
 
@@ -431,9 +489,14 @@ st: go 0 | done 1 | busy 2 | bad 3 | fail 4 | stopped 5
   with `next` = 0, or with the offset it already holds when a transfer of the same `sha` and `size` is open
   (resume after a dropped link). It answers `busy` (recording, low battery and not charging, another link
   updating it) or `bad` (does not fit, or this board cannot update itself) with a short `msg`.
-- The daemon then sends `fw_chunk`s in order from `next`, at most 4 unanswered. The device writes each chunk
-  whose `off` equals its `next` and acks `go` with the new `next`; a chunk at any other offset is not written,
-  and its ack carries the expected `next`, from which the daemon resends.
+- The daemon then sends `fw_chunk`s in order from `next`, at most `win` unanswered. The device sets `win` in the
+  `go` that answers `fw_begin` (new or resumed); without it the window is 4, and the daemon clamps it to 1..32
+  (the X4 reader asks for 16 over BLE, 4 over USB). No proto gate: an older daemon ignores the key and keeps 4.
+  The device writes each chunk whose `off` equals its `next` and acks `go` with the new `next`; one `go` may
+  answer several chunks (cumulative). A chunk at any other offset is not written, and its ack carries the
+  expected `next`, from which the daemon resends.
+- While the link stays up, the daemon waits up to 5 min for an answer (a BLE link can stall for minutes in a
+  bulk transfer without dropping) and then goes on from the device's next `go`; past that it stops the transfer.
 - After the last byte the device verifies the image (an app for this chip, the SHA-256, and a signature by
   the key the running firmware was signed with) and acks `done`, then restarts about a second later into
   the new image; or acks `bad` (refused) / `fail` (flash error) and keeps running the old one.
@@ -466,7 +529,11 @@ Until 2026-11-13 the daemon also held it through `start`/`work` until the turn e
 - `type` or `dictate` with `q: true` and no `rid`: when the session can take input now (no open request, not
   `input` with `sub` approval or question; `start` and `work` can), the daemon types it at once, as without `q`.
   Otherwise it keeps the text (a dictation's transcript is taken at once) and answers `ok`. A session holds one
-  queued message; a new one replaces it. `q` with a `rid` is `denied`.
+  queued message; a new one is added after it, joined by a space, and the whole is typed as one message (until
+  2026-12-17 it replaced it, issue 20261217-8288). `q` with a `rid` is `denied`.
+- A `dictate` without `q` and without `rid` that the session can't take now is held the same way, as if `q`
+  were set, and answers `ok` (issue 20261217-8288): the device may already have dropped the recording, so a
+  refusal would lose the user's words. `type` without `q` is still refused (a reply is one tap to send again).
 - The daemon sets `session.qd` to the start of the text (≤ 48 chars, cut with `…`) and sends it to every device
   with proto ≥ 0.17; the device shows it and offers to cancel it. `qd` is agent content: never written to the
   audit log or the trace. Under privacy `meta` it is sent as `"…"` (something is queued, no text).
@@ -506,7 +573,8 @@ Until 2026-11-13 the daemon also held it through `start`/`work` until the turn e
   or label) or `dt` (text and number, ≤ 48 bytes). Choices also allow a typed "Other" (`ot`). A form with any
   other field type, more than 8 options on a question, or two fields with one question text, is left to the app.
   - *Typed drafts.* `kb_start { kid, sid, keys, rid, qi }` opens an answer keyboard for question `qi` of request
-    `rid`, starting from the question's draft, else `dt`, else empty. It types nothing into the terminal.
+    `rid`, starting from the question's draft, else `dt`, else empty, and sends the device that text as one
+    `kb_cands` (`seq` 0, `line` and `tl`, no `cands`). It types nothing into the terminal.
     `kb_send` is Done (no hold): the text becomes the draft and the keyboard closes; `kb_end` keeps the draft
     too, except with `arg` 1 (the earlier draft is left as it was). A `kb_start` for a request that is not open,
     or that belongs to another session, gets a `kb_cands` with `err: stale`; one for a question with no typed
@@ -640,6 +708,211 @@ this key before the next finish after the file changed; it reaches only devices 
 - **Compatibility.** A device below 0.25 never gets key 5 and behaves as before. A daemon below 0.25 sends
   none, so the watch resets to `armed` at each welcome and keeps the old rule. A value the watch does not
   know leaves its setting unchanged.
+
+## 6k. Selection follow (proto 0.34)
+
+The user selects a session on one device (read it on the SmartiPi) and the others jump to it (speak the reply
+on the StopWatch). Any device can lead, the last selection wins, and it has no timeout: it holds until another
+selection, or until its session ends.
+
+```text
+cmd { 0: 23 (view), 1: sid }                       device → daemon   the user selected or opened session sid
+sel (29) { 0: sid, ?1: by, ?2: uid: bstr .size 8 }   daemon → device   sid 0 = none; by / uid absent then
+```
+
+| Example (CBOR diagnostic, vectors in `protocol/vectors/base/`) | |
+|---|---|
+| `cmd_view` | `{0: 8, 1: 31, 3: {0: 23, 1: 2}}` |
+| `sel` | `{0: 29, 1: 64, 3: {0: 2, 1: 1, 2: h'a1b2c3d4e5f60718'}}` (desk `a1b2…`) |
+| `sel_none` | `{0: 29, 1: 65, 3: {0: 0}}` |
+
+- **Device → daemon.** Send `cmd view` when the user selects or opens a session: its detail view, its card, a
+  pick in a list. Do not send it for a jump made because of a `sel`, nor while scrolling past sessions.
+  The daemon answers `result` (`re` = the cmd's id): `ok`, or `stale` ("unknown session"). Sending the selected
+  session again is `ok` and sends nothing to the others. Send it only when the welcome's proto minor is ≥ 34: a
+  daemon below 0.34 does not know op 23 and drops the cmd unanswered.
+- **Daemon → device.** `sel.sid` is the session to show; `by` is the selector's `device_class` (watch 0, desk 1,
+  pad 2, sim 3, other 15) and `uid` its hello `dev.uid`, so a device can draw who led (a glyph, not words).
+  - *On change*, to every linked device with proto ≥ 0.34 except the link that sent the `view` (no echo).
+  - *On link*, after the snapshot, the pending attentions and usage, when there is a selection: to every device
+    with proto ≥ 0.34, the selector too (it may have rebooted). After missed updates the resync sends it
+    again, `sid` 0 when it cleared meanwhile.
+  - *On end*: when the selected session goes (`gone`), the daemon sends `sel {0: 0}` after the `gone`, to every
+    device with proto ≥ 0.34. Nothing else clears it.
+- **Following.** On `sel` with a sid it has, a device jumps to that session's view at once, as if the user had
+  opened it, without sending `view` back. A sid it does not have (not yet in a delta) it keeps and jumps to when
+  the session arrives. On `sid` 0 it stays where it is. It need not jump away from a card the user is answering
+  or a recording in progress; it then jumps when that ends.
+- **State.** The daemon keeps one selection in memory, not on disk; a restart forgets it. `agentlink status`
+  prints it (`selected: #sid by class uid`, JSON key `selected`). A device below 0.34 never gets `sel` and
+  behaves as before. 0.33 is the text capability (`caps.tc`, key 12).
+
+## 6l. Rich last messages (proto 0.35, [LAST-MESSAGE.md](LAST-MESSAGE.md) §5)
+
+A device with room to draw (the SmartiPi reader) takes the agent's last message as markdown, with the images the
+turn showed. It opts in with `caps.rich`; every other device (the StopWatch) gets what it got at 0.34, byte for
+byte: the cleaned plain text of §6e.
+
+```text
+hello caps  ? 13 => rich_caps
+rich_caps = { 0 md_max: uint,            ; markdown bytes; 0 = 16384, clamped to 65536
+              ? 1 att_max: uint,         ; bytes per image; absent = 262144, clamped to 1048576
+              ? 2 att_n: uint,           ; images per message; absent = 4, clamped to 8
+              ? 3 types: [0*8 tstr] }    ; mime types drawn; absent = png, jpeg, gif, webp (svg only if listed)
+session     ? 40 lf: uint                ; with lm: 0 plain, 1 markdown
+            ? 41 lx: [0*8 att]           ; with lm: the images this device takes; [] = none
+att       = { 0 id: tstr, 1 type: tstr, 2 size: uint, ? 3 alt: tstr, ? 4 w: uint, ? 5 h: uint }
+cmd         { 0: 24 (blob), 1: sid, 11 bl: { 0 lm: uint, 1 id: tstr, ? 2 off: uint } }   device → daemon
+blob (30) { 0 sid, 1 lm, 2 id: tstr, 3 off, 4 total, 5 type: tstr, 6 data: bstr }       daemon → device
+```
+
+| Example (CBOR diagnostic, vectors in `protocol/vectors/base/`) | |
+|---|---|
+| `hello_rich` | `caps` … `13: {0: 16384, 1: 262144, 2: 4, 3: ["image/png", "image/jpeg", "image/webp", "image/svg+xml"]}` |
+| `session_last_message_rich` | `{…, 36: 8, 37: 412, 38: "…", 40: 1, 41: [{0: "a1", 1: "image/png", 2: 48213, 3: "Stage diagram", 4: 640, 5: 360}]}` |
+| `cmd_blob` | `{0: 8, 1: 32, 3: {0: 24, 1: 3, 11: {0: 8, 1: "a1"}}}` |
+| `blob` | `{0: 30, 1: 66, 3: {0: 3, 1: 8, 2: "a1", 3: 0, 4: 48213, 5: "image/png", 6: h'89504e470d0a1a0a'}}` |
+
+- **Gate.** Keys 40-41 go only to a device with proto ≥ 0.35 **and** `caps.rich`; `cmd blob` from any other device
+  is `unsupported`. Send `caps.rich` only to a daemon ≥ 0.35: an older one rejects the unknown key. Raise `max_msg`
+  with it (the Pi sends 16384).
+- **Session keys.** `lf` and `lx` ride with `lm`: on the delta that enters done, and on the snapshot. A new
+  prompt clears them with `lf` 0, `lx` []. `lx` lists only what the device takes: a type in its `types`, within
+  `att_max`, the first `att_n`. Ids are the same for every device (`a1`, `a2`, … in the order the message shows
+  them), so a filtered list may skip one. `w`/`h` are pixels, when the daemon could read them from the header.
+- **Markdown.** `cmd detail {sid, arg: off}` without a rid (§6e) answers the raw markdown instead of the cleaned
+  text, in the same `detail` chunks (≤ 1024 bytes, UTF-8 boundaries, `lm` set, `total` = the markdown's length),
+  cut at `md_max` with "…". An image the device takes is written `![alt](al:<id>)`; any other image, and a
+  reference the daemon refused, is its alt text only. No path ever reaches the device. Images the turn published
+  without referring to them in the text are added at the end, each in its own paragraph. Code fences, Mermaid and
+  chart fences included, are left as text for the device to draw.
+- **Images.** `cmd blob` answers `blob` chunks of `data` ≤ `max_msg` − 256 bytes (at least 256), in order from `off`
+  to `total`, then a `result` (`re` = the cmd's id). Chunks carry no `re`, like `detail` chunks; keep one only for
+  the `sid`, `lm` and `id` asked, at the offset reached. `type` is repeated in every chunk. Errors:
+  - `stale`: no last message, `lm` is not the current message ("message moved on"), or the file changed or
+    went since ("gone");
+  - `denied`: privacy `meta`, an id the device does not take or does not exist, `off` past `total`, no `sid` or `bl`;
+  - `unsupported`: below 0.35 or no `caps.rich`.
+- **Sources.** A `![alt](path)` in the agent's text, relative to the session's directory; for Copilot also the
+  turn's `session.binary_asset` images (inline bytes) and `publish_chat_update` image attachments. Claude Code
+  and pi: markdown and `![](path)` only. URLs are not fetched (they stay text).
+- **Security.** A file must resolve, after symlinks, inside the session's directory (not `/` or the home
+  directory itself) or its Copilot `~/.copilot/session-state/<sid>/files`; a remote session's files are never
+  read. Its type is read from its magic bytes (png, jpeg, gif, webp, svg), never its name; anything else, or a file
+  over 1 MiB, is refused. Each fetch checks the file again (same path, size and type). Under privacy `meta`: `lf`
+  0, no `lx`, no markdown (detail is `denied` as at 0.18) and `blob` `denied`. Image bytes, alt text and the
+  markdown never reach the trace or the audit log: a traced `blob` keeps its id, type, offset and total only.
+
+## 6m. Curating the session list (proto 0.36)
+
+After a day of sessions a device's list is crowded. The user curates **each device's** list on that device:
+evict the resting sessions at once (`tidy`), evict one session (`evict`), or bring them all back (`restore`).
+Every other device's list is unchanged, so two devices can show different sessions. Nothing is evicted
+automatically: only these cmds evict.
+
+```text
+cmd  { 0: 25 (tidy) }             device → daemon: no sid (key 1), no arg; vector cmd_tidy
+     {0: 8, 1: 33, 3: {0: 25}}        = a3000801182103a1001819
+cmd  { 0: 26 (evict), 1: sid }    device → daemon: vector cmd_evict
+     {0: 8, 1: 34, 3: {0: 26, 1: 2}}  = a3000801182203a200181a0102
+cmd  { 0: 27 (restore) }          device → daemon: no sid, no arg; vector cmd_restore
+     {0: 8, 1: 35, 3: {0: 27}}        = a3000801182303a100181b
+```
+
+- **Answers.** `result` (`re` = the cmd's id) after the `gone`s or `session_upd`s the cmd causes: `ok`;
+  `stale` for an `evict` of a session the daemon does not know; `unsupported` from a device below 0.36. Send
+  them only to a daemon ≥ 0.36; gate them on the welcome's minor.
+- **`tidy`** evicts each *resting* session: its state is not `work` (1) or `input` (2), it has no pending
+  request (no open `attention`), and it is not the selection (§6k). The daemon sends `gone {sid}` for each to
+  this link only, exactly as when a session ends. Sessions already evicted get no second `gone`, so a burst of
+  tidies is harmless.
+- **`evict`** evicts session `sid` whatever its state, working or not: `gone {sid}` to this link only. When
+  `sid` is the selection, the selection is cleared **for this device only**: it gets `sel {0: 0}` (§6k) after
+  the `gone`, and the other devices get nothing. Evicting an evicted session again is `ok` and sends nothing.
+- **`restore`** brings back every session evicted from this device: a full `session_upd` for each (every key,
+  as for a new session), then the result.
+- **What brings one back on its own.** Only a need for the user: the session waits for input (state `input`),
+  or gets a request (`attention`); or another device selects it (`sel`, §6k). The daemon then sends a full
+  `session_upd` before the attention or `sel`, and the session stays on the list until it is evicted again.
+  Work alone does not bring it back: while evicted, the session's deltas are not sent, nor is its real end (the
+  device already had its `gone`). A session that starts after an eviction always shows.
+- **Per device.** The evicted sessions are kept per hello `uid`, in the daemon's memory: they stay evicted
+  across a relink or a reboot of the device, not across a daemon restart.
+- **Snapshots.** A snapshot (after hello, or a resync) leaves the evicted sessions out, and puts back any that
+  came to need the user while the device was away. When the selection is an evicted session, the device gets
+  `sel {0: 0}` on link instead.
+- **Devices.** Nothing new to decode: these cmds only produce `gone`, `session_upd`, `sel` and `result`, which
+  every device ≥ 0.34 already handles. A device may drop or add the sessions on its own at once; the messages
+  confirm it.
+
+- **Nested sessions** (daemon only, no wire change; issue 20261218-cda4, `nested.rs`). A session another
+  session started, such as a Copilot app Project's child session, is withheld from a device that hides them
+  (the default) the way an evicted one is: no `session_upd`, no `gone`, left out of snapshots, the selection
+  sent as `sel {0: 0}`. It comes in, in full, on the same needs (input, a request, another device's `sel`) and
+  then stays like any other session (`tidy` may evict it). A session found nested after it was shown gets
+  `gone`. Which devices show them is the daemon's setting (`~/.agentlink/nested`, daemon/README.md); it works
+  for every proto, as it only withholds messages a device already handles. A snapshot's cap (the 32 newest)
+  counts only the sessions the device shows: withheld and evicted ones are left out first.
+  While a nested session works, the session that started it (its coordinator, named by the
+  `from_session_id` of the child's `<cross_session_message>`) shows `work` if it rests (start, idle or done),
+  and its own state comes back once no child works: a bare `st`/`tst` delta, nothing of the child's.
+  Back to a `done` it already had, that delta carries `hush: true`: no finished buzz and no narrator
+  line. Only the coordinator's own turn ending, also while it showed `work`, is a finish.
+
+## 6n. Agent voice (proto 0.37, [NARRATOR.md](NARRATOR.md))
+
+The narrator's spoken lines go to the devices that want them: extension `say` (`protocol/ext/say.cddl`,
+vectors in `vectors/ext/say/`). A device opts in by claiming **feature `say` (32)** in `caps.feats_more`
+(key 10), which it sends only while its Agent voice setting is on; the daemon sends `say_*` only to a link at
+proto ≥ 0.37 that claims it, and only when the narrator routes the line to the device's class (`speak_to`).
+The StopWatch's provisional numbers (mt 40-43, flag 14) were renumbered into the extension ranges (PROTO-13):
+mt 34-37 and flag 32; the keys and values are the watch's.
+
+```text
+say_start (mt 34) daemon → device  { 0: cid, 1: pri, 2: [1*8 {0: sid, ?1: rid, 2: kind}], 4: text,
+                                     5: ms, 6: codec, ?7: source }
+  pri   needs 0 (any item approval/question/error), done 1, info 2 (never sent today)
+  kind  approval 0, question 1, error 2, done 3      codec adpcm16k 0      source llm 0, template 1
+  text  the caption, ≤ 360 bytes      ms  the clip, ≤ 24000; 0 = a caption with no audio
+  {0: 34, 1: 50, 3: {0: 7, 1: 0, 2: [{0: 3, 1: 9, 2: 1}, {0: 5, 2: 3}],
+                     4: "Core asks which branch to use. Widgets finished.", 5: 2400, 6: 0, 7: 0}}
+    = a300182201183203a7000701000282a3000301090201a200050203047830436f72652061736b73207768696368206272
+      616e636820746f207573652e20576964676574732066696e69736865642e0519096006000700     (say_start)
+say      (mt 35) daemon → device  { 0: cid, 1: seq, 2: data }   data = whole 240-byte IMA ADPCM blocks
+                                     (473 samples at 16 kHz, voice.cddl); only the clip's last may be short
+  {0: 35, 1: 52, 3: {0: 7, 1: 1, 2: h'0000000012345678'}} = a300182301183403a30007010002480000000012345678
+say_end  (mt 36) daemon → device  { 0: cid, ?1: cancel }
+  {0: 36, 1: 53, 3: {0: 7}}          = a300182401183503a10007          the device has every chunk
+  {0: 36, 1: 54, 3: {0: 7, 1: true}} = a300182401183603a2000701f5      withdrawn: stop it (cut)
+said     (mt 37) device → daemon  { 0: cid, 1: st, ?2: next }  st want 0, heard 1, skipped 2, cut 3
+  {0: 37, 1: 30, 3: {0: 7, 1: 0, 2: 2}} = a300182501181e03a3000701000202   want, next = seq 2
+  {0: 37, 1: 31, 3: {0: 7, 1: 1}}       = a300182501181f03a200070101       heard (final)
+```
+
+- **No reply.** None of the four gets a `result`; `said` is the device's only answer.
+- **Flow.** The daemon sends `say_start` and no audio until the first `want`. It then keeps at most **4**
+  chunks unanswered (it sends seq while seq < next + 4). When a `want` asks for next = the chunk count, the
+  device holds every chunk and the daemon sends `say_end`. A line with no clip (`ms` 0) has no chunks: the
+  first `want` (next 0) brings `say_end`.
+- **Resend.** The same `next` twice, with next below the last chunk sent, means a lost chunk: the daemon
+  resends from `next`. The `want`s still due for the chunks in flight at that moment are not taken as another
+  loss.
+- **Final.** Exactly one final `said` (heard, skipped or cut) per line; it may come at any time, also before
+  any audio, and the daemon stops sending that line. A `said` for an older `cid` is ignored.
+- **Chunk size.** Whole 240-byte blocks that fit in `caps.max_msg` − 64, at most 16 (3840 bytes); 16 when
+  `max_msg` is 0.
+- **Stale.** When every item with a `rid` has settled (its `clear`), the daemon sends `say_end {1: true}` and
+  is done with the line; it does not wait for the device's `cut`. A line with no `rid` never goes stale.
+- **One at a time.** The daemon speaks one line at a time, on every routed device at once. A new `say_start`
+  replaces a line still arriving or playing (the device ends that one `cut`).
+- **Timeouts.** Until `say_end`, a device that sends no `said` for 10 s since its last one (or since
+  `say_start`) has dropped the line: the daemon gives it up and goes on. After `say_end` the device holds the
+  clip and may keep it (the watch, up to 20 s while the user dictates) before it plays, so the daemon waits for
+  the final `said` until `ms` + 30 s past `say_end`, then gives the line up.
+- **Fallback.** When no linked device takes the line (none routed claims `say`), it plays on the PC's speakers
+  (`fallback = pc`, the default) or nowhere (`fallback = none`). A device that answers `skipped` does not send
+  it to the PC.
+- **Privacy.** The trace and the logs never hold the caption or the audio (`text` and `data` are redacted).
 
 ## 7. Misc
 

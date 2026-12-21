@@ -1,0 +1,13 @@
+{
+  "desc": "Chunk 0 of line 7 (a real chunk holds up to 16 whole 240-byte adpcm16k blocks)",
+  "symbolic": {
+    "t": "say",
+    "id": 52,
+    "b": {
+      "cid": 7,
+      "seq": 0,
+      "data": "0000000012345678"
+    }
+  },
+  "cbor_hex": "a300182301183403a30007010002480000000012345678"
+}
