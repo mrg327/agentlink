@@ -1228,8 +1228,9 @@ fn same_parents(ppid: u32, pids: &[u32]) -> bool {
 }
 
 /// `claude Idle`: waits for a message to an idle session of the Claude desktop app, across restarts of
-/// the daemon. Returns the message; `None` when the session needs no waiting for.
-fn idle_run(stdin: &str) -> Option<String> {
+/// the daemon, and passes it to Claude Code. `None` when there is none to wait for any more.
+fn idle_run(stdin: &str) -> Option<()> {
+    use std::io::Write;
     if std::env::var_os("AGENTLINK_REMOTE").is_some() || !claude_desktop() {
         return None;
     }
@@ -1242,6 +1243,7 @@ fn idle_run(stdin: &str) -> Option<String> {
         return None;
     }
     line["inbox"] = json!(true);
+    line["ack"] = json!(true);
     let ppid = line["ppid"].as_u64().and_then(|p| u32::try_from(p).ok())?;
     let pids: Vec<u32> = line["pids"]
         .as_array()?
@@ -1257,10 +1259,18 @@ fn idle_run(stdin: &str) -> Option<String> {
     });
     let lines = [line.to_string()];
     loop {
-        if let Some(reply) = send(&lines, Some(IDLE_WAIT)) {
-            let reply: Value = serde_json::from_str(&reply).ok()?;
-            let text = reply["reply"].as_str()?.trim();
-            return (!text.is_empty()).then(|| claude_message(text));
+        if let Some(got) = send(&lines, Some(IDLE_WAIT), true) {
+            let reply: Value = serde_json::from_str(&got.line).ok()?;
+            let text = reply["reply"].as_str().map(str::trim)?;
+            if text.is_empty() {
+                return None;
+            }
+            // passed on first, confirmed after, as in `main`
+            let mut err = std::io::stderr().lock();
+            writeln!(err, "{}", claude_message(text)).ok()?;
+            err.flush().ok()?;
+            confirm(&reply, got.conn);
+            return Some(());
         }
         std::thread::sleep(IDLE_RETRY);
     }
@@ -1283,11 +1293,11 @@ fn main() {
     let agent = args.next().unwrap_or_else(|| "other".into());
     let event = args.next().unwrap_or_default();
     if agent == "claude" && event == "Idle" {
-        let Some(message) = idle_run(&read_stdin()) else {
-            std::process::exit(0);
-        };
-        eprintln!("{message}");
-        std::process::exit(2);
+        std::process::exit(if idle_run(&read_stdin()).is_some() {
+            2
+        } else {
+            0
+        });
     }
     let noted = agent == "claude"
         && event == "SessionStart"
@@ -1309,7 +1319,7 @@ fn main() {
     std::thread::spawn(move || {
         let remote = std::env::var_os("AGENTLINK_REMOTE").is_some();
         let (line, event, payload, wait) = build_line(&agent, &event, &read_stdin(), remote);
-        let keep = inbox_wait(&agent, &event, remote, &payload) > 0;
+        let keep = serde_json::from_str::<Value>(&line).is_ok_and(|l| l["ack"] == true);
         let _ = kind_tx.send((event, payload, wait));
         let reply_wait = (wait > 0).then(|| Duration::from_millis(wait) + WAIT_SLACK);
         let _ = reply_tx.send(send(&[line], reply_wait, keep));

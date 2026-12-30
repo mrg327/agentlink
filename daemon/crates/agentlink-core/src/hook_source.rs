@@ -415,7 +415,7 @@ where
         if let (Some(key), "idle", Some("claude")) = (&key, lower.as_str(), v["agent"].as_str()) {
             // the background hook of an idle desktop session: no news, it waits for a message
             if claude_desktop(&v, &via) {
-                idle_reply(&env, key, &mut w).await;
+                idle_reply(&env, &v, key, &mut w, &mut lines).await;
             }
             continue;
         }
@@ -559,7 +559,7 @@ where
                     claude_turn(key, &lower, &v);
                     if v["inbox"] == true {
                         let reply = inbox_reply(&env, &v, key, &lower, &mut w).await;
-                        let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
+                        hand_over(&env, &v, key, &lower, reply, &mut w, &mut lines).await;
                     }
                 }
                 if copilot && v["inbox"] == true && via == Via::Local {
@@ -1095,7 +1095,13 @@ fn claude_turn(key: &str, event: &str, v: &Value) {
 /// Holds an idle Claude desktop session's background hook until a message is sent to the session, and
 /// hands it over: Claude Code then starts a turn with it, which its `UserPromptSubmit` reports.
 /// The hook goes without one when a newer one waits or the session ends.
-async fn idle_reply<W: AsyncWrite + Unpin>(env: &ConnEnv, key: &str, w: &mut W) {
+async fn idle_reply<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    env: &ConnEnv,
+    v: &Value,
+    key: &str,
+    w: &mut W,
+    lines: &mut Lines<R>,
+) {
     let inbox = crate::inbox::global();
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + KEEPALIVE, KEEPALIVE);
     let text = {
@@ -1116,22 +1122,11 @@ async fn idle_reply<W: AsyncWrite + Unpin>(env: &ConnEnv, key: &str, w: &mut W) 
         let _ = w.write_all(b"{\"decision\":\"none\"}\n").await;
         return;
     };
-    let line = format!("{}\n", json!({"decision": "none", "reply": text}));
-    if w.write_all(line.as_bytes()).await.is_err() || w.flush().await.is_err() {
-        inbox.requeue(key, text);
-        return;
+    let reply = json!({"decision": "none", "reply": text});
+    // unconfirmed, the line is back in the inbox and wakes the next hook that waits
+    if hand_over(env, v, key, "idle", reply, w, lines).await {
+        inbox.turn(key, true);
     }
-    inbox.turn(key, true);
-    tracing::info!("inbox: woke {key} through its idle hook");
-    env.trace.record(
-        "hook",
-        Dir::Internal,
-        "inbox_deliver",
-        None,
-        None,
-        json!({"event": "idle"}),
-        None,
-    );
 }
 
 /// The turn-end hold's decision for `key` (armed, skipped and why, reply, expired, released), in
@@ -3132,6 +3127,17 @@ mod tests {
         );
         assert_eq!(hook(line("UserPromptSubmit")).await, none());
         assert_eq!(state(), Some(SessState::Work));
+        // a hook that dies before it confirms leaves the line for the next one
+        hook(stop.clone()).await;
+        types("not lost\\r");
+        let mut dies = line("Idle");
+        dies["ack"] = json!(true);
+        assert_eq!(
+            last(hook(dies).await),
+            json!({"decision": "none", "reply": "not lost", "ack": true})
+        );
+        assert_eq!(state(), Some(SessState::Done), "no turn began");
+        assert_eq!(last(hook(line("Idle")).await)["reply"], "not lost");
         // idle: waits on through a turn started in the app, and gives way to the next hook
         hook(stop).await;
         let idle = tokio::spawn(hook(line("Idle")));

@@ -266,8 +266,8 @@ whose `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop` gets an inbox as in §3.5. Th
 - **Stop.** As in §3.5: `PreToolUse` is denied and `PostToolUse` tells the agent to end its turn. A line sent
   after the Stop starts the next turn.
 - **Limits.** Claude reads the message as a system reminder, not as a typed prompt, and the app does not
-  show it as one. A Stop cannot cut off text being written or a tool that runs. The inbox is in memory:
-  a line still queued when the daemon restarts is lost. Remote sessions are not covered.
+  show it as one. A Stop cannot cut off text being written or a tool that runs. Hooks confirm a line, and
+  a daemon restart loses what is queued, as in §3.5. Remote sessions are not covered.
 
 ## 4. Tests
 
