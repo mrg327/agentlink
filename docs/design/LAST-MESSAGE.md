@@ -256,7 +256,12 @@ whose `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop` gets an inbox as in §3.5. Th
   to the session goes to its stderr with exit status 2, on which Claude Code starts a turn. That turn's
   `UserPromptSubmit` has the line wrapped in tags; `agentlink-hook` takes them off.
 - **Whose message it is.** Hook output can look like an injected instruction to a model (Haiku 4.5
-  refused one mid-turn), so the `SessionStart` hook tells Claude that such messages are the user's.
+  refused one mid-turn), and a file can hold text made to look like it (Opus 5.6 followed one).
+  So each session has a secret code (`~/.agentlink/claude-codes/<session>`, readable by the user only). The
+  `SessionStart` hook tells it to Claude, again after a compaction; a session that began without the hooks
+  is told with its next prompt. Every message carries it, and Claude is told to follow none without it.
+  This is advice to a model, not a barrier; permission prompts are the barrier, and a message never
+  answers one.
 - **One hook per session.** A newer one takes the place of the last, and `SessionEnd` lets it go. It
   connects again when the daemon restarts and ends with Claude Code. It stays through turns started in
   the app, because an interrupted turn has no `Stop` and so no new one: a line sent mid-turn that no

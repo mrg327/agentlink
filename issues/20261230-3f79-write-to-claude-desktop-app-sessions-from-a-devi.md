@@ -34,3 +34,4 @@ Design: docs/design/LAST-MESSAGE.md §3.6.
 - 2026-12-30T22:01:42Z · claude-code/opus@linux-dev · linux-x86_64 · 3eab242+dirty: filed
 - 2026-12-30T22:01:42Z · claude-code/opus@linux-dev · linux-x86_64 · 3eab242+dirty: claimed
 - 2026-12-30T22:04:23Z · claude-code/opus@linux-dev · linux-x86_64 · 34fd711+dirty: Built on 20261230-af7b (hand_over, confirm). Tried with real Claude Code 2.1.331 in stream-json mode: mid-turn, idle wake, daemon restart, interrupted turn.
+- 2026-12-30T22:13:53Z · claude-code/opus@linux-dev · linux-x86_64 · 7018136+dirty: Opus 5.6 followed a device message faked in a file. Each session now has a secret code that real messages carry: real, faked and code-guessing messages mid-turn were told apart in 22 of 22 runs (Haiku, Sonnet, Opus). A turn started from a device no longer marks the session seen.

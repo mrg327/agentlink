@@ -136,8 +136,13 @@ async fn mark_if_focused(registry: Arc<Registry>, sid: u64) {
 }
 
 /// Whether a prompt is the user's own: the Copilot app also submits messages from other sessions,
-/// notifications and reminders as prompts. A hook without the prompt text counts as the user's.
+/// notifications and reminders as prompts, and Claude Code those of its background tasks. A message
+/// sent from a device to an idle Claude session (`rewake`) is the user's, but does not mean that they
+/// are at the computer. A hook without the prompt text counts as the user's.
 fn typed_by_user(payload: &Value) -> bool {
+    if payload["rewake"] == true {
+        return false;
+    }
     let Some(text) = payload["prompt"].as_str() else {
         return true;
     };
@@ -147,6 +152,7 @@ fn typed_by_user(payload: &Value) -> bool {
         "<cross_session_message",
         "<system_notification",
         "<system_reminder",
+        "<task-notification>",
     ]
     .iter()
     .any(|tag| text.starts_with(tag))
@@ -3127,6 +3133,21 @@ mod tests {
         );
         assert_eq!(hook(line("UserPromptSubmit")).await, none());
         assert_eq!(state(), Some(SessState::Work));
+        // the turn it starts does not say that the user is at the computer
+        let seen = |prompt: Value| {
+            let mut l = line("UserPromptSubmit");
+            l["payload"]["prompt"] = json!("then this");
+            for (k, x) in prompt.as_object().unwrap() {
+                l["payload"][k] = x.clone();
+            }
+            match to_session_event(&l, &Via::Local) {
+                Some(SessionEvent::Update { patch, .. }) => patch.seen,
+                _ => panic!("no update"),
+            }
+        };
+        assert_eq!(seen(json!({})), Some(true));
+        assert_eq!(seen(json!({"rewake": true})), None);
+        assert_eq!(seen(json!({"prompt": "<task-notification>\nx"})), None);
         // a hook that dies before it confirms leaves the line for the next one
         hook(stop.clone()).await;
         types("not lost\\r");
