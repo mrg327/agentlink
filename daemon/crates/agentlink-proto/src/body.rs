@@ -796,7 +796,35 @@ body!(Cmd {
     #[n(10)] #[serde(skip_serializing_if = "Option::is_none")] tx: Option<u64>,
     /// With `blob` (proto 0.35): which attachment of the last message, and from where.
     #[n(11)] #[serde(skip_serializing_if = "Option::is_none")] bl: Option<BlobArg>,
+    /// How the user confirmed (proto 0.38): a [`Confirm`] number, absent = hold. A plain number so that a
+    /// method this build does not know still decodes and can be refused (PROTO-22).
+    #[n(12)] #[serde(skip_serializing_if = "Option::is_none", serialize_with = "ser_opt_confirm")] cf: Option<u64>,
 });
+impl Cmd {
+    /// The confirming time to hold against a minimum: `hold_ms` (0 when absent) for a method this build
+    /// knows, `None` for one it does not, which confirms nothing.
+    pub fn confirmed_ms(&self) -> Option<u64> {
+        match self.cf.map(Confirm::try_from) {
+            None | Some(Ok(Confirm::Hold | Confirm::TwoStep)) => Some(self.hold_ms.unwrap_or(0)),
+            Some(Err(_)) => None,
+        }
+    }
+}
+
+/// `cf` by name, as other enums serialize (vectors, trace, audit log); an unknown number stays a number.
+#[expect(
+    clippy::ref_option,
+    reason = "serde's serialize_with passes a reference to the field"
+)]
+fn ser_opt_confirm<S: Serializer>(v: &Option<u64>, s: S) -> Result<S::Ok, S::Error> {
+    match v {
+        Some(n) => match Confirm::try_from(*n) {
+            Ok(c) => c.serialize(s),
+            Err(n) => s.serialize_u64(n),
+        },
+        None => s.serialize_none(),
+    }
+}
 body!(BlobArg {
     #[n(0)] lm: u64,
     #[n(1)] id: String,

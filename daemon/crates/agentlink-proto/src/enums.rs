@@ -67,6 +67,8 @@ uint_enum!(RuleScope { Session = 0, Project = 1 });
 uint_enum!(AttKind { Approval = 0, Question = 1, Error = 2, Done = 3 });
 // CDDL `action`.
 uint_enum!(Action { Approve = 0, Deny = 1, Focus = 2, Reply = 3, Ack = 4, Dictate = 5 });
+// CDDL `confirm`.
+uint_enum!(Confirm { Hold = 0, TwoStep = 1 });
 // CDDL `cmd_op`.
 uint_enum!(CmdOp {
     Focus = 0, Ack = 1, Snooze = 2, Approve = 3, Deny = 4, Reply = 5, Cancel = 6, Detail = 7,

@@ -1,4 +1,4 @@
-; agentlink protocol 0.36, the base. Normative together with the extensions in ext/*.cddl
+; agentlink protocol 0.38, the base. Normative together with the extensions in ext/*.cddl
 ; (protocol/README.md): a codec is generated from this file plus the extensions its device claims.
 ; The version is [major, minor] in hello and welcome; its history is the comment above
 ; hello_major_l_minor in the StopWatch firmware's link_tx.c (its components/core/src).
@@ -439,7 +439,8 @@ cmd = {
   ? 1 => uint,     ; sid
   ? 2 => uint,     ; rid   (dictate: the card the transcript answers, proto 0.8)
   ? 3 => cmd_arg,  ; arg   snooze minutes, reply option index
-  ? 4 => uint,    ; hold_ms  measured hold-to-confirm (approve)
+  ? 4 => uint,    ; hold_ms  measured hold-to-confirm (approve); with cf two_step, the time between the two
+                  ;     gestures
   ? 5 => uint,    ; rh  with cmd_op_approve (proto 0.13): also save the request's standing rule. FNV-1a 32 of
                   ;     the rule's bytes, 0x00, the scope's value and the wide flag (0/1), as the device showed
                   ;     them; hold_ms >= 1500 (STANDING-RULES.md)
@@ -453,8 +454,15 @@ cmd = {
   ? 9 => $pointer_arg, ; ptr  with cmd_op_pointer (proto 0.20); defined by ext/pointer.cddl
   ? 10 => uint,   ; tx  with cmd_op_answer (proto 0.32): bit i = question i is answered by its typed draft
                   ;     (kb_start rid/qi). Per question exactly one of a pick, an aid or a tx bit
-  ? 11 => blob_arg ; bl  with cmd_op_blob (proto 0.35): which attachment, and from where
+  ? 11 => blob_arg, ; bl  with cmd_op_blob (proto 0.35): which attachment, and from where
+  ? 12 => uint    ; cf  how the user confirmed (proto 0.38, PROTOCOL.md §5): a `confirm` value; absent = hold.
+                  ;     A plain uint (PROTO-22): the daemon refuses a command that needs confirmation when it
+                  ;     does not know the value
 }
+; How the user confirmed (cmd `cf`, proto 0.38). The minimum times of `hold_ms` are the same for both.
+confirm = confirm_hold / confirm_two_step
+confirm_hold = 0      ; one deliberate hold; `hold_ms` is its duration
+confirm_two_step = 1  ; two different gestures, one to arm and one to confirm; `hold_ms` is the time between them
 blob_arg = {
   0 => uint,      ; lm   the last message the attachment belongs to (session lm)
   1 => tstr,      ; id   its att id

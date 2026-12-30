@@ -1520,6 +1520,17 @@ VECTORS = {
         {"t": "cmd", "id": 6, "b": {"op": "approve", "sid": 2, "rid": 7, "hold_ms": 1250}},
         env("cmd", 6, {0: 3, 1: 2, 2: 7, 4: 1250}),
     ),
+    "cmd_approve_two_step": (
+        "A device with no hold gesture approves rid 7: a second gesture confirms "
+        "what the first armed, 1000 ms "
+        "later (proto 0.38)",
+        {
+            "t": "cmd",
+            "id": 35,
+            "b": {"op": "approve", "sid": 2, "rid": 7, "hold_ms": 1000, "cf": "two_step"},
+        },
+        env("cmd", 35, {0: 3, 1: 2, 2: 7, 4: 1000, 12: 1}),
+    ),
     "cmd_scroll": (
         "Device scrolls session 2's terminal three lines up (older); seq 1 of the burst",
         {

@@ -64,8 +64,9 @@ The rules that matter most:
 - **Offer only what `acts` lists.** The daemon decides which requests may be answered from a
   device; the device shows approve and deny only when they are there.
 - **An approval is deliberate.** `cmd approve` carries `hold_ms`, the time the user held to
-  confirm, and the daemon refuses less than 1000. A device without a hold gesture needs another
-  deliberate act before it sends one.
+  confirm, and the daemon refuses less than 1000. A device without a hold gesture confirms in two
+  different gestures, one to arm and one to confirm, and sends `cf: 1` (two_step, proto 0.38) with the
+  time between them as `hold_ms`, so the audit log does not claim a hold.
 - **Ids go up.** Each side numbers its messages on a link, and a `hello` starts over.
 - **Extensions are claimed.** Voice, the swipe keyboard, scrolling, debugging and the rest are
   optional groups. A device claims them with flags in `hello.caps.feats` (flags 0-8 only) and

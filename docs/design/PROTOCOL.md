@@ -335,7 +335,8 @@ cmd = {
   ? rid: uint,               ; required for approve/deny/reply
   ? arg: uint / tstr / scroll_arg,  ; snooze minutes (the watch sends 30), reply option index,
                              ; or the scroll argument (the CDDL names the union cmd_arg)
-  hold_ms?: uint,            ; for approve: measured hold-to-confirm duration (daemon enforces ≥ 1000)
+  hold_ms?: uint,            ; for approve: measured hold-to-confirm duration (daemon enforces ≥ 1000); with
+                             ; cf = 1, the time between the two gestures
   ? rh: uint,                ; with approve (proto 0.13): also save the request's standing rule. FNV-1a 32 of
                              ; the rule, a 0 byte, scope and wide (0/1) as the device showed them; hold ≥ 1500
   ? q: bool,                 ; with type / dictate (proto 0.17, key 6): queue it if the session can't take input (§6d)
@@ -343,12 +344,21 @@ cmd = {
   ? aids: [1*4 uint],        ; with answer (key 8): per question, the recording of a free answer, 0 = none  ┘
   ? ptr: pointer_arg         ; with pointer (proto 0.20, key 9): move / click / scroll (§6g)
   ? bl: blob_arg             ; with blob (proto 0.35, key 11): which image of the last message (§6l)
+  ? cf: uint                 ; how the user confirmed (proto 0.38, key 12): 0 hold, 1 two_step; absent = hold
 }
 scroll_arg = { unit: "lines"/"pages"/"to_end", delta: int, ? seq: uint }   ; delta < 0 = up (older); to_end: sign = top / bottom
 result = { ok: bool, ? err: "stale"/"denied"/"unsupported"/"no_window"/"timeout", ? msg: tstr, ? pos: scroll_pos }
 scroll_pos = { lines_above: uint, at_bottom: bool, ? total: uint, ? preview: tstr }   ; only in answers to scroll
 ```
 
+- **Confirmation** (`cf`, proto 0.38). Wherever this document asks for a hold of `hold_ms`, the user confirms in
+  one of two ways: `0` hold (also when `cf` is absent), one deliberate hold that lasted `hold_ms`; `1` two_step, two
+  different gestures, one that arms the command and another that confirms it, with `hold_ms` the measured time
+  between them. A device with a hold gesture uses the hold. The minimum times are the same for both (1000 ms;
+  1500 ms to also save a standing rule). A command that needs confirmation and carries any other value is
+  `denied`. The audit log records the method by name (an unknown one by number). The key goes from the device to
+  the daemon only and a daemon before 0.38 skips it: it applies the same times and records the command as it
+  would a hold.
 - `focus`: the daemon runs the FocusDriver for that session. On `no_window`, the device shows "Open terminal not found".
   With a `rid` (proto 0.11) it also hands that open request back to the terminal at once: the hook returns no
   decision, the terminal prompt appears, and devices get `clear` `handed_back`. It answers nothing.

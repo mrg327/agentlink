@@ -5,7 +5,9 @@
 //! is a closed enum of 0-8, decoded with the same minicbor derives, and `caps` has no key 9 or 10,
 //! so minicbor skips them as that daemon does. The types that did not change are this crate's.
 
-use agentlink_proto::{DeviceInfo, DisplayCaps, Envelope, Feature, InputKind, Message, Version};
+use agentlink_proto::{
+    CmdOp, DeviceInfo, DisplayCaps, Envelope, Feature, InputKind, Message, Version,
+};
 use minicbor::Decode;
 use std::path::PathBuf;
 
@@ -94,6 +96,25 @@ struct OldEnvelope {
     b: OldHello,
 }
 
+/// The `cmd` body of a daemon before 0.38, as far as an approval needs it: no key 12.
+#[derive(Debug, Decode)]
+#[cbor(map)]
+struct OldCmd {
+    #[n(0)]
+    op: CmdOp,
+    #[n(2)]
+    rid: Option<u64>,
+    #[n(4)]
+    hold_ms: Option<u64>,
+}
+
+#[derive(Debug, Decode)]
+#[cbor(map)]
+struct OldCmdEnvelope {
+    #[n(3)]
+    b: OldCmd,
+}
+
 #[cfg(test)]
 fn vector(name: &str) -> Vec<u8> {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -157,4 +178,15 @@ fn a_new_daemon_takes_both_keys_as_one_set() {
         .wire()
         .iter()
         .all(|&n| n <= agentlink_proto::FEATS_LAST));
+}
+
+#[test]
+fn an_old_daemon_skips_how_the_user_confirmed() {
+    // Proto 0.38 adds cmd key 12 (`cf`); an older daemon reads a two-step approval as a hold.
+    let old: OldCmdEnvelope = minicbor::decode(&vector("cmd_approve_two_step"))
+        .expect("an older daemon decodes a cmd with a key it does not know");
+    assert_eq!(
+        (old.b.op, old.b.rid, old.b.hold_ms),
+        (CmdOp::Approve, Some(7), Some(1000))
+    );
 }

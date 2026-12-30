@@ -1376,10 +1376,11 @@ async fn handle(
                 CmdOp::KbPick | CmdOp::KbDel | CmdOp::KbSend | CmdOp::KbEnd | CmdOp::KbReply
             ) =>
         {
+            let confirmed = cmd.confirmed_ms();
             let (res, shown) = match keys_target(shared, cmd.sid) {
                 Ok(t) => {
                     vs.keys
-                        .cmd(&shared.term, &t, cmd.op, cmd.arg, cmd.hold_ms)
+                        .cmd(&shared.term, &t, cmd.op, cmd.arg, confirmed)
                         .await
                 }
                 Err(e) => (fail(e, "no terminal for this session"), None),
@@ -1726,6 +1727,16 @@ async fn review_cmd(shared: &CoreCtx, c: &mut Conn, id: u64, cmd: &Cmd) -> Resul
     c.send(Some(id), Message::Result(res)).await
 }
 
+/// Why `cmd` is not confirmed for at least `min_ms`, `None` when it is: the method (`cf`, proto 0.38)
+/// must be one this daemon knows, and its time (`hold_ms`) long enough.
+fn unconfirmed(cmd: &Cmd, min_ms: u64) -> Option<&'static str> {
+    match cmd.confirmed_ms() {
+        None => Some("unknown confirmation method"),
+        Some(ms) if ms < min_ms => Some("hold-to-confirm too short"),
+        Some(_) => None,
+    }
+}
+
 /// `cmd answer {sid, rid, picks, aids}` (proto 0.18, LAST-MESSAGE.md §3.2): every answer to a request's
 /// questions at once, after a hold. A recording's transcript is the free answer to its question; the
 /// transcripts are used up only when the broker took the answer, so a refused one costs nothing.
@@ -1735,8 +1746,8 @@ fn answer_cmd(shared: &CoreCtx, minor: u64, cmd: &Cmd) -> CmdResult {
         if minor < ANSWER_MINOR {
             return fail(ResultErr::Unsupported, "answer needs proto 0.18");
         }
-        if cmd.hold_ms.unwrap_or(0) < MIN_APPROVE_HOLD_MS {
-            return fail(ResultErr::Denied, "hold-to-confirm too short");
+        if let Some(why) = unconfirmed(cmd, MIN_APPROVE_HOLD_MS) {
+            return fail(ResultErr::Denied, why);
         }
         let Some(rid) = cmd.rid else {
             return fail(ResultErr::Denied, "rid required");
@@ -2212,27 +2223,30 @@ async fn handle_cmd(shared: &CoreCtx, cmd: &Cmd) -> CmdResult {
                 (None, _) => fail(ResultErr::Denied, "rid required"),
                 (_, None) if cmd.op == CmdOp::Approve => fail(ResultErr::Denied, "bad rule hash"),
                 (_, None) => fail(ResultErr::Denied, "reply needs an option index"),
-                (Some(rid), Some(ref d))
-                    if shared.broker.grants(rid, d)
-                        && cmd.hold_ms.unwrap_or(0) < MIN_APPROVE_HOLD_MS =>
-                {
-                    fail(ResultErr::Denied, "hold-to-confirm too short")
-                }
-                (Some(_), Some(Decision::Grant(_)))
-                    if cmd.hold_ms.unwrap_or(0) < MIN_GRANT_HOLD_MS =>
-                {
-                    fail(ResultErr::Denied, "hold-to-confirm too short")
-                }
-                (Some(rid), Some(d)) => match shared.broker.answer(rid, d) {
-                    Ok(outcome) => {
-                        tracing::info!("rid {rid} answered from device: {:?}", outcome.decision);
-                        if let Some(saved) = &outcome.saved {
-                            audit_rule(shared, cmd.sid, rid, saved);
-                        }
-                        CmdResult::ok()
+                (Some(rid), Some(d)) => {
+                    // a grant needs the longer time; anything else that allows needs the approve time
+                    let min = match d {
+                        Decision::Grant(_) => Some(MIN_GRANT_HOLD_MS),
+                        _ if shared.broker.grants(rid, &d) => Some(MIN_APPROVE_HOLD_MS),
+                        _ => None,
+                    };
+                    match min.and_then(|m| unconfirmed(cmd, m)) {
+                        Some(why) => fail(ResultErr::Denied, why),
+                        None => match shared.broker.answer(rid, d) {
+                            Ok(outcome) => {
+                                tracing::info!(
+                                    "rid {rid} answered from device: {:?}",
+                                    outcome.decision
+                                );
+                                if let Some(saved) = &outcome.saved {
+                                    audit_rule(shared, cmd.sid, rid, saved);
+                                }
+                                CmdResult::ok()
+                            }
+                            Err((err, msg)) => fail(err, msg),
+                        },
                     }
-                    Err((err, msg)) => fail(err, msg),
-                },
+                }
             };
             shared.trace.audit(
                 "approval",
@@ -2361,8 +2375,8 @@ async fn type_cmd(shared: &CoreCtx, cmd: &Cmd) -> CmdResult {
     let mut source = String::new();
     let text = if cmd.op == CmdOp::Dictate {
         // a transcript is the user's own words, sent only after a hold, like an approval
-        if cmd.hold_ms.unwrap_or(0) < MIN_APPROVE_HOLD_MS {
-            return fail(ResultErr::Denied, "hold-to-confirm too short");
+        if let Some(why) = unconfirmed(cmd, MIN_APPROVE_HOLD_MS) {
+            return fail(ResultErr::Denied, why);
         }
         let aid = match cmd.arg {
             Some(Arg::Uint(a)) => a,
@@ -2406,8 +2420,8 @@ async fn type_cmd(shared: &CoreCtx, cmd: &Cmd) -> CmdResult {
         }
         Some(text)
     } else {
-        if cmd.hold_ms.unwrap_or(0) < MIN_APPROVE_HOLD_MS {
-            return fail(ResultErr::Denied, "hold-to-confirm too short");
+        if let Some(why) = unconfirmed(cmd, MIN_APPROVE_HOLD_MS) {
+            return fail(ResultErr::Denied, why);
         }
         if !stoppable(&session, shared.broker.open_for(session.sid)) {
             return fail(ResultErr::Stale, "not working");
@@ -2494,8 +2508,8 @@ fn is_job(shared: &CoreCtx, sid: Option<u64>) -> bool {
 /// `Cancel` on a job: Ctrl-C for the shell's terminal (SIGINT to its foreground process group),
 /// only after a hold.
 async fn cancel_job(shared: &CoreCtx, cmd: &Cmd) -> CmdResult {
-    if cmd.hold_ms.unwrap_or(0) < MIN_APPROVE_HOLD_MS {
-        return fail(ResultErr::Denied, "hold-to-confirm too short");
+    if let Some(why) = unconfirmed(cmd, MIN_APPROVE_HOLD_MS) {
+        return fail(ResultErr::Denied, why);
     }
     let Some(pid) = cmd.sid.and_then(|sid| shared.jobs.shell_pid(sid)) else {
         return fail(ResultErr::Stale, "unknown job");
@@ -2522,8 +2536,8 @@ async fn cancel_job(shared: &CoreCtx, cmd: &Cmd) -> CmdResult {
 /// audit line names the command like `type` does (the op and sid), never the text.
 async fn rerun_cmd(shared: &CoreCtx, cmd: &Cmd) -> CmdResult {
     use crate::jobs::RerunErr;
-    if cmd.hold_ms.unwrap_or(0) < MIN_APPROVE_HOLD_MS {
-        return fail(ResultErr::Denied, "hold-to-confirm too short");
+    if let Some(why) = unconfirmed(cmd, MIN_APPROVE_HOLD_MS) {
+        return fail(ResultErr::Denied, why);
     }
     let route = cmd
         .sid
@@ -2704,6 +2718,7 @@ mod tests {
             ptr: None,
             tx: None,
             bl: None,
+            cf: None,
         }
     }
 
@@ -2764,6 +2779,7 @@ mod tests {
             ptr: None,
             tx: None,
             bl: None,
+            cf: None,
         }
     }
 
@@ -3395,6 +3411,7 @@ mod tests {
             ptr: None,
             tx: None,
             bl: None,
+            cf: None,
         }
     }
 
@@ -4257,6 +4274,107 @@ mod tests {
             rh: Some(rh),
             ..cmd(CmdOp::Approve, Some(rid), None, Some(hold_ms))
         }
+    }
+
+    /// The next `result`, past the `clear` and `attention` that answering and opening requests send.
+    async fn next_result(dev: &mut Dev) -> CmdResult {
+        loop {
+            if let Message::Result(r) = dev.next().await.msg {
+                return r;
+            }
+        }
+    }
+
+    /// Proto 0.38: `cf` names how the user confirmed. Two-step takes the same minimum times as a hold and is
+    /// audited as such; a method the daemon does not know confirms nothing; absent is a hold.
+    #[tokio::test]
+    async fn an_approval_is_confirmed_by_a_known_method_and_audited_with_it() {
+        let dir = std::env::temp_dir().join(format!("al-cf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let audit = dir.join("audit.jsonl");
+        let _ = std::fs::remove_file(&audit);
+        let trace = Trace::new(dir.join("trace"), audit.clone());
+        let registry = Arc::new(Registry::new(trace.clone()));
+        let shared = Arc::new(CoreCtx::new(
+            Arc::clone(&registry),
+            Arc::new(Broker::new(registry)),
+            trace,
+            Arc::new(NoFocus),
+            Arc::new(FakeScroll::default()),
+        ));
+        let approve = |rid, hold_ms, cf| Cmd {
+            cf,
+            ..cmd(CmdOp::Approve, Some(rid), None, Some(hold_ms))
+        };
+        let (rid, wait) = shared.broker.open(rule_req());
+        let mut dev = linked(&shared, 38).await;
+        let Message::Attention(_) = dev.next().await.msg else {
+            panic!()
+        };
+        let h = u64::from(crate::standing::hash(
+            "Bash(npm test:*)",
+            agentlink_proto::RuleScope::Project,
+            true,
+        ));
+        let unknown = "unknown confirmation method";
+        let short = "hold-to-confirm too short";
+        let grant = |hold_ms, cf| Cmd {
+            cf,
+            ..grant_cmd(rid, h, hold_ms)
+        };
+        for (c, why) in [
+            (approve(rid, 999, Some(1)), short),
+            (approve(rid, 999, None), short),
+            (approve(rid, 5000, Some(2)), unknown),
+            (grant(1499, Some(1)), short),
+            (grant(5000, Some(2)), unknown),
+        ] {
+            dev.to_daemon.send(cmd_bytes(1, c)).unwrap();
+            let r = result_of(&mut dev).await;
+            assert_eq!(
+                (r.ok, r.err, r.msg.as_deref()),
+                (false, Some(ResultErr::Denied), Some(why))
+            );
+        }
+        assert_eq!(shared.broker.pending().len(), 1, "still open");
+        dev.to_daemon
+            .send(cmd_bytes(2, approve(rid, 1000, Some(1))))
+            .unwrap();
+        assert!(next_result(&mut dev).await.ok);
+        assert_eq!(
+            serde_json::to_value(wait.await.unwrap()).unwrap()["decision"],
+            "allow"
+        );
+        // absent still means hold, and a grant in two steps works at the grant time
+        for (cf, hold_ms, rule) in [(None, 1000, false), (Some(1), 1500, true)] {
+            let (rid, _wait) = shared.broker.open(rule_req());
+            let c = if rule {
+                Cmd {
+                    cf,
+                    ..grant_cmd(rid, h, hold_ms)
+                }
+            } else {
+                approve(rid, hold_ms, cf)
+            };
+            dev.to_daemon.send(cmd_bytes(3, c)).unwrap();
+            assert!(next_result(&mut dev).await.ok);
+        }
+        let log = std::fs::read_to_string(&audit).unwrap();
+        let accepted: Vec<Value> = log
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|l| l["kind"] == "approval" && l["msg"]["result"]["ok"] == true)
+            .map(|l| l["msg"]["cmd"].clone())
+            .collect();
+        assert_eq!(accepted.len(), 3);
+        assert_eq!(
+            (&accepted[0]["cf"], &accepted[0]["hold_ms"]),
+            (&json!("two_step"), &json!(1000))
+        );
+        assert_eq!(accepted[1].get("cf"), None, "a hold is the absent method");
+        assert_eq!(accepted[2]["cf"], "two_step");
+        assert!(log.contains(r#""cf":2"#), "a refused method is on record");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// STANDING-RULES.md: the rule reaches only devices speaking 0.13; a grant needs the longer hold and the

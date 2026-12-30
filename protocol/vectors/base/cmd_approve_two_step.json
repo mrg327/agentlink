@@ -1,0 +1,15 @@
+{
+  "desc": "A device with no hold gesture approves rid 7: a second gesture confirms what the first armed, 1000 ms later (proto 0.38)",
+  "symbolic": {
+    "t": "cmd",
+    "id": 35,
+    "b": {
+      "op": "approve",
+      "sid": 2,
+      "rid": 7,
+      "hold_ms": 1000,
+      "cf": "two_step"
+    }
+  },
+  "cbor_hex": "a3000801182303a5000301020207041903e80c01"
+}

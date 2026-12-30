@@ -37,3 +37,4 @@ value on a command that needs confirmation is refused. Proto minor bump.
 
 - 2026-12-30T02:51:23Z · claude-code@linux-dev · linux-x86_64 · 51d6c90: filed
 - 2026-12-30T02:51:32Z · claude-code@linux-dev · linux-x86_64 · 51d6c90: claimed
+- 2026-12-30T02:56:06Z · claude-code@linux-dev · linux-x86_64 · e5bd3c9+dirty: Implemented cmd.cf (key 12, uint, enum confirm), proto 0.38. Checked that the branch point's decoder skips an unknown cmd key. Claim not pushed: this work stays on the local branch even-g2, by instruction. Devices built outside core that construct Cmd literally need the new field when they move their pin.
