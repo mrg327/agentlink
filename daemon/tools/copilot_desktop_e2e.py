@@ -45,6 +45,7 @@ HOME = tempfile.mkdtemp(prefix="alcd", dir="/tmp")  # short: a unix socket path 
 USER = tempfile.mkdtemp(prefix="alcc", dir="/tmp")  # the "user's" home, for the installed hooks
 PROJECT = tempfile.mkdtemp(prefix="alcp", dir="/tmp")
 PORT = 7898
+Path(f"{HOME}/replies.txt").write_text("keep going\n")  # the watch's quick replies
 env = dict(
     os.environ,
     AGENTLINK_HOME=HOME,
@@ -70,7 +71,7 @@ subprocess.run(
 )
 
 MT_SNAPSHOT, MT_SESSION, MT_ATT, MT_CLEAR, MT_CMD = 3, 4, 6, 7, 8
-OP_APPROVE, OP_DENY, OP_REPLY = 3, 4, 5
+OP_APPROVE, OP_DENY, OP_REPLY, OP_TYPE = 3, 4, 5, 11
 ACT_APPROVE, ACT_DENY = 0, 1
 CLEAR_EXPIRED = 2
 SESSION = "desk-1"
@@ -209,6 +210,25 @@ class Dev:
         if op in (OP_APPROVE, OP_REPLY):
             b[4] = 1250
         await self.ws.send(cbor2.dumps({0: MT_CMD, 1: self.next_id, 3: b}))
+
+
+def dying_hook() -> dict[str, Any]:
+    """A postToolUse hook that reads the daemon's reply and dies without confirming it."""
+    line = {
+        "agent": "copilot",
+        "event": "postToolUse",
+        "cwd": PROJECT,
+        "tty": None,
+        "inbox": True,
+        "ack": True,
+        "payload": json.loads(ran("ls")),
+    }
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(5)
+        s.connect(f"{HOME}/hook.sock")
+        s.sendall((json.dumps(line) + "\n").encode())
+        reply: dict[str, Any] = json.loads(s.makefile().readline())
+    return reply
 
 
 def shell_card(m: Any) -> bool:
@@ -364,7 +384,21 @@ async def with_watch() -> None:
         await h.done(12)
         check(f"unanswered: no output, the app asks ({h.out!r})", h.out == "")
 
-        # 9. a terminal session: released at once (the answer is typed into the terminal)
+        # 9. a reply whose hook dies before it confirms goes to the next hook, once
+        await step("postToolUse", ran("ls"))
+        await dev.cmd(OP_TYPE, sid, 0, 0)
+        await asyncio.sleep(0.5)
+        first = await asyncio.to_thread(dying_hook)
+        check(f"a hook is handed the reply ({first})", first.get("reply") and first.get("ack"))
+        h = await step("postToolUse", ran("ls"))
+        check(
+            f"it died: the next hook prints it ({h.out!r})",
+            first.get("reply", "?") in (h.out or ""),
+        )
+        h = await step("postToolUse", ran("ls"))
+        check(f"confirmed: it is not printed again ({h.out!r})", h.out == "")
+
+        # 10. a terminal session: released at once (the answer is typed into the terminal)
         h = Hook("preToolUse", ask_user(), terminal=True)
         await h.done(5)
         check(
