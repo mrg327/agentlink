@@ -551,10 +551,14 @@ impl Session {
 
     /// Applies a delta: keys present in `d` overwrite, absent keys are kept.
     pub fn merge(&mut self, d: &Session) {
-        macro_rules! m { ($($f:ident),*) => { $(if d.$f.is_some() { self.$f = d.$f.clone(); })* }; }
+        // naming every field: a new one that is not merged fails to compile
+        macro_rules! m { ($($f:ident),*) => {
+            let Session { sid: _, $($f),* } = d;
+            $(if $f.is_some() { self.$f.clone_from($f); })*
+        }; }
         m!(
             ag, st, sub, repo, br, tool, t0, tst, sum, seen, host, hn, snz, ntf, n, ok, eta, exit,
-            ctx, mdl, pm, pr, prs, hush, fc, la, lr, tp, dur, qd, lm, ll, lp, er, lf, lx
+            ctx, mdl, pm, pr, prs, hush, fc, la, lr, tp, dur, qd, lm, ll, lp, er, lf, lx, q, rp
         );
     }
 }

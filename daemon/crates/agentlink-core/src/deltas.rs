@@ -102,6 +102,20 @@ mod tests {
     }
 
     #[test]
+    fn a_closing_question_survives_the_merge() {
+        let t = Instant::now();
+        let mut q = DeltaQueue::default();
+        let mut first = Session::delta(1);
+        first.repo = Some("app".into());
+        assert!(q.push(first, t).is_none());
+        let mut done = state(1, SessState::Done);
+        (done.q, done.rp) = (Some("Commit it?".into()), Some(vec!["No".into()]));
+        assert!(q.push(done.clone(), t).is_none());
+        let out = q.take_due(t + WINDOW);
+        assert_eq!((&out[0].q, &out[0].rp), (&done.q, &done.rp));
+    }
+
+    #[test]
     fn a_step_and_its_result_merge_into_one_delta() {
         let t = Instant::now();
         let mut q = DeltaQueue::default();
