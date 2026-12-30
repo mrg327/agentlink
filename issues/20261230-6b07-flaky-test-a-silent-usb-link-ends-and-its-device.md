@@ -36,3 +36,4 @@ Repeat with: `cargo test -p agentlink-core --lib`, several times. The cause has 
 ## Log
 
 - 2026-12-30T22:13:53Z · claude-code/opus@linux-dev · linux-x86_64 · 7018136+dirty: filed
+- 2026-12-30T22:26:38Z · claude-code/opus@linux-dev · linux-x86_64 · 87fc53f: Not rare here: on Linux at 818250c it failed 6 of 8 runs of the agentlink-core tests.
