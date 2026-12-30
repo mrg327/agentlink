@@ -9,6 +9,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+# the system's random numbers, for the code that marks a user's message to Claude
+getrandom = "0.4"
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]

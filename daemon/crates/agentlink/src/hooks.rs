@@ -49,6 +49,10 @@ const CLAUDE_EVENTS: &[&str] = &[
 const CLAUDE_BLOCKING: &[&str] = &["PermissionRequest"];
 /// Claude Code `timeout` (seconds) for the blocking hooks: the longest window plus 30 s.
 const BLOCKING_TIMEOUT_S: u64 = 330;
+/// Claude Code `timeout` (seconds) for `agentlink-hook claude Idle`, which waits in the background while
+/// a session of the desktop app is idle and wakes it with a message from a device (LAST-MESSAGE.md
+/// §3.6). After a week without a turn, a message waits for the next prompt.
+const IDLE_TIMEOUT_S: u64 = 7 * 24 * 3600;
 
 /// The pi coding agent's extension (`~/.pi/agent/extensions/agentlink.ts`): pi has no shell hooks, so
 /// the extension spawns `agentlink-hook pi <Event>` for its events.
@@ -74,7 +78,7 @@ pub(crate) fn copilot_with(exe: &str) -> Value {
 
 /// The `hooks` block of `~/.claude/settings.json`
 fn claude() -> Value {
-    let hooks: serde_json::Map<String, Value> = CLAUDE_EVENTS
+    let mut hooks: serde_json::Map<String, Value> = CLAUDE_EVENTS
         .iter()
         .map(|e| {
             let timeout = if CLAUDE_BLOCKING.contains(e) { BLOCKING_TIMEOUT_S } else { 5 };
@@ -82,6 +86,12 @@ fn claude() -> Value {
             (e.to_string(), h)
         })
         .collect();
+    if let Some(stop) = hooks["Stop"][0]["hooks"].as_array_mut() {
+        stop.push(
+            json!({"type": "command", "command": "agentlink-hook claude Idle",
+            "asyncRewake": true, "timeout": IDLE_TIMEOUT_S}),
+        );
+    }
     json!({"hooks": hooks})
 }
 
@@ -264,6 +274,10 @@ fn state_of(agent: Agent, text: Option<&str>) -> State {
                 stale |= h[key] != w[key];
             }
         }
+    }
+    if agent == Agent::Claude && !missing.iter().any(|e| e == "Stop") {
+        let idle = find_ours(agent, &v["hooks"]["Stop"], "Idle");
+        stale |= idle != Some(&want["hooks"]["Stop"][0]["hooks"][1]);
     }
     match (missing.len(), stale) {
         (0, false) => State::Installed,
@@ -559,6 +573,13 @@ mod tests {
         assert_eq!(
             state_of(Agent::Claude, Some(&c.to_string())),
             State::Outdated
+        );
+        let mut c = claude();
+        c["hooks"]["Stop"][0]["hooks"].as_array_mut().unwrap().pop();
+        assert_eq!(
+            state_of(Agent::Claude, Some(&c.to_string())),
+            State::Outdated,
+            "an install from before the idle hook"
         );
         let remote = copilot_with("/home/me/.agentlink/bin/agentlink-hook").to_string();
         assert_eq!(state_of(Agent::Copilot, Some(&remote)), State::Installed);

@@ -244,6 +244,39 @@ keys to `inbox.rs` instead: they build a line there, and Enter sends it. Copilot
   Sessions that started before `agentlink hooks install copilot` keep their old hook timeouts until
   they restart.
 
+### 3.6 Messages to a Claude Code session in the Claude desktop app
+
+The desktop app runs Claude Code without a terminal. A local session whose hook line has no `tty` and
+whose `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop` gets an inbox as in §3.5. The hooks differ:
+
+- **Mid-turn: `PostToolUse` and `PostToolUseFailure`.** A sent line goes in as `additionalContext`. A sub-agent's hooks carry the
+  session's id too (`agent_id` tells them apart); they never take a message.
+- **Idle session: `agentlink-hook claude Idle`.** A second `Stop` hook with `asyncRewake`. It runs in the
+  background, so the app shows the turn as finished, and holds a connection to the daemon. A line sent
+  to the session goes to its stderr with exit status 2, on which Claude Code starts a turn. That turn's
+  `UserPromptSubmit` has the line wrapped in tags; `agentlink-hook` takes them off.
+- **Whose message it is.** Hook output can look like an injected instruction to a model (Haiku 4.5
+  refused one mid-turn), and a file can hold text made to look like it (Opus 5.6 followed one).
+  So each session has a secret code (`~/.agentlink/claude-codes/<session>`, for the user's eyes only, removed
+  when unused for 30 days). The `SessionStart` hook tells it to Claude, again after a compaction; a session
+  that began without the hooks is told with its next prompt or tool, and gets no message before. Every
+  message carries it, and Claude is told to follow none without it and never to repeat it. The hook takes it
+  out of what it sends the daemon.
+- **What the code does not do.** It is advice to a model, not a barrier: a model may follow a fake or refuse a
+  real message. Permission prompts are the barrier, and a message never answers one. In a session that
+  skips them (`bypassPermissions`, broad allow rules) a followed fake runs with nothing in between.
+- **One hook per session.** A newer one takes the place of the last, and `SessionEnd` lets it go. It
+  connects again when the daemon restarts and ends with Claude Code. It stays through turns started in
+  the app, because an interrupted turn has no `Stop` and so no new one: a line sent mid-turn that no
+  tool hook took within 10 s goes to it.
+- **No hook there** (a session that has had no turn since the hooks were added, or none for a week). The
+  line stays queued (`qd`) and goes in with the next prompt or tool.
+- **Stop.** As in §3.5: `PreToolUse` is denied and `PostToolUse` tells the agent to end its turn. A line sent
+  after the Stop starts the next turn.
+- **Limits.** Claude reads the message as a system reminder, not as a typed prompt, and the app does not
+  show it as one. A Stop cannot cut off text being written or a tool that runs. Hooks confirm a line, and
+  a daemon restart loses what is queued, as in §3.5. Remote sessions are not covered.
+
 ## 4. Tests
 
 - daemon: `lastmsg.rs` (cleaning, caps, preview), `hook_source.rs` (Stop and Copilot's agentStop set, prompt clears,
