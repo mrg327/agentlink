@@ -39,7 +39,9 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines,
+};
 
 pub type StatusFn = Arc<dyn Fn() -> Value + Send + Sync>;
 
@@ -331,6 +333,9 @@ where
             );
             continue;
         };
+        if v["ack"] == true && v.get("event").is_none() {
+            continue; // a confirmation that came after ACK_WAIT: its line is back in the inbox
+        }
         if v.get("ctl").is_some() && via != Via::Local {
             trace.record(src, Dir::Internal, "ctl_ignored", None, None, v, None);
             continue;
@@ -545,10 +550,12 @@ where
                 }
                 if copilot && v["inbox"] == true && via == Via::Local {
                     let reply = inbox_reply(&env, &v, key, &lower, &mut w).await;
-                    let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
+                    let delivered =
+                        hand_over(&env, &v, key, &lower, reply, &mut w, &mut lines).await;
                     if desktop && lower == "agentstop" {
-                        // a reply starts the next turn; without one the session is idle
-                        crate::inbox::global().turn(key, reply.get("reply").is_some());
+                        // a reply starts the next turn; without one the session is idle, and a line
+                        // that came back wakes it
+                        crate::inbox::global().turn(key, delivered);
                     }
                 }
             }
@@ -893,15 +900,11 @@ async fn inbox_reply<W: AsyncWrite + Unpin>(
             json!({"decision": "none"})
         };
     }
-    let stop = inbox.stopping(key);
-    let mut text = inbox.take(key);
-    if stop {
-        let mut r = json!({"decision": "none", "stop": true});
-        if let Some(t) = text {
-            r["reply"] = json!(t);
-        }
-        return r;
+    if inbox.stopping(key) {
+        // the hook prints only the Stop, so what was typed stays queued for the turn's end
+        return json!({"decision": "none", "stop": true});
     }
+    let mut text = inbox.take(key);
     let held = event == "agentstop" && text.is_none();
     if held && !v["tty"].is_null() {
         hold_log(env, key, "skipped", json!({"why": "terminal"}));
@@ -981,23 +984,68 @@ async fn inbox_reply<W: AsyncWrite + Unpin>(
         // a Stop that ended the wait is spent with the turn
         inbox.clear_stop(key);
     }
-    let Some(text) = text else {
-        return json!({"decision": "none"});
-    };
-    if event == "agentstop" {
-        inbox.blocked(key);
+    match text {
+        Some(text) => json!({"decision": "none", "reply": text}),
+        None => json!({"decision": "none"}),
     }
-    tracing::info!("inbox: delivered to {key} on {event}");
+}
+
+/// How long a hook has to confirm a line it was handed. A hook that dies closes the connection, which
+/// ends the wait at once; this only bounds one that hangs.
+const ACK_WAIT: Duration = Duration::from_secs(5);
+
+/// Writes [`inbox_reply`]'s line and returns whether the hook got the user's text in it. A hook that
+/// can (`"ack": true`) confirms the text once it has printed it; an older one has it when the write
+/// succeeds. Text that did not arrive goes back to the inbox (issue 20261230-af7b).
+async fn hand_over<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    env: &ConnEnv,
+    v: &Value,
+    key: &str,
+    event: &str,
+    mut reply: Value,
+    w: &mut W,
+    lines: &mut Lines<R>,
+) -> bool {
+    let text = reply["reply"].as_str().map(str::to_owned);
+    let confirms = text.is_some() && v["ack"] == true;
+    if confirms {
+        reply["ack"] = json!(true);
+    }
+    let line = format!("{reply}\n");
+    let written = w.write_all(line.as_bytes()).await.is_ok() && w.flush().await.is_ok();
+    let Some(text) = text else {
+        return false;
+    };
+    let delivered = written
+        && (!confirms
+            || match tokio::time::timeout(ACK_WAIT, lines.next_line()).await {
+                Ok(Ok(Some(l))) => {
+                    serde_json::from_str::<Value>(&l).is_ok_and(|a| a["ack"] == true)
+                }
+                _ => false,
+            });
+    let inbox = crate::inbox::global();
+    let kind = if delivered {
+        if event == "agentstop" {
+            inbox.blocked(key);
+        }
+        tracing::info!("inbox: delivered to {key} on {event}");
+        "inbox_deliver"
+    } else {
+        tracing::warn!("inbox: the {event} hook of {key} went away: its line is queued again");
+        inbox.requeue(key, text);
+        "inbox_requeue"
+    };
     env.trace.record(
         "hook",
         Dir::Internal,
-        "inbox_deliver",
+        kind,
         None,
         None,
         json!({"event": event}),
         None,
     );
-    json!({"decision": "none", "reply": text})
+    delivered
 }
 
 /// The turn-end hold's decision for `key` (armed, skipped and why, reply, expired, released), in
@@ -3006,6 +3054,65 @@ mod tests {
         assert_eq!(
             hook(line("preToolUse")).await,
             vec![json!({"decision": "none"})]
+        );
+        // a line queued when Stop is pressed stays queued: the tool hook prints only the Stop
+        for keys in ["after the stop\\r", "\\x1b"] {
+            crate::focus::SystemTerminal.send_keys(&ctx, keys).unwrap();
+        }
+        assert_eq!(
+            hook(line("postToolUse")).await,
+            vec![json!({"decision": "none", "stop": true})]
+        );
+        let mut prompt = line("userPromptSubmitted");
+        prompt["inbox"] = json!(false); // only tool and stop hooks read the inbox
+        hook(prompt).await;
+        assert_eq!(
+            hook(line("postToolUse")).await,
+            vec![json!({"decision": "none", "reply": "after the stop"})]
+        );
+        // a hook that can confirm: the line is gone only once it did
+        let handed = |confirm: bool| {
+            let env = env.clone();
+            let mut v = line("postToolUse");
+            v["ack"] = json!(true);
+            async move {
+                let (cli, daemon) = tokio::io::duplex(4096);
+                let conn = tokio::spawn(handle_conn(daemon, env, Peer::Local));
+                let (r, mut w) = tokio::io::split(cli);
+                w.write_all(format!("{v}\n").as_bytes()).await.unwrap();
+                let mut lines = tokio::io::BufReader::new(r).lines();
+                let got = lines.next_line().await.unwrap().unwrap();
+                if confirm {
+                    w.write_all(b"{\"ack\":true}\n").await.unwrap();
+                }
+                drop((lines, w));
+                tokio::time::timeout(Duration::from_secs(2), conn)
+                    .await
+                    .expect("a dead hook ends the wait at once")
+                    .unwrap();
+                serde_json::from_str::<Value>(&got).unwrap()
+            }
+        };
+        crate::focus::SystemTerminal
+            .send_keys(&ctx, "keep me\\r")
+            .unwrap();
+        let asked = json!({"decision": "none", "reply": "keep me", "ack": true});
+        assert_eq!(handed(false).await, asked, "the hook dies unconfirmed");
+        assert_eq!(handed(true).await, asked, "so the next one gets it");
+        assert_eq!(handed(true).await, json!({"decision": "none"}));
+        // an older hook that is already gone: the write fails and the line comes back
+        crate::focus::SystemTerminal
+            .send_keys(&ctx, "older\\r")
+            .unwrap();
+        let (mut cli, daemon) = tokio::io::duplex(4096);
+        cli.write_all(format!("{}\n", line("postToolUse")).as_bytes())
+            .await
+            .unwrap();
+        drop(cli);
+        handle_conn(daemon, env.clone(), Peer::Local).await;
+        assert_eq!(
+            hook(line("postToolUse")).await,
+            vec![json!({"decision": "none", "reply": "older"})]
         );
         // Copilot ends a turn after 8 blocks in a row: the daemon stops short, so no reply is lost
         let stop_line = |reentry: bool| {

@@ -220,13 +220,19 @@ keys to `inbox.rs` instead: they build a line there, and Enter sends it. Copilot
   The app starts a new turn with it. If the send fails, the line returns to the inbox and waits for the
   next hook. A session's tool and prompt hooks mark it busy. A session that started before the daemon
   counts as idle; the app queues a send to a busy session until its turn ends.
+- **Nothing is lost with a hook.** The hook's line says it can confirm (`"ack": true`). A reply with a message
+  then carries `"ack": true` too, and the hook answers `{"ack":true}` once it has printed the message. If the
+  connection closes first (the hook was killed or timed out) or 5 s pass, the message returns to the inbox ahead
+  of later ones: the next hook takes it, or the app is woken with it at the turn's end. A hook that dies between
+  printing and confirming repeats the message. An older hook does not confirm; its message returns only when the
+  write fails. The inbox is in memory, so a daemon restart still drops what is queued.
 - **Queued text on the card.** A sent line that no hook has taken yet shows as the session's `qd`, as a
   terminal's queued message does. It clears when a hook takes it.
 - **Dismiss.** Dismissing the card (`ack`) ends a held `agentStop` with no reply, so the turn ends.
 - **Stop.** The desktop app has no Esc to press. A Stop (Esc) from the device latches in the inbox. The
   next `preToolUse` is denied and `postToolUse` tells the agent to end its turn. The hook reads
   `preToolUse` for this, but an `ask_user` one waits for its answer instead. A held `agentStop` ends,
-  and the turn's end (or a new prompt) spends the Stop.
+  and the turn's end (or a new prompt) spends the Stop. A message still queued then stays queued.
 - **Open on PC.** On macOS the daemon opens `ghapp://sessions/<sessionId>`. The GitHub Copilot app then
   shows that session.
 - **Final message.** Copilot can start `agentStop` before the turn's last events reach `events.jsonl`.

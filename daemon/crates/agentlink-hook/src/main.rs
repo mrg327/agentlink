@@ -196,7 +196,7 @@ fn wait_ms() -> (u64, bool) {
 
 /// Waits for the daemon's reply on `lines` (one per line received): a `{"window_ms": N}` line moves the
 /// deadline to N from now (plus slack, at most [`MAX_WAIT_MS`]), a blank line is a keepalive, and the
-/// first other line is the reply. `None` when the deadline passes or the daemon goes away first.
+/// first other line is the reply ([`is_reply`]). `None` when the deadline passes or the daemon goes away first.
 fn await_reply(lines: &mpsc::Receiver<String>, wait: Duration) -> Option<String> {
     let mut deadline = std::time::Instant::now() + wait;
     loop {
@@ -206,20 +206,31 @@ fn await_reply(lines: &mpsc::Receiver<String>, wait: Duration) -> Option<String>
         if line.is_empty() {
             continue;
         }
-        let v: Value = serde_json::from_str(line).unwrap_or(Value::Null);
-        if v.get("decision").is_none() {
-            if let Some(ms) = v["window_ms"].as_u64() {
-                deadline = std::time::Instant::now()
-                    + Duration::from_millis(ms.min(MAX_WAIT_MS))
-                    + WAIT_SLACK;
-                continue;
-            }
+        if let Some(ms) = window_of(line) {
+            deadline =
+                std::time::Instant::now() + Duration::from_millis(ms.min(MAX_WAIT_MS)) + WAIT_SLACK;
+            continue;
         }
         return Some(line.to_owned());
     }
 }
 
-/// Reads `r` line by line on a thread of its own, so a silent daemon never blocks the caller.
+/// The window a `{"window_ms": N}` line names; `None` for any line with a decision.
+fn window_of(line: &str) -> Option<u64> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    if v.get("decision").is_some() {
+        return None;
+    }
+    v["window_ms"].as_u64()
+}
+
+/// Whether a line from the daemon is its reply, not a keepalive or the window.
+fn is_reply(line: &str) -> bool {
+    !line.trim().is_empty() && window_of(line).is_none()
+}
+
+/// Reads `r` line by line on a thread of its own, so a silent daemon never blocks the caller. It stops
+/// at the reply: on a Windows pipe a read left pending would block the confirmation's write.
 fn line_reader(r: impl std::io::Read + Send + 'static) -> mpsc::Receiver<String> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -229,7 +240,8 @@ fn line_reader(r: impl std::io::Read + Send + 'static) -> mpsc::Receiver<String>
             match r.read_line(&mut line) {
                 Ok(0) | Err(_) => return,
                 Ok(_) => {
-                    if tx.send(line).is_err() {
+                    let last = is_reply(&line);
+                    if tx.send(line).is_err() || last {
                         return;
                     }
                 }
@@ -684,6 +696,8 @@ fn build_line(agent: &str, event: &str, stdin: &str, remote: bool) -> (String, S
     }
     if inbox > 0 {
         line["inbox"] = json!(true);
+        // this hook confirms a reply it printed (`confirm`)
+        line["ack"] = json!(true);
         wait = inbox;
     } else if wait > 0 {
         // `window`: tell me your window and keep me alive (ANSWER-WINDOW.md); `pinned`: the user set
@@ -702,19 +716,45 @@ fn write_lines(w: &mut impl std::io::Write, lines: &[String]) -> Option<()> {
     w.flush().ok()
 }
 
+/// The daemon's reply line, and the connection to confirm it on when the caller asked to keep one.
+struct Reply {
+    line: String,
+    conn: Option<Box<dyn std::io::Write + Send>>,
+}
+
+/// Prints `out` for the agent. False when the agent no longer reads it.
+fn print_out(out: &Value) -> bool {
+    use std::io::Write;
+    let mut o = std::io::stdout().lock();
+    writeln!(o, "{out}").and_then(|()| o.flush()).is_ok()
+}
+
+/// Tells the daemon the message it handed over (`"ack": true` in the reply) reached the agent. Without
+/// this it puts the message back in the session's inbox (LAST-MESSAGE.md §3.5).
+fn confirm(reply: &Value, conn: Option<Box<dyn std::io::Write + Send>>) {
+    if let Some(mut c) = conn.filter(|_| reply["ack"] == true) {
+        let _ = write_lines(&mut c, &[json!({"ack": true}).to_string()]);
+    }
+}
+
 /// Sends `lines` to the local daemon; for blocking hooks also waits up to `reply_wait` for
-/// a one-line reply.
+/// a one-line reply. `keep`: hold the connection open to confirm it.
 #[cfg(unix)]
-fn send_local(lines: &[String], reply_wait: Option<Duration>) -> Option<String> {
+fn send_local(lines: &[String], reply_wait: Option<Duration>, keep: bool) -> Option<Reply> {
     use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
 
     let mut s = UnixStream::connect(socket_path()).ok()?;
     s.set_write_timeout(Some(Duration::from_millis(300))).ok()?;
     write_lines(&mut s, lines)?;
-    s.shutdown(Shutdown::Write).ok()?;
-    let wait = reply_wait?;
-    await_reply(&line_reader(s), wait)
+    let conn = if keep {
+        Some(Box::new(s.try_clone().ok()?) as Box<dyn std::io::Write + Send>)
+    } else {
+        s.shutdown(Shutdown::Write).ok()?;
+        None
+    };
+    let line = await_reply(&line_reader(s), reply_wait?)?;
+    Some(Reply { line, conn })
 }
 
 /// `AGENTLINK_REMOTE=tcp:<loopback>:<port>` -> (host to resolve, port). Only loopback is
@@ -796,11 +836,12 @@ fn send_remote(spec: &str, lines: &[String], reply_wait: Option<Duration>) -> Op
     send_tcp(addr, auth, lines, reply_wait)
 }
 
-fn send(lines: &[String], reply_wait: Option<Duration>) -> Option<String> {
+fn send(lines: &[String], reply_wait: Option<Duration>, keep: bool) -> Option<Reply> {
     match std::env::var("AGENTLINK_REMOTE") {
-        Ok(spec) => send_remote(&spec, lines, reply_wait),
+        // a remote session has no inbox, so nothing to confirm
+        Ok(spec) => send_remote(&spec, lines, reply_wait).map(|line| Reply { line, conn: None }),
         Err(std::env::VarError::NotUnicode(_)) => None,
-        Err(_) => send_local(lines, reply_wait),
+        Err(_) => send_local(lines, reply_wait, keep),
     }
 }
 
@@ -826,7 +867,7 @@ fn pipe_name(socket: &std::path::Path) -> String {
 /// Windows twin of the unix `send_local`: the lines over the named pipe, then an optional
 /// reply read on a helper thread so a silent daemon cannot hold us past the wait.
 #[cfg(windows)]
-fn send_local(lines: &[String], reply_wait: Option<Duration>) -> Option<String> {
+fn send_local(lines: &[String], reply_wait: Option<Duration>, keep: bool) -> Option<Reply> {
     const ERROR_PIPE_BUSY: i32 = 231;
     let name = pipe_name(&socket_path());
     let mut tries = 0;
@@ -845,12 +886,17 @@ fn send_local(lines: &[String], reply_wait: Option<Duration>) -> Option<String> 
         }
     };
     write_lines(&mut pipe, lines)?;
-    let wait = reply_wait?;
-    await_reply(&line_reader(pipe), wait)
+    let conn = if keep {
+        Some(Box::new(pipe.try_clone().ok()?) as Box<dyn std::io::Write + Send>)
+    } else {
+        None
+    };
+    let line = await_reply(&line_reader(pipe), reply_wait?)?;
+    Some(Reply { line, conn })
 }
 
 #[cfg(not(any(unix, windows)))]
-fn send_local(_lines: &[String], _reply_wait: Option<Duration>) -> Option<String> {
+fn send_local(_lines: &[String], _reply_wait: Option<Duration>, _keep: bool) -> Option<Reply> {
     None
 }
 
@@ -943,7 +989,7 @@ fn shell_run(args: &[String]) {
     };
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        send(&[shell_line(&a)], None);
+        send(&[shell_line(&a)], None, false);
         let _ = tx.send(());
     });
     let _ = rx.recv_timeout(DEADLINE);
@@ -1057,7 +1103,7 @@ fn statusline_run(args: &[String]) -> i32 {
     let (tx, rx) = mpsc::channel();
     if let Some(line) = statusline_line(&input) {
         std::thread::spawn(move || {
-            send(&[line], None);
+            send(&[line], None, false);
             let _ = tx.send(());
         });
     } else {
@@ -1096,9 +1142,10 @@ fn main() {
     std::thread::spawn(move || {
         let remote = std::env::var_os("AGENTLINK_REMOTE").is_some();
         let (line, event, payload, wait) = build_line(&agent, &event, &read_stdin(), remote);
+        let keep = inbox_wait(&agent, &event, remote, &payload) > 0;
         let _ = kind_tx.send((event, payload, wait));
         let reply_wait = (wait > 0).then(|| Duration::from_millis(wait) + WAIT_SLACK);
-        let _ = reply_tx.send(send(&[line], reply_wait));
+        let _ = reply_tx.send(send(&[line], reply_wait, keep));
     });
     let Ok((event, payload, wait)) = kind_rx.recv_timeout(DEADLINE) else {
         std::process::exit(0);
@@ -1111,14 +1158,15 @@ fn main() {
         DEADLINE
     };
     if let Ok(Some(reply)) = reply_rx.recv_timeout(budget) {
-        if let Some(out) = serde_json::from_str::<Value>(&reply).ok().and_then(|r| {
-            if copilot {
-                copilot_output(&event, &r)
-            } else {
-                hook_output(&event, &payload, &r)
-            }
-        }) {
-            println!("{out}");
+        let r: Value = serde_json::from_str(&reply.line).unwrap_or(Value::Null);
+        let out = if copilot {
+            copilot_output(&event, &r)
+        } else {
+            hook_output(&event, &payload, &r)
+        };
+        // printed first, confirmed after: a hook that dies in between repeats a message, never loses it
+        if out.is_some_and(|out| print_out(&out)) {
+            confirm(&r, reply.conn);
         }
     }
     std::process::exit(0);
@@ -1630,6 +1678,33 @@ mod tests {
         let (tx, rx) = mpsc::channel::<String>();
         drop(tx);
         assert_eq!(await_reply(&rx, Duration::from_secs(5)), None);
+    }
+
+    #[test]
+    fn a_reply_ends_the_reader_and_is_confirmed_only_when_asked() {
+        let rx = line_reader(std::io::Cursor::new(
+            "{\"window_ms\": 5}\n\n{\"decision\":\"none\"}\nnever read\n",
+        ));
+        assert_eq!(
+            rx.iter().last().as_deref(),
+            Some("{\"decision\":\"none\"}\n")
+        );
+
+        #[cfg(unix)]
+        for (reply, want) in [
+            (
+                json!({"decision": "none", "reply": "go", "ack": true}),
+                "{\"ack\":true}\n",
+            ),
+            // an older daemon never asks, and would not know the line
+            (json!({"decision": "none", "reply": "go"}), ""),
+        ] {
+            let (hook, mut daemon) = std::os::unix::net::UnixStream::pair().unwrap();
+            confirm(&reply, Some(Box::new(hook)));
+            let mut got = String::new();
+            daemon.read_to_string(&mut got).unwrap();
+            assert_eq!(got, want);
+        }
     }
 
     #[test]

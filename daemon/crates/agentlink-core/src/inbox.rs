@@ -7,6 +7,7 @@
 //! `agentStop` starts a new turn with it as the prompt (`decision: block`). A finished turn's
 //! `agentStop` waits here for a reply while a device is linked (`hook_source`). A line for a session
 //! that is idle with no hook waiting goes to the waker, which starts a new turn through the app.
+//! A line a hook took but did not confirm comes back with [`Inbox::requeue`] (issue 20261230-af7b).
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -101,15 +102,20 @@ impl Inbox {
         true
     }
 
-    /// Puts back lines the waker could not deliver, ahead of anything sent since.
+    /// Puts back lines the waker or a hook could not deliver, ahead of anything sent since, and offers
+    /// them to a hook that waits. Dropped when the session has ended ([`Inbox::remove`]).
     pub fn requeue(&self, key: &str, text: String) {
         let queued = {
             let mut g = self.boxes();
-            let b = g.entry(key.to_owned()).or_default();
+            let Some(b) = g.get_mut(key) else {
+                tracing::info!("inbox: {key} ended: an undelivered line is dropped");
+                return;
+            };
             b.sent.insert(0, text);
             b.sent.join(" ")
         };
         self.changed(key, &queued);
+        self.filed.notify_waiters();
     }
 
     fn changed(&self, key: &str, queued: &str) {
@@ -402,6 +408,24 @@ mod tests {
             Some("back"),
             "a failed wake leaves it queued"
         );
+    }
+
+    #[tokio::test]
+    async fn a_requeued_line_goes_first_and_to_a_waiting_hook_but_not_to_an_ended_session() {
+        let i = std::sync::Arc::new(Inbox::default());
+        i.send_keys("k", "one\\r").unwrap();
+        let one = i.take("k").unwrap();
+        i.send_keys("k", "two\\r").unwrap();
+        i.requeue("k", one);
+        assert_eq!(i.take("k").as_deref(), Some("one\n\ntwo"));
+        let j = std::sync::Arc::clone(&i);
+        let w = tokio::spawn(async move { j.wait("k", Duration::from_secs(5)).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        i.requeue("k", "back".into());
+        assert_eq!(w.await.unwrap().as_deref(), Some("back"));
+        i.remove("k");
+        i.requeue("k", "late".into());
+        assert_eq!(i.take("k"), None);
     }
 
     #[tokio::test]
