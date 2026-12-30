@@ -407,6 +407,13 @@ where
         registry.graph_line(&v, &via);
         let copilot = v["agent"].as_str() == Some("copilot");
         let lower = event.to_ascii_lowercase();
+        if let (Some(key), "idle", Some("claude")) = (&key, lower.as_str(), v["agent"].as_str()) {
+            // the background hook of an idle desktop session: no news, it waits for a message
+            if claude_desktop(&v, &via) {
+                idle_reply(&env, key, &mut w).await;
+            }
+            continue;
+        }
         // Copilot's permissionRequest fires for every tool call: held or let through at once
         let verdict = match &key {
             Some(key) if copilot && lower == "permissionrequest" => {
@@ -542,6 +549,13 @@ where
                         .contains(&lower.as_str())
                 {
                     crate::inbox::global().turn(key, true);
+                }
+                if claude_desktop(&v, &via) {
+                    claude_turn(key, &lower, &v);
+                    if v["inbox"] == true {
+                        let reply = inbox_reply(&env, &v, key, &lower, &mut w).await;
+                        let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
+                    }
                 }
                 if copilot && v["inbox"] == true && via == Via::Local {
                     let reply = inbox_reply(&env, &v, key, &lower, &mut w).await;
@@ -894,6 +908,10 @@ async fn inbox_reply<W: AsyncWrite + Unpin>(
         };
     }
     let stop = inbox.stopping(key);
+    if stop && v["agent"].as_str() == Some("claude") {
+        // what was typed starts the next turn instead (`idle_reply`)
+        return json!({"decision": "none", "stop": true});
+    }
     let mut text = inbox.take(key);
     if stop {
         let mut r = json!({"decision": "none", "stop": true});
@@ -998,6 +1016,78 @@ async fn inbox_reply<W: AsyncWrite + Unpin>(
         None,
     );
     json!({"decision": "none", "reply": text})
+}
+
+/// Whether a hook line is from a Claude Code session of the Claude desktop app on this machine: it has
+/// no terminal to type into, so it gets an inbox. `claude -p` has none either, but ends by itself.
+fn claude_desktop(v: &Value, via: &Via) -> bool {
+    v["agent"].as_str() == Some("claude")
+        && *via == Via::Local
+        && v["tty"].is_null()
+        && v["env"]["CLAUDE_CODE_ENTRYPOINT"].as_str() == Some("claude-desktop")
+}
+
+/// Follows a Claude desktop session's turns for its inbox. A sub-agent's tools (`agent_id`) may run on
+/// while the session itself is idle.
+fn claude_turn(key: &str, event: &str, v: &Value) {
+    if !v["payload"]["agent_id"].is_null() {
+        return;
+    }
+    let inbox = crate::inbox::global();
+    match event {
+        "userpromptsubmit" => {
+            inbox.clear_stop(key);
+            inbox.turn(key, true);
+        }
+        "pretooluse" | "posttooluse" | "posttoolusefailure" => inbox.turn(key, true),
+        "stop" | "stopfailure" => {
+            inbox.clear_stop(key);
+            inbox.turn(key, false);
+        }
+        _ => {}
+    }
+}
+
+/// Holds an idle Claude desktop session's background hook until a message is sent to the session, and
+/// hands it over: Claude Code then starts a turn with it, which its `UserPromptSubmit` reports.
+/// The hook goes without one when a newer one waits or the session ends.
+async fn idle_reply<W: AsyncWrite + Unpin>(env: &ConnEnv, key: &str, w: &mut W) {
+    let inbox = crate::inbox::global();
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + KEEPALIVE, KEEPALIVE);
+    let text = {
+        let wait = inbox.idle(key);
+        tokio::pin!(wait);
+        loop {
+            tokio::select! {
+                t = &mut wait => break t,
+                _ = tick.tick() => {
+                    if w.write_all(b"\n").await.is_err() || w.flush().await.is_err() {
+                        return; // the hook is gone; what is sent now waits for the next one
+                    }
+                }
+            }
+        }
+    };
+    let Some(text) = text else {
+        let _ = w.write_all(b"{\"decision\":\"none\"}\n").await;
+        return;
+    };
+    let line = format!("{}\n", json!({"decision": "none", "reply": text}));
+    if w.write_all(line.as_bytes()).await.is_err() || w.flush().await.is_err() {
+        inbox.requeue(key, text);
+        return;
+    }
+    inbox.turn(key, true);
+    tracing::info!("inbox: woke {key} through its idle hook");
+    env.trace.record(
+        "hook",
+        Dir::Internal,
+        "inbox_deliver",
+        None,
+        None,
+        json!({"event": "idle"}),
+        None,
+    );
 }
 
 /// The turn-end hold's decision for `key` (armed, skipped and why, reply, expired, released), in
@@ -1258,7 +1348,9 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
             copilot_gauges(&mut p, dir, chrono::Utc::now().timestamp_millis());
         }
     }
-    if agent_name == "copilot" && *via == Via::Local && v["tty"].is_null() {
+    if (agent_name == "copilot" && *via == Via::Local && v["tty"].is_null())
+        || claude_desktop(v, via)
+    {
         ctx.inbox = Some(key.clone());
     }
     if let (LastMsg::Set(_), Some(text)) = (&p.last, payload["last_assistant_message"].as_str()) {
@@ -2904,6 +2996,119 @@ mod tests {
         conn.await.unwrap();
         assert!(!seen::pairing(name, addr));
         assert!(seen::abandoned(name, addr));
+    }
+
+    /// A Claude desktop session: what is typed mid-turn goes in after the next tool, a Stop ends the
+    /// turn, and a message to the idle session goes to its background hook, once.
+    #[tokio::test]
+    async fn a_claude_desktop_session_is_written_to_through_its_inbox() {
+        use crate::focus::Terminal;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let rig = rig();
+        let _linked = rig.broker.link();
+        let tdir = std::env::temp_dir().join(format!("agentlink-claude-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tdir);
+        let env = Arc::new(ConnEnv {
+            jobs: Arc::new(crate::jobs::Jobs::new(
+                Arc::clone(&rig.registry),
+                crate::jobs::Config::default(),
+            )),
+            registry: Arc::clone(&rig.registry),
+            broker: Arc::clone(&rig.broker),
+            trace: Trace::new(tdir.join("trace"), tdir.join("audit.jsonl")),
+            status: Arc::new(|| json!({})),
+            token_file: "/nonexistent/agentlink-test/remote.token".into(),
+            home: "/nonexistent/agentlink-test".into(),
+            modules: crate::ctx::Modules::default(),
+            ota: Arc::new(crate::ota::Ota::new(Arc::new(crate::ota::TestHost(
+                "/nonexistent/agentlink-test".into(),
+            )))),
+        });
+        let line = |event: &str| {
+            json!({"agent": "claude", "event": event, "tty": null, "inbox": true,
+                   "env": {"CLAUDE_CODE_ENTRYPOINT": "claude-desktop"},
+                   "payload": {"session_id": "claude-inbox", "cwd": "/nonexistent/p", "tool_name": "Bash"}})
+        };
+        // one hook connection: its line, then every reply line until the final one
+        let hook = |v: Value| {
+            let env = env.clone();
+            async move {
+                let (cli, daemon) = tokio::io::duplex(4096);
+                let conn = tokio::spawn(handle_conn(daemon, env, Peer::Local));
+                let (r, mut w) = tokio::io::split(cli);
+                w.write_all(format!("{v}\n").as_bytes()).await.unwrap();
+                w.shutdown().await.unwrap();
+                let mut got = Vec::new();
+                let mut lines = tokio::io::BufReader::new(r).lines();
+                while let Ok(Some(l)) = lines.next_line().await {
+                    if !l.trim().is_empty() {
+                        got.push(serde_json::from_str::<Value>(&l).unwrap());
+                    }
+                }
+                conn.await.unwrap();
+                got
+            }
+        };
+        let none = || vec![json!({"decision": "none"})];
+        let key = "claude:claude-inbox";
+        assert_eq!(hook(line("UserPromptSubmit")).await, none());
+        let sid = rig.registry.sid_of(key).unwrap();
+        let ctx = rig.registry.host_ctx(sid).unwrap();
+        assert_eq!(ctx.inbox.as_deref(), Some(key));
+        let types = |keys: &str| crate::focus::SystemTerminal.send_keys(&ctx, keys).unwrap();
+        let state = || {
+            let all = rig.registry.snapshot();
+            all.iter().find(|s| s.sid == sid).unwrap().st
+        };
+        types("keep going\\r");
+        // not to a sub-agent, whose hooks carry the same session
+        let mut sub = line("PostToolUse");
+        sub["payload"]["agent_id"] = json!("a1");
+        sub["inbox"] = json!(false);
+        assert_eq!(hook(sub).await, Vec::<Value>::new());
+        assert_eq!(
+            hook(line("PostToolUse")).await,
+            vec![json!({"decision": "none", "reply": "keep going"})]
+        );
+        assert_eq!(hook(line("PostToolUse")).await, none(), "once");
+        // Stop, with a message after it: the turn ends first
+        types("\\x1b");
+        types("then this\\r");
+        let stopped = vec![json!({"decision": "none", "stop": true})];
+        assert_eq!(hook(line("PreToolUse")).await, stopped);
+        assert_eq!(hook(line("PostToolUse")).await, stopped);
+        let mut stop = line("Stop");
+        stop["inbox"] = json!(false);
+        assert_eq!(hook(stop.clone()).await, Vec::<Value>::new());
+        assert_eq!(state(), Some(SessState::Done));
+        let last = |mut got: Vec<Value>| got.pop().unwrap();
+        assert_eq!(
+            last(hook(line("Idle")).await),
+            json!({"decision": "none", "reply": "then this"})
+        );
+        assert_eq!(hook(line("UserPromptSubmit")).await, none());
+        assert_eq!(state(), Some(SessState::Work));
+        // idle: waits on through a turn started in the app, and gives way to the next hook
+        hook(stop).await;
+        let idle = tokio::spawn(hook(line("Idle")));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!idle.is_finished());
+        assert_eq!(hook(line("UserPromptSubmit")).await, none());
+        assert!(!idle.is_finished());
+        let next = tokio::spawn(hook(line("Idle")));
+        assert_eq!(idle.await.unwrap(), none());
+        assert_eq!(hook(line("SessionEnd")).await, none());
+        assert_eq!(next.await.unwrap(), none());
+        // `claude -p` and terminals have no inbox
+        for (k, x) in [
+            ("env", json!({"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"})),
+            ("tty", json!("/dev/pts/1")),
+        ] {
+            let mut l = line("Idle");
+            l[k] = x;
+            assert_eq!(hook(l).await, Vec::<Value>::new());
+        }
+        let _ = std::fs::remove_dir_all(&tdir);
     }
 
     /// A Copilot desktop session (no tty): what the watch types lands in its inbox; `postToolUse`

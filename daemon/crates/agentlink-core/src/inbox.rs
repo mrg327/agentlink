@@ -7,6 +7,10 @@
 //! `agentStop` starts a new turn with it as the prompt (`decision: block`). A finished turn's
 //! `agentStop` waits here for a reply while a device is linked (`hook_source`). A line for a session
 //! that is idle with no hook waiting goes to the waker, which starts a new turn through the app.
+//!
+//! Claude Code sessions in the Claude desktop app use the same inbox. Their `PostToolUse` takes a line
+//! mid-turn; an idle one has a background hook (`agentlink-hook claude Idle`) waiting in
+//! [`Inbox::idle`], which starts the next turn (LAST-MESSAGE.md §3.6).
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -28,6 +32,9 @@ struct Mailbox {
     released: bool,
     /// A turn is running: a hook will come by and take what is sent.
     busy: bool,
+    /// The background hook that waits while a Claude session is idle; 0: none. A newer one takes the
+    /// place, which ends the wait of the last.
+    idle: u64,
     /// Turn ends continued with a reply (`agentStop`, `decision: block`) in a row.
     blocks: u32,
 }
@@ -36,6 +43,9 @@ struct Mailbox {
 /// in a row ("Agent stop hook blocked N consecutive times; ending turn"), so the daemon stops one
 /// short: past this a reply waits for the turn to end and wakes the session through the app.
 pub const STOP_BLOCKS: u32 = 7;
+
+/// How long a line sent mid-turn is left to the turn's own hooks before a waiting idle hook takes it.
+const MID_TURN: Duration = Duration::from_secs(10);
 
 /// Told the session's queued lines whenever they change (`""`: none), for the card's `qd`.
 pub type Observer = Box<dyn Fn(&str, &str) + Send + Sync>;
@@ -47,6 +57,8 @@ pub type Waker = Box<dyn Fn(&str, String) + Send + Sync>;
 #[derive(Default)]
 pub struct Inbox {
     boxes: Mutex<HashMap<String, Mailbox>>,
+    /// The last number given to an idle hook.
+    idles: std::sync::atomic::AtomicU64,
     filed: tokio::sync::Notify,
     observer: std::sync::OnceLock<Observer>,
     waker: std::sync::OnceLock<Waker>,
@@ -81,15 +93,19 @@ impl Inbox {
             let mut g = self.boxes();
             let b = g.entry(key.to_owned()).or_default();
             b.busy = busy;
-            !busy && b.waiting == 0 && !b.sent.is_empty()
+            !busy && b.waiting == 0 && b.idle == 0 && !b.sent.is_empty()
         };
         if idle_with_lines {
             self.wake(key);
         }
+        self.filed.notify_waiters();
     }
 
     /// Hands the sent lines of idle `key` to the waker, if there is one.
     fn wake(&self, key: &str) -> bool {
+        if key.starts_with("claude:") {
+            return false; // the waker is the Copilot app's; Claude has its idle hook
+        }
         let Some(f) = self.waker.get() else {
             return false;
         };
@@ -157,7 +173,7 @@ impl Inbox {
                     rest = &rest[1..];
                 }
             }
-            (b.waiting > 0, b.busy)
+            (b.waiting > 0 || b.idle > 0, b.busy)
         };
         if filed {
             if held {
@@ -270,11 +286,62 @@ impl Inbox {
         }
     }
 
+    /// Waits, for as long as it takes, for a line sent to idle session `key`. `None`: another idle hook
+    /// took over or the session ended. Dropping the wait gives the place up. The wait goes on through
+    /// turns started in the app, where a line is left to the hooks of the turn for [`MID_TURN`]: a
+    /// turn that was interrupted has none, and tells nobody that it ended.
+    pub async fn idle(&self, key: &str) -> Option<String> {
+        struct Place<'a>(&'a Inbox, &'a str, u64);
+        impl Drop for Place<'_> {
+            fn drop(&mut self) {
+                if let Some(b) = self.0.boxes().get_mut(self.1).filter(|b| b.idle == self.2) {
+                    b.idle = 0;
+                }
+            }
+        }
+        let n = 1 + self
+            .idles
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.boxes().entry(key.to_owned()).or_default().idle = n;
+        self.filed.notify_waiters();
+        let _place = Place(self, key, n);
+        let mut since = None;
+        loop {
+            let filed = self.filed.notified();
+            tokio::pin!(filed);
+            filed.as_mut().enable();
+            let (sent, busy) = match self.boxes().get_mut(key).filter(|b| b.idle == n) {
+                Some(b) => {
+                    b.stop &= b.busy; // nothing runs that a Stop could stop
+                    (!b.sent.is_empty(), b.busy)
+                }
+                None => return None,
+            };
+            if !sent {
+                filed.await;
+                since = None;
+                continue;
+            }
+            let until = *since.get_or_insert_with(|| tokio::time::Instant::now() + MID_TURN);
+            if !busy || tokio::time::Instant::now() >= until {
+                if let Some(text) = self.take(key) {
+                    return Some(text);
+                }
+                continue;
+            }
+            tokio::select! {
+                () = filed => {}
+                () = tokio::time::sleep_until(until) => {}
+            }
+        }
+    }
+
     /// The session ended: drop what it had.
     pub fn remove(&self, key: &str) {
         if self.boxes().remove(key).is_some_and(|b| !b.sent.is_empty()) {
             self.changed(key, "");
         }
+        self.filed.notify_waiters();
     }
 }
 
@@ -402,6 +469,72 @@ mod tests {
             Some("back"),
             "a failed wake leaves it queued"
         );
+    }
+
+    #[tokio::test]
+    async fn an_idle_hook_takes_one_message_and_gives_way() {
+        let i = std::sync::Arc::new(Inbox::default());
+        let wait = |i: &std::sync::Arc<Inbox>| {
+            let i = std::sync::Arc::clone(i);
+            tokio::spawn(async move { i.idle("claude:k").await })
+        };
+        let pause = || tokio::time::sleep(Duration::from_millis(20));
+        // sent before anything waits: kept, and handed to the first hook that comes
+        i.send_keys("claude:k", "early\\r").unwrap();
+        assert_eq!(wait(&i).await.unwrap().as_deref(), Some("early"));
+        // of two hooks the newer waits; a Stop is nothing to an idle session
+        let old = wait(&i);
+        pause().await;
+        let new = wait(&i);
+        assert_eq!(old.await.unwrap(), None);
+        i.send_keys("claude:k", "\\x1b").unwrap();
+        pause().await;
+        assert!(!i.stopping("claude:k"));
+        i.send_keys("claude:k", "go on\\r").unwrap();
+        assert_eq!(new.await.unwrap().as_deref(), Some("go on"));
+        assert_eq!(i.take("claude:k"), None, "delivered once");
+        let w = wait(&i);
+        pause().await;
+        i.remove("claude:k");
+        assert_eq!(w.await.unwrap(), None);
+        // a hook that was killed leaves the line for the next one
+        let w = wait(&i);
+        pause().await;
+        w.abort();
+        let _ = w.await;
+        i.send_keys("claude:k", "later\\r").unwrap();
+        assert_eq!(wait(&i).await.unwrap().as_deref(), Some("later"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_hook_leaves_a_running_turn_its_own_lines() {
+        let i = std::sync::Arc::new(Inbox::default());
+        let j = std::sync::Arc::clone(&i);
+        let w = tokio::spawn(async move { j.idle("claude:k").await });
+        let secs = |n| tokio::time::sleep(Duration::from_secs(n));
+        secs(1).await;
+        i.turn("claude:k", true);
+        i.send_keys("claude:k", "mid turn\\r").unwrap();
+        secs(5).await;
+        assert_eq!(i.take("claude:k").as_deref(), Some("mid turn"));
+        // a Stop stays for the turn's hooks, and what follows it for the next turn
+        i.send_keys("claude:k", "\\x1b").unwrap();
+        i.send_keys("claude:k", "next\\r").unwrap();
+        secs(5).await;
+        assert!(i.stopping("claude:k") && !w.is_finished());
+        i.clear_stop("claude:k");
+        i.turn("claude:k", false);
+        assert_eq!(w.await.unwrap().as_deref(), Some("next"));
+        // interrupted: no hook comes for it
+        let j = std::sync::Arc::clone(&i);
+        let w = tokio::spawn(async move { j.idle("claude:k").await });
+        i.turn("claude:k", true);
+        secs(1).await;
+        i.send_keys("claude:k", "still there\\r").unwrap();
+        secs(9).await;
+        assert!(!w.is_finished());
+        secs(2).await;
+        assert_eq!(w.await.unwrap().as_deref(), Some("still there"));
     }
 
     #[tokio::test]

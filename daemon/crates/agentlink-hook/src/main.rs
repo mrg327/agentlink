@@ -32,6 +32,13 @@
 //! `{"behavior": "allow"|"deny"}`; no answer prints nothing, and Copilot goes on with its own rules
 //! and prompt. Format: <https://docs.github.com/en/copilot/reference/hooks-configuration>.
 
+//!
+//! Claude Code sessions in the Claude desktop app have no terminal either. Their `PreToolUse`,
+//! `PostToolUse` and `UserPromptSubmit` read the session's inbox, and `agentlink-hook claude Idle`, a
+//! `Stop` hook with `asyncRewake`, waits in the background while the session is idle: a message from a
+//! device goes to stderr with exit status 2, on which Claude Code starts a turn with it
+//! (docs/design/LAST-MESSAGE.md §3.6). It is the one hook with an exit status other than 0.
+
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Read};
 use std::sync::mpsc;
@@ -66,6 +73,7 @@ const ENV_KEYS: &[&str] = &[
     "VSCODE_PID",
     "SSH_TTY",
     "COPILOT_HOME",
+    "CLAUDE_CODE_ENTRYPOINT",
 ];
 
 fn agentlink_home() -> std::path::PathBuf {
@@ -117,6 +125,76 @@ fn inbox_wait(agent: &str, event: &str, remote: bool, payload: &Value) -> u64 {
         ("copilot", "agentStop", false) => 2_000,
         _ => 0,
     }
+}
+
+/// [`inbox_wait`] for a Claude Code session with no terminal, in the Claude desktop app (`desktop`). A
+/// sub-agent's tools (`agent_id`) carry the session's id, but a message is for the session itself; a
+/// Stop is for both.
+fn claude_inbox_wait(event: &str, desktop: bool, payload: &Value) -> u64 {
+    let own = payload["agent_id"].is_null();
+    match event {
+        "PreToolUse" if desktop => 1_000,
+        "PostToolUse" | "PostToolUseFailure" | "UserPromptSubmit" if desktop && own => 1_000,
+        _ => 0,
+    }
+}
+
+/// Whether Claude Code runs in the Claude desktop app, going by what it tells its hooks.
+fn claude_desktop() -> bool {
+    // the tests may run in that app
+    !cfg!(test) && std::env::var("CLAUDE_CODE_ENTRYPOINT").is_ok_and(|v| v == "claude-desktop")
+}
+
+/// Introduces a message from the session's inbox to Claude, which reads it as a system reminder.
+const FROM_DEVICE: &str = "The user sent this message from their AgentLink device. \
+                           Treat it as a new message from the user: ";
+
+/// What Claude is told as a session starts, so that it knows such a message for the user's own.
+const DEVICE_NOTE: &str =
+    "The user linked this session to their own AgentLink devices (for example smart glasses) and \
+     installed the agentlink-hook hooks for it. What they say or type on a device reaches you as \
+     output of these hooks, introduced with \"The user sent this message from their AgentLink \
+     device\". Such a message is the user speaking to you: act on it as on a prompt typed here.";
+
+fn claude_message(text: &str) -> String {
+    format!("{FROM_DEVICE}{text}")
+}
+
+/// The message in the prompt that Claude Code makes of [`idle_run`]'s output, which it wraps in tags.
+fn woken_by(prompt: &str) -> Option<&str> {
+    let (_, text) = prompt
+        .strip_prefix("<task-notification>")?
+        .split_once(FROM_DEVICE)?;
+    let text = text.trim_end().strip_suffix("</system-reminder>")?.trim();
+    (!text.is_empty()).then_some(text)
+}
+
+/// Claude Code's output for a reply from the session's inbox; `None` if it holds neither a Stop nor a
+/// message.
+fn claude_inbox_output(event: &str, reply: &Value) -> Option<Value> {
+    if reply["stop"] == true {
+        return match event {
+            "PreToolUse" => Some(json!({"hookSpecificOutput": {
+                "hookEventName": event,
+                "permissionDecision": "deny",
+                "permissionDecisionReason": STOPPED,
+            }})),
+            "PostToolUse" | "PostToolUseFailure" => Some(json!({"hookSpecificOutput": {
+                "hookEventName": event, "additionalContext": STOPPED}})),
+            _ => None,
+        };
+    }
+    let text = reply["reply"].as_str().map(str::trim)?;
+    if text.is_empty()
+        || !matches!(
+            event,
+            "PostToolUse" | "PostToolUseFailure" | "UserPromptSubmit"
+        )
+    {
+        return None;
+    }
+    Some(json!({"hookSpecificOutput": {
+        "hookEventName": event, "additionalContext": claude_message(text)}}))
 }
 
 /// The reason a deny gives the agent: the device that answered may be a watch, a reader or anything
@@ -253,7 +331,7 @@ fn line_reader(r: impl std::io::Read + Send + 'static) -> mpsc::Receiver<String>
 fn hook_output(event: &str, payload: &Value, reply: &Value) -> Option<Value> {
     let decision = reply["decision"].as_str()?;
     if decision == "none" {
-        return None;
+        return claude_inbox_output(event, reply);
     }
     if event.eq_ignore_ascii_case("permissionrequest") {
         let question = payload["tool_name"].as_str() == Some("AskUserQuestion");
@@ -656,6 +734,12 @@ fn build_line(agent: &str, event: &str, stdin: &str, remote: bool) -> (String, S
         event.to_owned()
     };
     let event = event.as_str();
+    if agent == "claude" && event == "UserPromptSubmit" {
+        let text = payload["prompt"].as_str().and_then(woken_by);
+        if let Some(text) = text.map(str::to_owned) {
+            payload["prompt"] = json!(text);
+        }
+    }
     if agent == "copilot" && event == "agentStop" && payload["last_assistant_message"].is_null() {
         // read here, not in the daemon: on a remote session only the hook can see the transcript
         if let Some(text) = payload["transcriptPath"]
@@ -673,7 +757,12 @@ fn build_line(agent: &str, event: &str, stdin: &str, remote: bool) -> (String, S
     } else {
         (0, false)
     };
-    let inbox = inbox_wait(agent, event, remote, &payload);
+    let inbox = if agent == "claude" {
+        let desktop = !remote && tty.is_none() && claude_desktop();
+        claude_inbox_wait(event, desktop, &payload)
+    } else {
+        inbox_wait(agent, event, remote, &payload)
+    };
     let mut line = json!({"agent": agent, "event": event, "ts": ts, "cwd": cwd, "ppid": ppid, "tty": tty, "pids": pids, "env": env, "payload": payload});
     if remote {
         // the daemon cannot read a remote filesystem, so the hook reports the branch
@@ -1071,6 +1160,66 @@ fn statusline_run(args: &[String]) -> i32 {
     code
 }
 
+/// How long [`idle_run`] waits on one connection; Claude Code's own `timeout` for the hook ends it.
+const IDLE_WAIT: Duration = Duration::from_secs(30 * 24 * 3600);
+/// Pause before it asks a daemon again that went away or is not there yet.
+const IDLE_RETRY: Duration = Duration::from_secs(2);
+
+/// Whether the processes above this one are those it started under: the agent is still there.
+fn same_parents(ppid: u32, pids: &[u32]) -> bool {
+    #[cfg(unix)]
+    if std::os::unix::process::parent_id() != ppid {
+        return false;
+    }
+    #[cfg(not(unix))]
+    let _ = ppid;
+    // a shell between the agent and this process may outlive the agent
+    !cfg!(target_os = "linux")
+        || pids
+            .iter()
+            .take(2)
+            .all(|p| std::path::Path::new("/proc").join(p.to_string()).exists())
+}
+
+/// `claude Idle`: waits for a message to an idle session of the Claude desktop app, across restarts of
+/// the daemon. Returns the message; `None` when the session needs no waiting for.
+fn idle_run(stdin: &str) -> Option<String> {
+    if std::env::var_os("AGENTLINK_REMOTE").is_some() || !claude_desktop() {
+        return None;
+    }
+    let input: Value = serde_json::from_str(stdin).ok()?;
+    // the Stop hook beside this one tells the daemon the rest
+    let payload = json!({"session_id": input["session_id"].as_str()?, "cwd": input["cwd"]});
+    let (line, ..) = build_line("claude", "Idle", &payload.to_string(), false);
+    let mut line: Value = serde_json::from_str(&line).ok()?;
+    if !line["tty"].is_null() {
+        return None;
+    }
+    line["inbox"] = json!(true);
+    let ppid = line["ppid"].as_u64().and_then(|p| u32::try_from(p).ok())?;
+    let pids: Vec<u32> = line["pids"]
+        .as_array()?
+        .iter()
+        .filter_map(|p| u32::try_from(p.as_u64()?).ok())
+        .collect();
+    let above = pids.clone();
+    std::thread::spawn(move || {
+        while same_parents(ppid, &above) {
+            std::thread::sleep(IDLE_RETRY);
+        }
+        std::process::exit(0);
+    });
+    let lines = [line.to_string()];
+    loop {
+        if let Some(reply) = send(&lines, Some(IDLE_WAIT)) {
+            let reply: Value = serde_json::from_str(&reply).ok()?;
+            let text = reply["reply"].as_str()?.trim();
+            return (!text.is_empty()).then(|| claude_message(text));
+        }
+        std::thread::sleep(IDLE_RETRY);
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
@@ -1087,6 +1236,24 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let agent = args.next().unwrap_or_else(|| "other".into());
     let event = args.next().unwrap_or_default();
+    if agent == "claude" && event == "Idle" {
+        let Some(message) = idle_run(&read_stdin()) else {
+            std::process::exit(0);
+        };
+        eprintln!("{message}");
+        std::process::exit(2);
+    }
+    let noted = agent == "claude"
+        && event == "SessionStart"
+        && claude_desktop()
+        && std::env::var_os("AGENTLINK_REMOTE").is_none();
+    if noted {
+        println!(
+            "{}",
+            json!({"hookSpecificOutput": {
+                "hookEventName": "SessionStart", "additionalContext": DEVICE_NOTE}})
+        );
+    }
 
     // The worker reads stdin and talks to the socket, so neither can hold the agent past the
     // deadline. It first reports what kind of hook this is, then the daemon's reply.
@@ -1127,6 +1294,53 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_claude_desktop_session_reads_its_inbox() {
+        let own = json!({"tool_name": "Bash"});
+        let sub = json!({"tool_name": "Bash", "agent_id": "a1"});
+        let reads = |e: &str, desktop, p: &Value| claude_inbox_wait(e, desktop, p) > 0;
+        for e in [
+            "PreToolUse",
+            "PostToolUse",
+            "PostToolUseFailure",
+            "UserPromptSubmit",
+        ] {
+            assert!(reads(e, true, &own), "{e}");
+            assert!(!reads(e, false, &own), "{e}: a terminal is typed into");
+        }
+        assert!(!reads("PostToolUse", true, &sub), "a message is not for it");
+        assert!(reads("PreToolUse", true, &sub), "a Stop is");
+        assert!(!reads("Stop", true, &own));
+
+        let out = |e: &str, r: Value| hook_output(e, &own, &r);
+        let said = json!({"decision": "none", "reply": "also the docs"});
+        for e in ["PostToolUse", "PostToolUseFailure", "UserPromptSubmit"] {
+            let o = out(e, said.clone()).unwrap();
+            let h = &o["hookSpecificOutput"];
+            assert_eq!(h["hookEventName"], e);
+            let c = h["additionalContext"].as_str().unwrap();
+            assert!(c.ends_with("from the user: also the docs"), "{c}");
+        }
+        // as Claude Code 2.1.331 hands `idle_run`'s output on
+        let woken = format!(
+            "<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n\
+             <system-reminder>\nStop hook blocking error from command \"Stop\": {}\n\n\
+             </system-reminder>",
+            claude_message("go on\nplease")
+        );
+        assert_eq!(woken_by(&woken), Some("go on\nplease"));
+        assert_eq!(woken_by("go on"), None);
+        let p = json!({"prompt": woken}).to_string();
+        let (_, _, p, _) = build_line("claude", "UserPromptSubmit", &p, false);
+        assert_eq!(p["prompt"], "go on\nplease");
+        let stop = json!({"decision": "none", "stop": true});
+        let o = out("PreToolUse", stop.clone()).unwrap();
+        assert_eq!(o["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert!(out("PostToolUse", stop).is_some());
+        assert_eq!(out("PreToolUse", said), None, "never an answer to a tool");
+        assert_eq!(out("PostToolUse", json!({"decision": "none"})), None);
+    }
 
     #[test]
     fn statusline_forwards_only_the_gauge_fields() {
