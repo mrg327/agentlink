@@ -212,7 +212,8 @@ impl FocusDriver for SystemFocus {
 }
 
 fn focus_blocking(ctx: &HostCtx, os: &str) -> Result<(), FocusError> {
-    if let Some(key) = inbox_of(ctx) {
+    // a Claude desktop session has an inbox too, but its window is found like any other
+    if let Some(key) = inbox_of(ctx).filter(|k| k.starts_with("copilot:")) {
         return copilot_app_link(key, os)
             .map_or(Err(FocusError::Unsupported), |u| generic::open_url(&u));
     }
@@ -338,6 +339,21 @@ pub use scroll::{default_driver as default_scroll_driver, ScrollDriver};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_claude_desktop_session_is_focused_by_its_window() {
+        let ctx = |key: &str| HostCtx {
+            inbox: Some(key.into()),
+            env: [("TERM_PROGRAM".to_owned(), "vscode".to_owned())].into(),
+            ..Default::default()
+        };
+        // an OS with no driver: only the Copilot app's session is refused before one is looked for
+        assert!(matches!(
+            focus_blocking(&ctx("copilot:x"), "none"),
+            Err(FocusError::Unsupported)
+        ));
+        assert_eq!(select_outer(&ctx("claude:x"), "linux"), Outer::Linux);
+    }
 
     #[test]
     fn a_desktop_reply_goes_to_the_app_as_session_send() {
