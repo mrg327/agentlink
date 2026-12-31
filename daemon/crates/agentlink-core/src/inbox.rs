@@ -27,6 +27,9 @@ struct Mailbox {
     sent: Vec<String>,
     /// Esc (Stop) from the device: the turn is to stop. Held until the turn ends or a new prompt.
     stop: bool,
+    /// A Claude session's hook was handed the Stop, which ends the turn with no `Stop` event: the
+    /// tools that still ran in it are told the same, until the next prompt.
+    halted: bool,
     /// Hooks waiting in [`Inbox::wait`] now.
     waiting: u32,
     /// The device let the waiting hook go (a dismissed card) without a reply.
@@ -47,6 +50,11 @@ pub const STOP_BLOCKS: u32 = 7;
 
 /// How long a line sent mid-turn is left to the turn's own hooks before a waiting idle hook takes it.
 const MID_TURN: Duration = Duration::from_secs(10);
+
+/// The same for a line sent after a Stop that no hook has taken yet: the turn is to end first. An
+/// interrupted turn has no hook to take it, so the line does go in the end. Should the turn live after
+/// all, its tool's hook takes the Stop before Claude Code reads the line.
+const AFTER_STOP: Duration = Duration::from_secs(60);
 
 /// Told the session's queued lines whenever they change (`""`: none), for the card's `qd`.
 pub type Observer = Box<dyn Fn(&str, &str) + Send + Sync>;
@@ -215,14 +223,32 @@ impl Inbox {
 
     /// Whether the device asked the session's turn to stop.
     pub fn stopping(&self, key: &str) -> bool {
-        self.boxes().get(key).is_some_and(|b| b.stop)
+        self.boxes().get(key).is_some_and(|b| b.stop || b.halted)
+    }
+
+    /// A hook of Claude session `key` was handed the Stop, which ended the turn: what was sent since
+    /// goes to the hook that waits for the idle session.
+    pub fn halt(&self, key: &str) {
+        {
+            let mut g = self.boxes();
+            let b = g.entry(key.to_owned()).or_default();
+            b.stop = false;
+            b.halted = true;
+            b.busy = false;
+        }
+        self.filed.notify_waiters();
+    }
+
+    /// Whether the turn of `key` was ended by [`Inbox::halt`] and no other has begun.
+    pub fn halted(&self, key: &str) -> bool {
+        self.boxes().get(key).is_some_and(|b| b.halted)
     }
 
     /// The turn ended or a new one began: a Stop no longer applies. Returns whether one was set.
     pub fn clear_stop(&self, key: &str) -> bool {
         self.boxes()
             .get_mut(key)
-            .is_some_and(|b| std::mem::take(&mut b.stop))
+            .is_some_and(|b| std::mem::take(&mut b.stop) | std::mem::take(&mut b.halted))
     }
 
     /// Whether this `agentStop` of `key` may continue the turn with a reply. `reentry`: Copilot's
@@ -294,7 +320,8 @@ impl Inbox {
 
     /// Waits, for as long as it takes, for a line sent to idle session `key`. `None`: another idle hook
     /// took over or the session ended. Dropping the wait gives the place up. The wait goes on through
-    /// turns started in the app, where a line is left to the hooks of the turn for [`MID_TURN`]: a
+    /// turns started in the app, where a line is left to the hooks of the turn for [`MID_TURN`], or
+    /// [`AFTER_STOP`]: a
     /// turn that was interrupted has none, and tells nobody that it ended.
     pub async fn idle(&self, key: &str) -> Option<String> {
         struct Place<'a>(&'a Inbox, &'a str, u64);
@@ -316,10 +343,10 @@ impl Inbox {
             let filed = self.filed.notified();
             tokio::pin!(filed);
             filed.as_mut().enable();
-            let (sent, busy) = match self.boxes().get_mut(key).filter(|b| b.idle == n) {
+            let (sent, busy, stop) = match self.boxes().get_mut(key).filter(|b| b.idle == n) {
                 Some(b) => {
                     b.stop &= b.busy; // nothing runs that a Stop could stop
-                    (!b.sent.is_empty(), b.busy)
+                    (!b.sent.is_empty(), b.busy, b.stop)
                 }
                 None => return None,
             };
@@ -328,7 +355,8 @@ impl Inbox {
                 since = None;
                 continue;
             }
-            let until = *since.get_or_insert_with(|| tokio::time::Instant::now() + MID_TURN);
+            let until = *since.get_or_insert_with(tokio::time::Instant::now)
+                + if stop { AFTER_STOP } else { MID_TURN };
             if !busy || tokio::time::Instant::now() >= until {
                 if let Some(text) = self.take(key) {
                     return Some(text);
@@ -510,6 +538,35 @@ mod tests {
         let _ = w.await;
         i.send_keys("claude:k", "later\\r").unwrap();
         assert_eq!(wait(&i).await.unwrap().as_deref(), Some("later"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_line_after_a_stop_waits_for_the_turn_to_end() {
+        let i = std::sync::Arc::new(Inbox::default());
+        let wait = || {
+            let j = std::sync::Arc::clone(&i);
+            tokio::spawn(async move { j.idle("claude:k").await })
+        };
+        let secs = |n| tokio::time::sleep(Duration::from_secs(n));
+        // a tool runs on for long: its hook gets the Stop, and only then the line goes
+        i.turn("claude:k", true);
+        let w = wait();
+        i.send_keys("claude:k", "\\x1b").unwrap();
+        i.send_keys("claude:k", "do this\\r").unwrap();
+        secs(30).await;
+        assert!(!w.is_finished() && i.stopping("claude:k"));
+        i.halt("claude:k");
+        assert_eq!(w.await.unwrap().as_deref(), Some("do this"));
+        assert!(i.stopping("claude:k"), "for a tool that ran beside it");
+        assert!(i.clear_stop("claude:k") && !i.stopping("claude:k"));
+        // nobody takes the Stop: the line goes in the end, the Stop stays for the turn
+        i.turn("claude:k", true);
+        let w = wait();
+        i.send_keys("claude:k", "\\x1b").unwrap();
+        i.send_keys("claude:k", "and this\\r").unwrap();
+        secs(61).await;
+        assert_eq!(w.await.unwrap().as_deref(), Some("and this"));
+        assert!(i.stopping("claude:k"));
     }
 
     #[tokio::test(start_paused = true)]

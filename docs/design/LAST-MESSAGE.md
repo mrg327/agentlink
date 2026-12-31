@@ -246,15 +246,21 @@ keys to `inbox.rs` instead: they build a line there, and Enter sends it. Copilot
 
 ### 3.6 Messages to a Claude Code session in the Claude desktop app
 
-The desktop app runs Claude Code without a terminal. A local session whose hook line has no `tty` and
-whose `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop` gets an inbox as in §3.5. The hooks differ:
+The desktop app runs Claude Code without a terminal. Such a session gets an inbox as in §3.5. The hook
+finds out (`desktop` in its line): `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`, there is no tty, and Claude
+Code was not started by a tool of another session. That last matters: a `claude -p` in a script inherits
+the variable, and would never exit with a hook that waits for a week. It is told by a `claude` among the
+processes above and, on Linux, by `CLAUDECODE` in its environment. A script that takes that variable away
+and also detaches from its parents is not recognised. On Windows none of this is known, so sessions
+there get no inbox. The hooks differ:
 
 - **Mid-turn: `PostToolUse` and `PostToolUseFailure`.** A sent line goes in as `additionalContext`. A sub-agent's hooks carry the
   session's id too (`agent_id` tells them apart); they never take a message.
 - **Idle session: `agentlink-hook claude Idle`.** A second `Stop` hook with `asyncRewake`. It runs in the
   background, so the app shows the turn as finished, and holds a connection to the daemon. A line sent
   to the session goes to its stderr with exit status 2, on which Claude Code starts a turn. That turn's
-  `UserPromptSubmit` has the line wrapped in tags; `agentlink-hook` takes them off.
+  `UserPromptSubmit` has the line wrapped in tags; `agentlink-hook` takes them off if the
+  line has the session's code, since a background task's output comes in the same tags.
 - **Whose message it is.** Hook output can look like an injected instruction to a model (Haiku 4.5
   refused one mid-turn), and a file can hold text made to look like it (Opus 5.6 followed one).
   So each session has a secret code (`~/.agentlink/claude-codes/<session>`, for the user's eyes only, removed
@@ -268,11 +274,15 @@ whose `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop` gets an inbox as in §3.5. Th
 - **One hook per session.** A newer one takes the place of the last, and `SessionEnd` lets it go. It
   connects again when the daemon restarts and ends with Claude Code. It stays through turns started in
   the app, because an interrupted turn has no `Stop` and so no new one: a line sent mid-turn that no
-  tool hook took within 10 s goes to it.
+  tool hook took within 10 s goes to it. Claude Code reads it when the running tool ends. After a restart
+  of the daemon it also brings the session back, as idle.
 - **No hook there** (a session that has had no turn since the hooks were added, or none for a week). The
   line stays queued (`qd`) and goes in with the next prompt or tool.
-- **Stop.** As in §3.5: `PreToolUse` is denied and `PostToolUse` tells the agent to end its turn. A line sent
-  after the Stop starts the next turn.
+- **Stop.** The next `PreToolUse` or `PostToolUse` answers `"continue": false`, which ends the turn;
+  `PreToolUse` denies as well, because the tool would still run. No `Stop` hook follows (Claude Code 2.1.355),
+  so the daemon marks the session idle itself and tells tools that ran beside it the same. A sub-agent's
+  hook ends only the sub-agent. A line sent after the Stop starts the next turn; while no hook has taken
+  the Stop it waits up to 60 s, since an interrupted turn has no hook that could.
 - **Limits.** Claude reads the message as a system reminder, not as a typed prompt, and the app does not
   show it as one. A Stop cannot cut off text being written or a tool that runs. Hooks confirm a line, and
   a daemon restart loses what is queued, as in §3.5. Remote sessions are not covered.

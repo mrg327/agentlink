@@ -419,8 +419,14 @@ where
         let copilot = v["agent"].as_str() == Some("copilot");
         let lower = event.to_ascii_lowercase();
         if let (Some(key), "idle", Some("claude")) = (&key, lower.as_str(), v["agent"].as_str()) {
-            // the background hook of an idle desktop session: no news, it waits for a message
+            // the background hook of an idle desktop session: it waits for a message. News only to a
+            // daemon that started since the session's last turn
             if claude_desktop(&v, &via) {
+                if registry.sid_of(key).is_none() {
+                    if let Some(ev) = to_session_event(&v, &via) {
+                        registry.apply(ev);
+                    }
+                }
                 idle_reply(&env, &v, key, &mut w, &mut lines).await;
             }
             continue;
@@ -565,7 +571,22 @@ where
                     claude_turn(key, &lower, &v);
                     if v["inbox"] == true {
                         let reply = inbox_reply(&env, &v, key, &lower, &mut w).await;
-                        hand_over(&env, &v, key, &lower, reply, &mut w, &mut lines).await;
+                        if reply["stop"] == true {
+                            let line = format!("{reply}\n");
+                            let written = w.write_all(line.as_bytes()).await.is_ok()
+                                && w.flush().await.is_ok();
+                            // it ends the turn, unless a sub-agent's: no `Stop` hook tells
+                            if written && v["payload"]["agent_id"].is_null() {
+                                let mut idle = v.clone();
+                                idle["event"] = json!("Idle");
+                                if let Some(ev) = to_session_event(&idle, &via) {
+                                    registry.apply(ev);
+                                }
+                                crate::inbox::global().halt(key);
+                            }
+                        } else {
+                            hand_over(&env, &v, key, &lower, reply, &mut w, &mut lines).await;
+                        }
                     }
                 }
                 if copilot && v["inbox"] == true && via == Via::Local {
@@ -1069,12 +1090,13 @@ async fn hand_over<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
 }
 
 /// Whether a hook line is from a Claude Code session of the Claude desktop app on this machine: it has
-/// no terminal to type into, so it gets an inbox. `claude -p` has none either, but ends by itself.
+/// no terminal to type into, so it gets an inbox. The hook says so (`desktop`): the environment alone
+/// looks the same in a `claude -p` that such a session's tool started.
 fn claude_desktop(v: &Value, via: &Via) -> bool {
     v["agent"].as_str() == Some("claude")
         && *via == Via::Local
         && v["tty"].is_null()
-        && v["env"]["CLAUDE_CODE_ENTRYPOINT"].as_str() == Some("claude-desktop")
+        && v["desktop"] == true
 }
 
 /// Follows a Claude desktop session's turns for its inbox. A sub-agent's tools (`agent_id`) may run on
@@ -1089,7 +1111,9 @@ fn claude_turn(key: &str, event: &str, v: &Value) {
             inbox.clear_stop(key);
             inbox.turn(key, true);
         }
-        "pretooluse" | "posttooluse" | "posttoolusefailure" => inbox.turn(key, true),
+        "pretooluse" | "posttooluse" | "posttoolusefailure" if !inbox.halted(key) => {
+            inbox.turn(key, true);
+        }
         "stop" | "stopfailure" => {
             inbox.clear_stop(key);
             inbox.turn(key, false);
@@ -1109,17 +1133,16 @@ async fn idle_reply<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     lines: &mut Lines<R>,
 ) {
     let inbox = crate::inbox::global();
-    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + KEEPALIVE, KEEPALIVE);
     let text = {
         let wait = inbox.idle(key);
         tokio::pin!(wait);
         loop {
             tokio::select! {
+                biased;
                 t = &mut wait => break t,
-                _ = tick.tick() => {
-                    if w.write_all(b"\n").await.is_err() || w.flush().await.is_err() {
-                        return; // the hook is gone; what is sent now waits for the next one
-                    }
+                // it says no more until it confirms: the end of its lines is the end of the hook
+                l = lines.next_line() => if !matches!(l, Ok(Some(_))) {
+                    return; // what is sent now waits for the next one
                 }
             }
         }
@@ -1313,6 +1336,8 @@ pub fn to_session_event(v: &Value, via: &Via) -> Option<SessionEvent> {
                 }
             }
         }
+        // a desktop session's background hook, or a turn that a Stop on the device ended
+        "idle" if agent_name == "claude" => p.state = Some(SessState::Idle),
         "erroroccurred" | "stopfailure" => {
             p.state = Some(SessState::Error);
             p.error = error_text(payload);
@@ -3070,8 +3095,7 @@ mod tests {
             )))),
         });
         let line = |event: &str| {
-            json!({"agent": "claude", "event": event, "tty": null, "inbox": true,
-                   "env": {"CLAUDE_CODE_ENTRYPOINT": "claude-desktop"},
+            json!({"agent": "claude", "event": event, "tty": null, "inbox": true, "desktop": true,
                    "payload": {"session_id": "claude-inbox", "cwd": "/nonexistent/p", "tool_name": "Bash"}})
         };
         // one hook connection: its line, then every reply line until the final one
@@ -3082,14 +3106,22 @@ mod tests {
                 let conn = tokio::spawn(handle_conn(daemon, env, Peer::Local));
                 let (r, mut w) = tokio::io::split(cli);
                 w.write_all(format!("{v}\n").as_bytes()).await.unwrap();
-                w.shutdown().await.unwrap();
+                // one that waits keeps its side open, as the hook does; one that dies does not
+                let stays = v["event"] == "Idle" && v["ack"] != true;
+                if !stays {
+                    w.shutdown().await.unwrap();
+                }
                 let mut got = Vec::new();
                 let mut lines = tokio::io::BufReader::new(r).lines();
                 while let Ok(Some(l)) = lines.next_line().await {
                     if !l.trim().is_empty() {
                         got.push(serde_json::from_str::<Value>(&l).unwrap());
+                        if stays {
+                            break; // it has its reply and exits
+                        }
                     }
                 }
+                drop((lines, w));
                 conn.await.unwrap();
                 got
             }
@@ -3120,8 +3152,15 @@ mod tests {
         types("\\x1b");
         types("then this\\r");
         let stopped = vec![json!({"decision": "none", "stop": true})];
+        let mut sub = line("PreToolUse");
+        sub["payload"]["agent_id"] = json!("a1");
+        assert_eq!(hook(sub).await, stopped);
+        assert_eq!(state(), Some(SessState::Work), "only the sub-agent ended");
         assert_eq!(hook(line("PreToolUse")).await, stopped);
+        assert_eq!(state(), Some(SessState::Idle), "no Stop hook follows");
+        // a tool that ran beside it takes no message with it
         assert_eq!(hook(line("PostToolUse")).await, stopped);
+        assert_eq!(state(), Some(SessState::Idle));
         let mut stop = line("Stop");
         stop["inbox"] = json!(false);
         assert_eq!(hook(stop.clone()).await, Vec::<Value>::new());
@@ -3170,12 +3209,35 @@ mod tests {
         assert_eq!(idle.await.unwrap(), none());
         assert_eq!(hook(line("SessionEnd")).await, none());
         assert_eq!(next.await.unwrap(), none());
+        // after a restart of the daemon the waiting hook brings its session back, one it knows stays
+        assert_eq!(rig.registry.sid_of(key), None);
+        let idle = tokio::spawn(hook(line("Idle")));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let sid = rig.registry.sid_of(key).unwrap();
+        let ctx = rig.registry.host_ctx(sid).unwrap();
+        let st = |sid| {
+            rig.registry
+                .snapshot()
+                .iter()
+                .find(|s| s.sid == sid)
+                .unwrap()
+                .st
+        };
+        assert_eq!(st(sid), Some(SessState::Idle));
+        crate::focus::SystemTerminal
+            .send_keys(&ctx, "hello\\r")
+            .unwrap();
+        assert_eq!(last(idle.await.unwrap())["reply"], "hello");
+        assert_eq!(hook(line("UserPromptSubmit")).await, none());
+        let idle = tokio::spawn(hook(line("Idle")));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(st(sid), Some(SessState::Work));
+        assert_eq!(hook(line("SessionEnd")).await, none());
+        assert_eq!(idle.await.unwrap(), none());
         // `claude -p` and terminals have no inbox
-        for (k, x) in [
-            ("env", json!({"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"})),
-            ("tty", json!("/dev/pts/1")),
-        ] {
+        for (k, x) in [("desktop", Value::Null), ("tty", json!("/dev/pts/1"))] {
             let mut l = line("Idle");
+            l["ack"] = json!(true); // answered or not, it closes its side
             l[k] = x;
             assert_eq!(hook(l).await, Vec::<Value>::new());
         }

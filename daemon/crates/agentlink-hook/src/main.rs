@@ -145,14 +145,102 @@ fn claude_desktop() -> bool {
     !cfg!(test) && std::env::var("CLAUDE_CODE_ENTRYPOINT").is_ok_and(|v| v == "claude-desktop")
 }
 
-/// Whether this hook's session is one of the Claude desktop app: a terminal opened there may pass the
-/// variable on, but has a tty.
+/// Whether this hook's session is one that the Claude desktop app runs. Its variables reach whatever
+/// runs in the session, so they are not enough: a terminal has a tty, and a `claude -p` that a tool
+/// started must end by itself, which it would not with a hook that waits ([`nested`]). Not known on
+/// Windows, so no session there counts.
 fn in_desktop_app() -> bool {
-    #[cfg(unix)]
-    let tty = process_identity(std::os::unix::process::parent_id()).1;
-    #[cfg(not(unix))]
-    let tty: Option<String> = None;
-    claude_desktop() && tty.is_none()
+    static KNOWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *KNOWN.get_or_init(|| {
+        if !claude_desktop() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            let ppid = std::os::unix::process::parent_id();
+            let own = std::env::var("CLAUDE_PID")
+                .ok()
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(ppid);
+            process_identity(ppid).1.is_none()
+                && !own_env_is_a_tools(own)
+                && process_names().is_some_and(|t| !nested(&t, own))
+        }
+        #[cfg(not(unix))]
+        false
+    })
+}
+
+/// Whether Claude Code process `pid` was itself started with what Claude Code gives its tools. Holds
+/// also when the processes between are gone. Only Linux tells; what cannot be read counts as a tool's.
+#[cfg(unix)]
+fn own_env_is_a_tools(pid: u32) -> bool {
+    cfg!(target_os = "linux")
+        && std::fs::read(format!("/proc/{pid}/environ")).map_or(true, |env| {
+            env.split(|b| *b == 0)
+                .any(|v| v.starts_with(b"CLAUDECODE="))
+        })
+}
+
+/// Every process as `pid ppid name`, the name with its path where the system gives it.
+#[cfg(unix)]
+fn process_names() -> Option<String> {
+    use std::fmt::Write;
+    if cfg!(target_os = "linux") {
+        let mut out = String::new();
+        for p in std::fs::read_dir("/proc").ok()?.flatten() {
+            let Some(pid) = p.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+                continue;
+            };
+            let stat = std::fs::read_to_string(p.path().join("stat")).unwrap_or_default();
+            // `pid (name) state ppid …`; the name may hold spaces and parentheses
+            if let (Some((_, l)), Some((_, r))) = (stat.split_once('('), stat.rsplit_once(") ")) {
+                let name = l.rsplit_once(')').map_or("", |n| n.0).replace('\n', " ");
+                let ppid = r.split(' ').nth(1).unwrap_or("0");
+                let _ = writeln!(out, "{pid} {ppid} {name}");
+            }
+        }
+        return Some(out);
+    }
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let out = std::process::Command::new("ps")
+            .args(["-A", "-o", "pid=,ppid=,comm="])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output();
+        let _ = tx.send(out.ok());
+    });
+    let out = rx.recv_timeout(Duration::from_millis(500)).ok()??;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Whether another Claude Code runs above process `own` in `table` ([`process_names`]). The desktop
+/// app's own processes have other names (`Claude`, `claude-desktop`).
+#[cfg_attr(not(unix), allow(dead_code))]
+fn nested(table: &str, own: u32) -> bool {
+    let rows: std::collections::HashMap<u32, (u32, &str)> = table
+        .lines()
+        .filter_map(|l| {
+            let (pid, rest) = l.trim_start().split_once(' ')?;
+            let (ppid, name) = rest.trim_start().split_once(' ')?;
+            Some((pid.parse().ok()?, (ppid.parse().ok()?, name.trim())))
+        })
+        .collect();
+    let mut pid = own;
+    for _ in 0..64 {
+        let Some(&(above, _)) = rows.get(&pid) else {
+            return false;
+        };
+        if rows
+            .get(&above)
+            .is_some_and(|(_, n)| n.rsplit('/').next() == Some("claude"))
+        {
+            return true;
+        }
+        pid = above;
+    }
+    true
 }
 
 /// How a message from the session's inbox is introduced to Claude, which reads it as a system
@@ -294,12 +382,14 @@ fn with_note(out: Option<Value>, event: &str, note: Option<String>) -> Option<Va
 }
 
 /// The message in the prompt that Claude Code makes of [`idle_run`]'s output, which it wraps in tags.
-fn woken_by(prompt: &str) -> Option<&str> {
+/// Other notifications have the same tags, a background task's with its own words: only the session's
+/// `code` tells the user's.
+fn woken_by<'a>(prompt: &'a str, code: &str) -> Option<&'a str> {
+    let intro = claude_message(code, "");
     let (_, text) = prompt
         .strip_prefix("<task-notification>")?
-        .split_once(FROM_DEVICE)?
-        .1
-        .split_once(TREAT_IT)?;
+        .split_once(intro.as_str())
+        .filter(|_| !code.is_empty())?;
     let text = text.trim_end().strip_suffix("</system-reminder>")?.trim();
     (!text.is_empty()).then_some(text)
 }
@@ -309,13 +399,16 @@ fn woken_by(prompt: &str) -> Option<&str> {
 fn claude_inbox_output(event: &str, code: &str, reply: &Value) -> Option<Value> {
     if reply["stop"] == true {
         return match event {
-            "PreToolUse" => Some(json!({"hookSpecificOutput": {
+            // `continue` ends the turn, but the tool would still run (Claude Code 2.1.355)
+            "PreToolUse" => Some(json!({"continue": false, "stopReason": STOP_REASON,
+            "hookSpecificOutput": {
                 "hookEventName": event,
                 "permissionDecision": "deny",
                 "permissionDecisionReason": STOPPED,
             }})),
-            "PostToolUse" | "PostToolUseFailure" => Some(json!({"hookSpecificOutput": {
-                "hookEventName": event, "additionalContext": STOPPED}})),
+            "PostToolUse" | "PostToolUseFailure" => Some(json!({"continue": false,
+                "stopReason": STOP_REASON,
+                "hookSpecificOutput": {"hookEventName": event, "additionalContext": STOPPED}})),
             _ => None,
         };
     }
@@ -336,6 +429,9 @@ fn claude_inbox_output(event: &str, code: &str, reply: &Value) -> Option<Value> 
 /// The reason a deny gives the agent: the device that answered may be a watch, a reader or anything
 /// else that links, so it names none.
 const DENIED: &str = "Denied by the user on their AgentLink device";
+
+/// What Claude Code shows the user where their Stop ended the turn.
+const STOP_REASON: &str = "Stopped by the user on their AgentLink device";
 
 /// What the agent is told after the user pressed Stop on their device.
 const STOPPED: &str =
@@ -887,7 +983,12 @@ fn build_line(agent: &str, event: &str, stdin: &str, remote: bool) -> (String, S
     };
     let event = event.as_str();
     if agent == "claude" && event == "UserPromptSubmit" {
-        let text = payload["prompt"].as_str().and_then(woken_by);
+        let code = payload["session_id"]
+            .as_str()
+            .and_then(|id| code_of(&agentlink_home(), id));
+        let text = payload["prompt"]
+            .as_str()
+            .and_then(|p| woken_by(p, code.as_deref()?));
         if let Some(text) = text.map(str::to_owned) {
             payload["prompt"] = json!(text);
             payload["rewake"] = json!(true); // sent from a device, not typed at the computer
@@ -910,13 +1011,16 @@ fn build_line(agent: &str, event: &str, stdin: &str, remote: bool) -> (String, S
     } else {
         (0, false)
     };
+    let desktop = agent == "claude" && !remote && in_desktop_app();
     let inbox = if agent == "claude" {
-        let desktop = !remote && tty.is_none() && claude_desktop();
         claude_inbox_wait(event, desktop, &payload)
     } else {
         inbox_wait(agent, event, remote, &payload)
     };
     let mut line = json!({"agent": agent, "event": event, "ts": ts, "cwd": cwd, "ppid": ppid, "tty": tty, "pids": pids, "env": env, "payload": payload});
+    if desktop {
+        line["desktop"] = json!(true);
+    }
     if remote {
         // the daemon cannot read a remote filesystem, so the hook reports the branch
         let dir = payload["cwd"].as_str().or(cwd.as_deref()).unwrap_or("");
@@ -1358,6 +1462,8 @@ fn statusline_run(args: &[String]) -> i32 {
 const IDLE_WAIT: Duration = Duration::from_secs(30 * 24 * 3600);
 /// Pause before it asks a daemon again that went away or is not there yet.
 const IDLE_RETRY: Duration = Duration::from_secs(2);
+/// How often it looks whether the agent it waits for still runs.
+const IDLE_PARENTS: Duration = Duration::from_secs(30);
 
 /// Whether the processes above this one are those it started under: the agent is still there.
 fn same_parents(ppid: u32, pids: &[u32]) -> bool {
@@ -1379,7 +1485,7 @@ fn same_parents(ppid: u32, pids: &[u32]) -> bool {
 /// the daemon, and passes it to Claude Code. `None` when there is none to wait for any more.
 fn idle_run(stdin: &str) -> Option<()> {
     use std::io::Write;
-    if std::env::var_os("AGENTLINK_REMOTE").is_some() || !claude_desktop() {
+    if std::env::var_os("AGENTLINK_REMOTE").is_some() || !in_desktop_app() {
         return None;
     }
     let input: Value = serde_json::from_str(stdin).ok()?;
@@ -1404,7 +1510,7 @@ fn idle_run(stdin: &str) -> Option<()> {
     let above = pids.clone();
     std::thread::spawn(move || {
         while same_parents(ppid, &above) {
-            std::thread::sleep(IDLE_RETRY);
+            std::thread::sleep(IDLE_PARENTS);
         }
         std::process::exit(0);
     });
@@ -1579,6 +1685,27 @@ mod tests {
     }
 
     #[test]
+    fn a_claude_that_a_tool_started_is_nested() {
+        // the app (its name on Linux and macOS), its Claude Code, a shell, a script's claude
+        let table = "  1 0 systemd\n 10 1 claude-desktop\n 11 10 disclaimer\n 20 11 claude\n\
+                     21 20 bash\n 30 21 .claude-wrapped\n 31 21 node\n 32 31 claude\n\
+                     40 1 /Applications/Claude.app/Contents/MacOS/Claude\n\
+                     41 40 /Users/x/Library/Application Support/Claude/claude-code/claude\n\
+                     42 41 /bin/zsh\n 43 42 /opt/homebrew/bin/claude\n";
+        for (pid, is) in [(20, false), (30, true), (32, true), (41, false), (43, true)] {
+            assert_eq!(nested(table, pid), is, "{pid}");
+        }
+        #[cfg(unix)]
+        {
+            let me = std::process::id();
+            let table = process_names().unwrap();
+            assert!(table
+                .lines()
+                .any(|l| l.trim_start().starts_with(&format!("{me} "))));
+        }
+    }
+
+    #[test]
     fn a_claude_desktop_session_reads_its_inbox() {
         let own = json!({"tool_name": "Bash"});
         let sub = json!({"tool_name": "Bash", "agent_id": "a1"});
@@ -1612,16 +1739,18 @@ mod tests {
              </system-reminder>",
             claude_message("c0de", "go on\nplease")
         );
-        assert_eq!(woken_by(&woken), Some("go on\nplease"));
-        assert_eq!(woken_by("go on"), None);
-        let p = json!({"prompt": woken}).to_string();
+        assert_eq!(woken_by(&woken, "c0de"), Some("go on\nplease"));
+        assert_eq!(woken_by("go on", "c0de"), None);
+        assert_eq!(woken_by(&woken, "beef"), None, "a task's output");
+        assert_eq!(woken_by(&woken.replace("c0de", ""), ""), None);
+        let p = json!({"prompt": woken, "session_id": "no-such-session"}).to_string();
         let (_, _, p, _) = build_line("claude", "UserPromptSubmit", &p, false);
-        assert_eq!(p["prompt"], "go on\nplease");
-        assert_eq!(p["rewake"], true);
+        assert_eq!(p["rewake"], Value::Null);
         let stop = json!({"decision": "none", "stop": true});
         let o = out("PreToolUse", stop.clone()).unwrap();
         assert_eq!(o["hookSpecificOutput"]["permissionDecision"], "deny");
-        assert!(out("PostToolUse", stop).is_some());
+        assert_eq!(o["continue"], false);
+        assert_eq!(out("PostToolUse", stop).unwrap()["continue"], false);
         assert_eq!(out("PreToolUse", said), None, "never an answer to a tool");
         assert_eq!(out("PostToolUse", json!({"decision": "none"})), None);
     }
