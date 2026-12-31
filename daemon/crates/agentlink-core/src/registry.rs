@@ -684,6 +684,14 @@ impl Registry {
         self.state.lock().unwrap().by_key.get(key).copied()
     }
 
+    /// The source key of a session of this machine: the reverse of [`Registry::sid_of`].
+    pub fn key_of(&self, sid: u64) -> Option<String> {
+        let st = self.state.lock().unwrap();
+        let local = st.sessions.get(&sid)?.origin == Origin::Local;
+        let key = st.by_key.iter().find(|(_, s)| **s == sid)?.0;
+        local.then(|| key.clone())
+    }
+
     /// Host index of a remote name (case-insensitive), allocated on first sight.
     fn origin_of(st: &mut State, via: &Via) -> Origin {
         let Via::Remote { host, os, attach } = via else {
@@ -1609,6 +1617,7 @@ mod tests {
         assert!(!ctx.env.contains_key("TMUX_PANE"));
         assert_eq!(r.attaches()[0]["window"]["KITTY_WINDOW_ID"], "7");
 
+        assert_eq!(r.key_of(1), None, "another machine's");
         let (_, mut rx) = r.subscribe();
         r.drop_attach(id);
         assert!(matches!(rx.try_recv().unwrap(), Update::Gone(1)));
@@ -1618,6 +1627,7 @@ mod tests {
         );
         assert_eq!(r.sid_of(&remote("h", None).key("a")), None);
         r.apply(ev(SessState::Work));
+        assert_eq!(r.key_of(2).as_deref(), Some("k"));
         assert!(
             matches!(r.route(2), Route::Ready(..)),
             "local stays routable"

@@ -79,6 +79,7 @@ impl CoreCtx {
         let ota = Arc::new(crate::ota::Ota::new(Arc::new(CoreHost {
             trace: trace.clone(),
             broker: Arc::clone(&broker),
+            registry: Arc::clone(&registry),
         })));
         CoreCtx {
             ota,
@@ -336,6 +337,7 @@ fn generic_admit(ctx: &CoreCtx, link: &LinkInfo, hello: &Hello) -> Admit {
 pub struct CoreHost {
     trace: Trace,
     broker: Arc<Broker>,
+    registry: Arc<Registry>,
 }
 
 impl CoreHost {
@@ -343,6 +345,7 @@ impl CoreHost {
         CoreHost {
             trace: ctx.trace.clone(),
             broker: Arc::clone(&ctx.broker),
+            registry: Arc::clone(&ctx.registry),
         }
     }
 }
@@ -363,5 +366,9 @@ impl Host for CoreHost {
 
     fn pending(&self) -> usize {
         self.broker.pending().len()
+    }
+
+    fn session_key(&self, sid: u64) -> Option<String> {
+        self.registry.key_of(sid)
     }
 }

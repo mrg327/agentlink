@@ -153,6 +153,12 @@ pub trait Host: Send + Sync {
     fn note(&self, src: &str, kind: &str, msg: Value);
     /// Requests waiting for an answer from a device.
     fn pending(&self) -> usize;
+    /// The key of the session `sid` on this machine: `agent:SESSION_ID`, as the agent itself names
+    /// it. For a module in the daemon's process that reads what the agent keeps of the session.
+    /// `None` for an unknown session and for one on another machine.
+    fn session_key(&self, _sid: u64) -> Option<String> {
+        None
+    }
 }
 
 /// One device's part of the daemon, registered at start-up. Every hook has a default, so a module
