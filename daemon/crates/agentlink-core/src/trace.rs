@@ -53,7 +53,12 @@ pub fn redact_hook(v: &mut Value) -> bool {
     let keys: &[&str] = if v["agent"].as_str() == Some("shell") {
         &["/payload/cmd"]
     } else {
-        &["/payload/last_assistant_message", "/payload/agentlink_atts"]
+        // `rows`: the titles of the user's cloud sessions (cloud_sessions.rs)
+        &[
+            "/payload/last_assistant_message",
+            "/payload/agentlink_atts",
+            "/payload/rows",
+        ]
     };
     let mut hit = false;
     for key in keys {

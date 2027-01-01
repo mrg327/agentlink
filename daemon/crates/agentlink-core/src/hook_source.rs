@@ -276,7 +276,11 @@ impl AgentSource for HookSource {
             let mut tick = tokio::time::interval(PRUNE_EVERY);
             loop {
                 tick.tick().await;
-                reg.prune(crate::registry::now_unix(), MAX_IDLE_S, copilot_gone);
+                let now = crate::registry::now_unix();
+                reg.prune(now, MAX_IDLE_S, copilot_gone);
+                for ev in crate::cloud_sessions::global().expire(now) {
+                    reg.apply(ev);
+                }
             }
         });
         loop {
@@ -406,6 +410,17 @@ where
         }
         if event.eq_ignore_ascii_case("statusline") {
             on_statusline(registry, &v, &via);
+            continue;
+        }
+        if event.eq_ignore_ascii_case(crate::cloud_sessions::EVENT) {
+            // a remote host may be another account: only this machine's list counts
+            if via == Via::Local {
+                let now = crate::registry::now_unix();
+                let shown = |key: &str| registry.sid_of(key).is_some();
+                for ev in crate::cloud_sessions::global().report(&v["payload"], now, shown) {
+                    registry.apply(ev);
+                }
+            }
             continue;
         }
         let key = session_key(&v, &via);

@@ -72,10 +72,12 @@ pub fn mode() -> Mode {
 /// last hook must not hold the machine awake for ever.
 pub const MAX_BUSY: Duration = Duration::from_secs(12 * 3600);
 
-/// A session that is working or waiting on the user (a job that runs is `Work`).
+/// A session that is working or waiting on the user (a job that runs is `Work`). One that runs in the
+/// cloud or on another of the user's machines (cloud_sessions.rs) does not need this one awake.
 pub fn busy(sessions: &[Session], now: u64) -> bool {
     sessions.iter().any(|s| {
         matches!(s.st, Some(SessState::Work | SessState::Input))
+            && !crate::cloud_sessions::elsewhere(s)
             && now.saturating_sub(s.tst.unwrap_or(now)) < MAX_BUSY.as_secs()
     })
 }

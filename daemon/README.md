@@ -158,6 +158,19 @@ are content: `cmd review` is refused under privacy `meta`, and devices below 0.3
 (gate `REVIEW_MINOR`). End to end: `uv run --with cbor2 --with websockets python
 daemon/tools/review_e2e.py "$PWD"`.
 
+## Cloud sessions (trial)
+
+Claude Code sessions that run somewhere else, beside the local ones (issue 20270101-d9bc;
+`agentlink-core/src/cloud_sessions.rs`): cloud sessions (claude.ai/code) and sessions with Remote
+Control on the user's other machines. Off unless the Claude Code mod is loaded
+([integrations/claude-cloud](integrations/claude-cloud/README.md)). It passes on, once a minute, what
+Claude Code's own session list shows: a title and a status word. So a session shows as working or
+idle; going from working to anything but offline is a finish. Nothing can be typed into one,
+answered or opened on the PC. The 8 newest resting sessions of each kind show, and every working
+one; one that no list has named for 4 minutes goes. They never keep the PC awake. Titles are not
+traced. End to end: `uv run --with cbor2 --with websockets python
+daemon/tools/cloud_sessions_e2e.py "$PWD"`.
+
 ## Quick replies on the keyboard
 
 Tiles of stock phrases on a device keyboard (PROTOCOL §6a, proto 0.28, issue 20261207-82c5;

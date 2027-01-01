@@ -35,6 +35,7 @@ mod arbiter;
 mod ask;
 mod ble;
 mod broker;
+mod cloud_sessions;
 mod copilot_desktop;
 mod copilot_log;
 mod copilot_state;

@@ -53,7 +53,7 @@ area_steps() {
         echo "step|.|cargo uv|uv run -q daemon/tools/usb_device_e2e.py"
         # Firmware updates for a device core serves (the reader's path), with patches
         echo "step|.|cargo uv|uv run --with cbor2 --with websockets --with detools==0.53.1 python daemon/tools/ota_e2e.py"
-        echo "step|.|node|node --test daemon/integrations/pi/*.test.ts"
+        echo "step|.|node|node --test daemon/integrations/pi/*.test.ts daemon/integrations/claude-cloud/*.test.mjs"
         ;;
     protocol)
         echo "step|.|python3|python3 protocol/tools/gen_names.py --check"
